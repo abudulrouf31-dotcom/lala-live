@@ -1,0 +1,16 @@
+{
+  "name": "lala-live-zego-token-server",
+  "version": "1.0.0",
+  "description": "Zero-trust ZEGOCLOUD Token04 authentication server for LALA LIVE (verifies Firebase ID tokens and Firestore room/seat roles).",
+  "main": "server.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test token04.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}

@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Lala Live</string>
+    <string name="ceo_nav_back">Navigate back</string>
+    <string name="ceo_dashboard_title">CEO Super Admin Control Room</string>
+    <string name="staff_dashboard_title">Staff Control Room</string>
+    <string name="ceo_role_subtitle" formatted="false">CEO SUPER ADMIN • 100% CONTROL</string>
+    <string name="ceo_live_badge">LIVE</string>
+    <string name="ceo_section_top_metrics">TOP-LEVEL METRICS</string>
+    <string name="ceo_section_data_summary">DATA SUMMARY &amp; TELEMETRY</string>
+    <string name="ceo_section_command_modules">COMMAND MODULES</string>
+    <string name="ceo_metric_total_users">Total Users</string>
+    <string name="ceo_metric_live_rooms">Live Rooms</string>
+    <string name="ceo_metric_revenue">Revenue</string>
+    <string name="ceo_metric_agencies">Agencies</string>
+    <string name="ceo_summary_financial_title">Financial Flow</string>
+    <string name="ceo_summary_financial_subtitle">Coins, gifts, commissions &amp; withdrawals</string>
+    <string name="ceo_summary_operations_title">Platform Operations Summary</string>
+    <string name="ceo_summary_ledger_action">Ledger</string>
+    <string name="ceo_empty_modules_notice">No management modules are enabled on your staff role yet.</string>
+    <string name="ceo_policy_mgmt_title">Policy Management</string>
+    <string name="ceo_policy_mgmt_subtitle">Live Terms of Service &amp; Privacy Policy</string>
+    <string name="ceo_policy_preview_action">Preview User View</string>
+    <string name="settings_terms_of_service">Terms of Service</string>
+    <string name="settings_privacy_policy">Privacy Policy</string>
+    <string name="help_support_title">Help &amp; Support</string>
+    <string name="help_support_faqs_title">FAQs</string>
+    <string name="help_support_report_title">Report a Problem</string>
+    <string name="help_support_live_chat_title">Live Chat Support</string>
+    <string name="account_banned_title">Account Permanently Banned</string>
+    <string name="account_suspended_title">Account Suspended</string>
+    <string name="account_restricted_subtitle">Your access to Lala Live has been revoked by platform administration. All live sessions, wallet actions, and messaging have been disabled.</string>
+    <string name="account_restricted_appeal_hint">If you believe this decision was made in error, contact Lala Live Administration at abudulrouf31@gmail.com with your User ID.</string>
+    <string name="account_restricted_sign_out">Sign Out</string>
+    <string name="account_restricted_user_id">Account ID: %1$s</string>
+</resources>

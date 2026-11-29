@@ -1,0 +1,150 @@
+rules_version = '2';
+
+// LALA LIVE — Production Firebase Cloud Storage Security Rules (Phase 2)
+// Enforces zero-trust ownership, verified CEO authority for official media,
+// strict MIME type allowlists (JPG/JPEG/PNG/WebP images + bounded MP4 video),
+// and maximum file size caps on every folder.
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Verified CEO Super Admin (anti-spoofing email verification check)
+    function isCeo() {
+      return isSignedIn() &&
+        'email' in request.auth.token &&
+        request.auth.token.email == 'abudulrouf31@gmail.com' &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidImageUpload(maxSizeBytes) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= maxSizeBytes &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('^image/(jpeg|jpg|png|webp)$');
+    }
+
+    function isValidMediaUpload(maxImageBytes, maxVideoBytes) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.contentType != null && (
+          (request.resource.contentType.matches('^image/(jpeg|jpg|png|webp)$') &&
+            request.resource.size <= maxImageBytes) ||
+          (request.resource.contentType.matches('^video/(mp4|webm|quicktime)$') &&
+            request.resource.size <= maxVideoBytes)
+        );
+    }
+
+    // 1. User Avatars: users/{userId}/avatars/{fileName}
+    match /users/{userId}/avatars/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if (isOwner(userId) || isCeo()) && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isOwner(userId) || isCeo();
+    }
+
+    // 2. User Profile Cover Photos: users/{userId}/covers/{fileName}
+    match /users/{userId}/covers/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if (isOwner(userId) || isCeo()) && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isOwner(userId) || isCeo();
+    }
+
+    // 3. User Profile Photo Wall: users/{userId}/photo_wall/{fileName}
+    match /users/{userId}/photo_wall/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if (isOwner(userId) || isCeo()) && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isOwner(userId) || isCeo();
+    }
+
+    // 4. Live Room Covers (scoped by host UID): liveRooms/{hostUid}/covers/{fileName}
+    match /liveRooms/{hostUid}/covers/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if (isOwner(hostUid) || isCeo()) && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isOwner(hostUid) || isCeo();
+    }
+
+    // 5. Moments Posts & Reels (scoped by author UID): moments/{userId}/{fileName}
+    match /moments/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if (isOwner(userId) || isCeo()) && isValidMediaUpload(5 * 1024 * 1024, 25 * 1024 * 1024);
+      allow delete: if isOwner(userId) || isCeo();
+    }
+
+    // 6. Chat Media (scoped by sender UID inside conversation): chats/{convId}/{senderUid}/{fileName}
+    match /chats/{convId}/{senderUid}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if (isOwner(senderUid) || isCeo()) && isValidMediaUpload(5 * 1024 * 1024, 25 * 1024 * 1024);
+      allow delete: if isOwner(senderUid) || isCeo();
+    }
+
+    // 7. Official Promotional Banners & Event Posters (Images up to 5MB, Videos up to 15MB)
+    match /official/banners/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() && isValidMediaUpload(5 * 1024 * 1024, 15 * 1024 * 1024);
+      allow delete: if isCeo();
+    }
+
+    // 8. Official CEO Announcements Media: official/announcements/{fileName}
+    match /official/announcements/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() && isValidImageUpload(5 * 1024 * 1024);
+      allow delete: if isCeo();
+    }
+
+    function isValidVirtualItemUpload(maxSizeBytes) {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= maxSizeBytes &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('^image/(png|gif|webp|jpeg|jpg)$');
+    }
+
+    // 9. Official Custom Badge Artwork: official/badges/{fileName}
+    match /official/badges/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow delete: if isCeo();
+    }
+
+    // 10. Official Custom Frame Artwork (PNG/GIF/WebP): official/frames/{fileName}
+    match /official/frames/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow delete: if isCeo();
+    }
+
+    // 11. Official Custom Entry Animations (PNG/GIF/WebP): official/entries/{fileName}
+    match /official/entries/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow delete: if isCeo();
+    }
+
+    // 12. Official Custom Special Effects (PNG/GIF/WebP): official/effects/{fileName}
+    match /official/effects/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow delete: if isCeo();
+    }
+
+    // 13. Official Dynamic Virtual Store Assets: official/virtual_items/{fileName}
+    match /official/virtual_items/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow delete: if isCeo();
+    }
+
+    // Default deny for all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

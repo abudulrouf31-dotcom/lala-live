@@ -1,0 +1,6 @@
+{
+  "name": "Lala Live",
+  "description": "Live social streaming ecosystem with CEO Super Admin Control Room, granular role-based Admin/Manager/BD/Agency/Host/Coin Seller portals, real-time Firestore wallet ledger, and Gemini AI Creator Studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

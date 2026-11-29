@@ -1,0 +1,16 @@
+{
+  "name": "lala-live-agent-functions",
+  "version": "2.0.0",
+  "description": "Server-authoritative Firebase Cloud Functions v2 backend for LALA LIVE Agent & Sub-Agency financial settlement, withdrawals, adjustments, ownership transfers, and dispute resolution.",
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "test": "node --test settlement.test.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.0.0"
+  }
+}

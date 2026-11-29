@@ -1,0 +1,700 @@
+{
+  "entities": {
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Strictly immutable administrative and financial audit log entry in admin_audit_logs.",
+      "type": "object",
+      "properties": {
+        "adminUid": { "type": "string", "description": "Firebase Auth UID of the acting CEO, staff admin, or official Coin Seller" },
+        "adminName": { "type": "string", "description": "Display name of the acting administrator" },
+        "adminRole": { "type": "string", "description": "Role of the acting administrator (e.g. ceo, main_admin, finance_admin, coin_seller)" },
+        "actionType": { "type": "string", "description": "Normalized action identifier (e.g. coin_add, seller_inventory_deduct, withdrawal_paid, badge_assign)" },
+        "affectedUserId": { "type": "string", "description": "UID of the affected user (or 'global' for platform-wide actions)" },
+        "targetResourceId": { "type": "string", "description": "Optional related document or transaction ID" },
+        "financialOperation": { "type": "boolean", "description": "True when the action mutates coins, diamonds, inventory stock, rewards, commissions, or withdrawals" },
+        "previousValue": { "type": "string", "description": "Snapshot of previous state/balance before the action (required non-empty for financial operations)" },
+        "newValue": { "type": "string", "description": "Snapshot of new state/balance after the action (required non-empty for financial operations)" },
+        "previousNumericValue": { "type": "integer", "description": "Optional exact numeric balance before a financial operation" },
+        "newNumericValue": { "type": "integer", "description": "Optional exact numeric balance after a financial operation" },
+        "deltaAmount": { "type": "integer", "description": "Optional signed delta amount for financial operations" },
+        "currency": { "type": "string", "description": "Optional currency code e.g. COINS, DIAMONDS" },
+        "receiptRef": { "type": "string", "description": "Optional receipt or ledger reference ID" },
+        "summary": { "type": "string", "description": "Human-readable audit summary" },
+        "timestamp": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "createdAtMillis": { "type": "integer", "description": "Client/server epoch milliseconds for deterministic ordering" }
+      },
+      "required": ["adminUid", "adminName", "adminRole", "actionType", "affectedUserId", "financialOperation", "previousValue", "newValue", "summary", "timestamp", "createdAtMillis"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated Lala Live user profile, balances, social counters, and legal agreement metadata.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "lalaId": { "type": "string", "description": "Unique Lala Live numeric display ID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email from Google Sign-In (owner/admin private)" },
+        "countryCode": { "type": "string", "description": "ISO country code e.g. PK, US, IN, PH, NP" },
+        "countryName": { "type": "string", "description": "Country name" },
+        "bio": { "type": "string", "description": "Short profile bio" },
+        "gender": { "type": "string", "enum": ["unspecified", "female", "male", "non_binary"] },
+        "vipTier": { "type": "integer", "description": "VIP tier 0..10" },
+        "userLevel": { "type": "integer", "description": "User Level 1..100" },
+        "streamingLevel": { "type": "integer", "description": "Separate Host Streaming Level 1..25" },
+        "streamingXp": { "type": "integer", "description": "Verified cumulative host streaming XP" },
+        "validStreamingMinutes": { "type": "integer", "description": "Verified non-abused live streaming minutes" },
+        "monthlyValidSessions": { "type": "integer", "description": "Count of verified live sessions this month" },
+        "equippedFrameId": { "type": "string", "description": "Equipped profile avatar frame ID" },
+        "equippedEntryEffectId": { "type": "string", "description": "Equipped live room entry effect ID" },
+        "wealthLevel": { "type": "integer", "description": "User wealth level" },
+        "charmLevel": { "type": "integer", "description": "User charm/host level" },
+        "coinsBalance": { "type": "integer", "description": "Current coin balance" },
+        "pointsBalance": { "type": "integer", "description": "Current withdrawable points" },
+        "unconfirmedPoints": { "type": "integer", "description": "Pending points awaiting settlement" },
+        "friendsCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "followersCount": { "type": "integer" },
+        "visitorsCount": { "type": "integer" },
+        "policyVersion": { "type": "string", "description": "Accepted legal terms version" },
+        "policyAcceptedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of legal acceptance" },
+        "role": { "type": "string", "enum": ["user", "ceo"] },
+        "agentActive": { "type": "boolean" },
+        "agencyName": { "type": "string" },
+        "agentLevel": { "type": "string", "enum": ["NONE", "D", "C", "B", "A", "S"] },
+        "username": { "type": "string", "description": "Searchable handle / username" },
+        "phoneNumber": { "type": "string", "description": "Authorized phone number for admin lookup" },
+        "withdrawalDiamonds": { "type": "integer", "description": "Available withdrawable host diamonds credited atomically on gift receipts (70% host share)" },
+        "pendingWithdrawalDiamonds": { "type": "integer", "description": "Withdrawal diamonds currently locked in pending payout requests" },
+        "totalEarnedDiamonds": { "type": "integer", "description": "Cumulative lifetime diamonds earned by host from gifts" },
+        "receivedGiftsCount": { "type": "integer", "description": "Total gift count received by host" },
+        "coinSellerActive": { "type": "boolean", "description": "Whether user is an active Official Coin Seller" },
+        "coinSellerCode": { "type": "string", "description": "Assigned Coin Seller Code e.g. CS-2488" },
+        "coinSellerBadge": { "type": "boolean", "description": "Auto-synced Official Coin Seller profile badge flag" },
+        "coinSellerBadgeOverride": { "type": "boolean", "description": "CEO manual override flag for Coin Seller badge visibility" },
+        "assignedBadges": { "type": "array", "items": { "type": "string" }, "description": "Verified multi-badge IDs assigned by CEO" },
+        "assignedFrames": { "type": "array", "items": { "type": "string" }, "description": "Verified avatar frame IDs assigned by CEO" },
+        "lastGiftDiamondTxId": { "type": "string", "description": "Most recent idempotent gift diamond credit transaction ID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "lalaId", "displayName", "countryCode", "role", "createdAt", "updatedAt"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "Dedicated real-time user economic wallet segregating Coins, Reward Points, Agency Commission, and Coin Seller inventory.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "walletType": { "type": "string", "enum": ["coins", "reward_points", "agency_commission", "seller_inventory"] },
+        "currency": { "type": "string", "enum": ["COINS", "POINTS"] },
+        "availableBalance": { "type": "integer", "description": "Available spendable or withdrawable balance" },
+        "lockedBalance": { "type": "integer", "description": "Balance held in pending withdrawals or escrows" },
+        "lifetimeEarned": { "type": "integer", "description": "Cumulative credited balance" },
+        "lifetimeSpent": { "type": "integer", "description": "Cumulative spent or converted balance" },
+        "conversionRate": { "type": "integer", "description": "CEO-configurable point-to-coin rate (default 100)" },
+        "status": { "type": "string", "enum": ["active", "frozen", "closed"] },
+        "agencyUid": { "type": "string", "description": "Optional linked agency UID" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "walletType", "currency", "availableBalance", "lockedBalance", "lifetimeEarned", "lifetimeSpent", "conversionRate", "status", "createdAt", "updatedAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "User wallet ledger record for coins, points, transfers, and rewards.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string", "enum": ["coin_topup", "point_exchange", "gift_sent", "gift_received", "transfer", "reward_claim", "withdrawal", "redeem_code"] },
+        "direction": { "type": "string", "enum": ["gain", "expense"] },
+        "title": { "type": "string" },
+        "accountType": { "type": "string", "enum": ["Coins account", "Agent Account", "Points"] },
+        "targetId": { "type": "string" },
+        "amount": { "type": "integer" },
+        "balanceAfter": { "type": "integer" },
+        "status": { "type": "string", "enum": ["completed", "pending", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "direction", "title", "accountType", "amount", "balanceAfter", "status", "createdAt"]
+    },
+    "WatchHistoryEntry": {
+      "title": "WatchHistoryEntry",
+      "description": "Recently watched live stream or party room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostLalaId": { "type": "string" },
+        "category": { "type": "string" },
+        "watchedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "roomId", "hostName", "category", "watchedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "Virtual frame, ride, badge, or rare ID owned by the user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "storeItemId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "itemType": { "type": "string", "description": "frame, entry_effect, store, ride, or badge" },
+        "rarity": { "type": "string", "enum": ["COMMON", "SR", "SSR"] },
+        "equipped": { "type": "boolean" },
+        "permanent": { "type": "boolean" },
+        "expiresAtMillis": { "type": "integer" },
+        "expiresLabel": { "type": "string" },
+        "acquiredAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "storeItemId", "name", "category", "rarity", "equipped", "acquiredAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "User added to personal blacklist.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "targetName": { "type": "string" },
+        "targetLalaId": { "type": "string" },
+        "blockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetUserId", "targetName", "blockedAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Official and system notifications delivered to a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string", "enum": ["official_announcement", "account_security", "system_message", "stranger_message", "withdrawal_notification", "earnings_notification"] },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "verifiedOfficial": { "type": "boolean" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "title", "body", "verifiedOfficial", "read", "createdAt"]
+    },
+    "SupportDraft": {
+      "title": "SupportDraft",
+      "description": "Saved draft for Contact Customer Service form.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "category": { "type": "string" },
+        "issueDetail": { "type": "string" },
+        "description": { "type": "string" },
+        "reportedUserId": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "category", "description", "updatedAt"]
+    },
+    "LiveRoom": {
+      "title": "LiveRoom",
+      "description": "Active or archived video live broadcast or multi-seat voice party room.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostLalaId": { "type": "string" },
+        "hostCountry": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "language": { "type": "string" },
+        "roomType": { "type": "string", "enum": ["video", "voice_party"] },
+        "seatCount": { "type": "integer" },
+        "privateRoom": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["live", "ended"] },
+        "sessionId": { "type": "string" },
+        "lastHeartbeatMillis": { "type": "integer" },
+        "endedAtMillis": { "type": "integer" },
+        "hostStreamingLevel": { "type": "integer" },
+        "hostFrameId": { "type": "string" },
+        "announcementText": { "type": "string" },
+        "mutedUserUids": { "type": "array" },
+        "pkActive": { "type": "boolean" },
+        "viewerCount": { "type": "integer" },
+        "pointsEarned": { "type": "integer" },
+        "durationSeconds": { "type": "integer" },
+        "newFollowers": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "hostLalaId", "hostCountry", "title", "category", "language", "roomType", "seatCount", "privateRoom", "status", "pkActive", "viewerCount", "pointsEarned", "durationSeconds", "newFollowers", "createdAt", "updatedAt"]
+    },
+    "LiveRoomMessage": {
+      "title": "LiveRoomMessage",
+      "description": "Real-time chat, join, system, or gift message inside a live room with avatar, frame, VIP, level, agency, moderator, and entry effect metadata.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderLevel": { "type": "integer" },
+        "senderAvatarUri": { "type": "string" },
+        "senderVipTier": { "type": "integer" },
+        "senderFrameId": { "type": "string" },
+        "senderAgencyBadge": { "type": "string" },
+        "senderIsModerator": { "type": "boolean" },
+        "senderStreamingLevel": { "type": "integer" },
+        "entryEffectId": { "type": "string" },
+        "type": { "type": "string", "enum": ["chat", "join", "gift", "system", "sticker", "dice", "megaphone"] },
+        "text": { "type": "string" },
+        "giftName": { "type": "string" },
+        "giftValue": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "senderUid", "senderName", "type", "text", "createdAt"]
+    },
+    "LiveRoomSeat": {
+      "title": "LiveRoomSeat",
+      "description": "Guest seat state inside a party room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "seatNumber": { "type": "integer" },
+        "occupantUid": { "type": "string" },
+        "occupantName": { "type": "string" },
+        "muted": { "type": "boolean" },
+        "locked": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "hostUid", "seatNumber", "muted", "locked", "updatedAt"]
+    },
+    "LiveEvent": {
+      "title": "LiveEvent",
+      "description": "Scheduled upcoming live stream event.",
+      "type": "object",
+      "properties": {
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "scheduledLabel": { "type": "string" },
+        "visibility": { "type": "string", "enum": ["public", "followers"] },
+        "reminderCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["hostUid", "hostName", "title", "category", "scheduledLabel", "visibility", "reminderCount", "createdAt"]
+    },
+    "SquarePost": {
+      "title": "SquarePost",
+      "description": "Moments social feed post supporting photos, videos, reels, unique per-UID likes/shares, and direct post gifting.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorLalaId": { "type": "string" },
+        "authorCountry": { "type": "string" },
+        "authorAvatarUri": { "type": "string" },
+        "authorGender": { "type": "string" },
+        "topicTag": { "type": "string" },
+        "content": { "type": "string" },
+        "mediaType": { "type": "string", "enum": ["text", "image", "video", "reel"] },
+        "mediaUris": { "type": "array" },
+        "likesCount": { "type": "integer" },
+        "likedByUids": { "type": "array" },
+        "sharesCount": { "type": "integer" },
+        "sharedByUids": { "type": "array" },
+        "giftsCount": { "type": "integer" },
+        "giftCoinsTotal": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["public", "followers", "friends", "private"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "authorLalaId", "authorCountry", "content", "mediaType", "likesCount", "commentsCount", "visibility", "createdAt", "updatedAt"]
+    },
+    "SquareComment": {
+      "title": "SquareComment",
+      "description": "Comment on a Square social post.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorUid", "authorName", "text", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct messaging thread between two users.",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array", "description": "Bounded list of 2 UIDs" },
+        "peerName": { "type": "string" },
+        "peerLalaId": { "type": "string" },
+        "lastMessage": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUids", "peerName", "lastMessage", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Single message inside a direct conversation.",
+      "type": "object",
+      "properties": {
+        "convId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "msgType": { "type": "string", "enum": ["text", "voice", "image"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["convId", "participantUids", "senderUid", "senderName", "text", "msgType", "createdAt"]
+    },
+    "AgentProfile": {
+      "title": "AgentProfile",
+      "description": "Agency and agent management profile.",
+      "type": "object",
+      "properties": {
+        "agentUid": { "type": "string" },
+        "agencyName": { "type": "string" },
+        "country": { "type": "string" },
+        "agentLevel": { "type": "string", "enum": ["D", "C", "B", "A", "S"] },
+        "commissionRate": { "type": "integer" },
+        "inviteCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "hostCount": { "type": "integer" },
+        "subAgentCount": { "type": "integer" },
+        "earnedToday": { "type": "integer" },
+        "accumulatedEarnings": { "type": "integer" },
+        "parentAgentUid": { "type": "string", "description": "Optional parent Agent UID for sub-agencies" },
+        "parentAgencyName": { "type": "string" },
+        "agentPrivilegeActive": { "type": "boolean", "description": "CEO-controlled Agent privilege flag" },
+        "agentPrivilegeStatus": { "type": "string", "enum": ["none", "active", "suspended", "removed"] },
+        "canCreateSubAgency": { "type": "boolean", "description": "CEO-controlled sub-agency creation permission" },
+        "canManageSubAgencies": { "type": "boolean" },
+        "canTransferAgencies": { "type": "boolean" },
+        "canApproveHostRequests": { "type": "boolean" },
+        "subAgencyCount": { "type": "integer" },
+        "hierarchyDepth": { "type": "integer" },
+        "agentActivatedByUid": { "type": "string" },
+        "agentActivatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["agentUid", "agencyName", "country", "agentLevel", "commissionRate", "inviteCode", "status", "hostCount", "subAgentCount", "earnedToday", "accumulatedEarnings", "createdAt", "updatedAt"]
+    },
+    "HostApplication": {
+      "title": "HostApplication",
+      "description": "Host join or leave agency request.",
+      "type": "object",
+      "properties": {
+        "agentUid": { "type": "string" },
+        "hostUid": { "type": "string" },
+        "hostName": { "type": "string" },
+        "hostLalaId": { "type": "string" },
+        "requestType": { "type": "string", "enum": ["join", "leave"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "quit"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["agentUid", "hostUid", "hostName", "hostLalaId", "requestType", "status", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Help Center support ticket routed directly to CEO inbox.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userLalaId": { "type": "string" },
+        "ticketNumber": { "type": "string" },
+        "category": { "type": "string", "enum": ["Consult", "Report Complaints", "Feedback", "Business Cooperation"] },
+        "issueDetail": { "type": "string" },
+        "description": { "type": "string" },
+        "reportedUserId": { "type": "string" },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "status": { "type": "string", "enum": ["pending", "waiting_user", "solved"] },
+        "assigneeRole": { "type": "string" },
+        "ratingStars": { "type": "integer" },
+        "ratingComment": { "type": "string" },
+        "lastMessage": { "type": "string" },
+        "unreadForUser": { "type": "boolean" },
+        "unreadForStaff": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "ticketNumber", "category", "issueDetail", "description", "priority", "status", "assigneeRole", "lastMessage", "unreadForUser", "unreadForStaff", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "SupportMessage",
+      "description": "Message inside a Help Center ticket conversation.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string" },
+        "ticketOwnerUid": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderType": { "type": "string", "enum": ["user", "ceo_support", "system"] },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "ticketOwnerUid", "senderUid", "senderName", "senderType", "text", "createdAt"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "Host or agent payout withdrawal request.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "amountPoints": { "type": "integer" },
+        "payoutMethod": { "type": "string" },
+        "accountHint": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "paid", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "amountPoints", "payoutMethod", "accountHint", "status", "createdAt", "updatedAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Moderation report filed by a user.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["user", "room", "post"] },
+        "targetId": { "type": "string" },
+        "reason": { "type": "string" },
+        "details": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "targetType", "targetId", "reason", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile document."
+    },
+    "/users/{userId}/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/Wallet" },
+      "description": "Dedicated real-time user economic wallets (coins, reward_points, agency_commission, seller_inventory)."
+    },
+    "/users/{userId}/walletTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "User wallet ledger transactions."
+    },
+    "/users/{userId}/watchHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/WatchHistoryEntry" },
+      "description": "User recently watched live rooms."
+    },
+    "/users/{userId}/inventory/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "User bag items, frames, rides, and rare IDs."
+    },
+    "/users/{userId}/blockedUsers/{targetId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "User personal blacklist."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Official and system user notifications."
+    },
+    "/users/{userId}/supportDrafts/{draftId}": {
+      "schema": { "$ref": "#/entities/SupportDraft" },
+      "description": "Saved Help Center customer service drafts."
+    },
+    "/users/{userId}/streamingSessions/{sessionId}": {
+      "description": "Immutable anti-replay ledger of completed verified live streaming sessions awarding Streaming Level (1-25) XP."
+    },
+    "/liveRooms/{roomId}": {
+      "schema": { "$ref": "#/entities/LiveRoom" },
+      "description": "Video live broadcasts and multi-seat voice party rooms."
+    },
+    "/liveRooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/LiveRoomMessage" },
+      "description": "Live room chat, join, and gift events."
+    },
+    "/liveRooms/{roomId}/seats/{seatIndex}": {
+      "schema": { "$ref": "#/entities/LiveRoomSeat" },
+      "description": "Party room guest seat states."
+    },
+    "/liveEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/LiveEvent" },
+      "description": "Scheduled future live broadcast events."
+    },
+    "/squarePosts/{postId}": {
+      "schema": { "$ref": "#/entities/SquarePost" },
+      "description": "Square social feed posts."
+    },
+    "/squarePosts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/SquareComment" },
+      "description": "Comments on Square posts."
+    },
+    "/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Private 1:1 messaging threads."
+    },
+    "/conversations/{convId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Messages inside private 1:1 conversations."
+    },
+    "/agents/{agentUid}": {
+      "schema": { "$ref": "#/entities/AgentProfile" },
+      "description": "Agent and agency profiles."
+    },
+    "/agents/{agentUid}/hostApplications/{appId}": {
+      "schema": { "$ref": "#/entities/HostApplication" },
+      "description": "Host join/leave applications for an agency."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Help Center support tickets routed to CEO."
+    },
+    "/supportTickets/{ticketId}/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/SupportMessage" },
+      "description": "Support ticket conversation messages."
+    },
+    "/withdrawalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/WithdrawalRequest" },
+      "description": "Withdrawal requests submitted by hosts/agents."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SafetyReport" },
+      "description": "Safety and moderation reports."
+    },
+    "/publicProfiles/{userId}": {
+      "description": "Non-PII public social profile directory for discovery, follow/friends, calls, and agency display."
+    },
+    "/follows/{followId}": {
+      "description": "Directed user follow graph edges."
+    },
+    "/friendRequests/{reqId}": {
+      "description": "Pending, accepted, or rejected friend requests."
+    },
+    "/friendships/{pairId}": {
+      "description": "Confirmed mutual friendships."
+    },
+    "/callSessions/{callId}": {
+      "description": "Real-time 1:1 audio and video call signaling and history."
+    },
+    "/giftCatalog/{giftId}": {
+      "description": "CEO-managed 12-category gift catalog items."
+    },
+    "/giftTransactions/{txId}": {
+      "description": "Immutable gift send ledger with 70% receiver reward, 30% platform share, and separate agency commission metadata."
+    },
+    "/agencyCommissions/{giftTxId}": {
+      "description": "Deterministic anti-duplicate agency commission payout records keyed by giftTxId."
+    },
+    "/agencyJoinRequests/{reqId}": {
+      "description": "User requests to join, leave, or transfer agencies via verified Agency Code."
+    },
+    "/platformFinance/{docId}": {
+      "description": "Aggregated platform revenue, receiver rewards, and agency commission ledger summary."
+    },
+    "/legalPolicies/{docId}": {
+      "description": "CEO-managed Terms of Service, Privacy Policy, and DPO contact metadata publicly readable for the Login Screen and legal viewers."
+    },
+    "/officialAnnouncements/{announcementId}": {
+      "description": "CEO-published Official Announcements (title, body, dateLabel, optional imageUrl, actionTarget) broadcast in real time to every registered user's Message inbox."
+    },
+    "/agentWallets/{agentUid}": {
+      "description": "Dedicated Agent Earnings Wallet segregating Available, Pending, Withdrawn, Total, Host Commission, and Sub-Agency Override Commission coins."
+    },
+    "/agentCommissionLedger/{ledgerId}": {
+      "description": "Immutable anti-duplicate Agent commission ledger keyed by deterministic ID `${sourceTxId}_${agentUid}` recording dynamic commission difference rates."
+    },
+    "/agencyTransferRequests/{reqId}": {
+      "description": "Agency transfer requests submitted by active Agents for final CEO review and circular-hierarchy-safe execution."
+    },
+    "/agencyRemovalRequests/{reqId}": {
+      "description": "2-stage Agency removal workflow: Agency Owner submits (pending_agent) -> Assigned Agent reviews (pending_ceo / rejected_by_agent) -> CEO finalizes (approved / rejected_by_ceo)."
+    },
+    "/hostTransferRequests/{reqId}": {
+      "description": "Host transfer requests submitted by Agents for CEO approval."
+    },
+    "/hostRemovalRequests/{reqId}": {
+      "description": "2-stage Host removal workflow: Host submits (pending_agent) -> Assigned Agent reviews (pending_ceo / rejected_by_agent) -> CEO finalizes (approved / rejected_by_ceo)."
+    },
+    "/agentWithdrawals/{withdrawalId}": {
+      "description": "Separate Agent Wallet withdrawal requests reviewed and paid or refunded by CEO."
+    },
+    "/agentRankConfigs/{docId}": {
+      "description": "CEO-configurable Agent Ranking (S-F) criteria and benefits. Never auto-mutates agency commission percentages."
+    },
+    "/agencyTargets/{agencyUid}": {
+      "description": "CEO-assigned monthly agency gifting, active/valid/new host, and growth targets."
+    },
+    "/agentTeamMembers/{memberId}": {
+      "description": "CEO-assigned granular non-CEO staff roles under an Agent (agent_manager, agency_moderator, host_manager, recruitment_manager, finance_viewer)."
+    },
+    "/agentNotifications/{notifId}": {
+      "description": "Real-time Smart Notification Center alerts for Agents and CEO with read-state tracking."
+    },
+    "/fraudAlerts/{alertId}": {
+      "description": "CEO-only Fraud Detection & Financial Protection investigation alerts (zero auto-confiscation or auto-suspension)."
+    },
+    "/agentSupportTickets/{ticketId}": {
+      "description": "Agent Support & Financial Dispute tickets referencing original transaction IDs with CEO resolution workflow."
+    },
+    "/agentSupportTickets/{ticketId}/replies/{replyId}": {
+      "description": "Conversation thread inside Agent Support tickets supporting CEO-only internal notes isolated from Agents."
+    },
+    "/ceoAdminAuditLogs/{logId}": {
+      "description": "Immutable structured CEO administrative audit trail recording adminUid, actionType, targetUid, agencyId, previousValue, newValue, reason, and timestamp."
+    },
+    "/agencyCommissionConfigs/{configId}": {
+      "description": "CEO-controlled Monthly Agency Commission tier thresholds (4%/8%/12%/16%/20%), default rate, timezone, and separate Team Commission role rates."
+    },
+    "/agencyMonthlyPerformance/{perfId}": {
+      "description": "Real-time monthly aggregated eligible coin earnings, active/inactive host counts, achieved tier, remaining coins to next tier, and estimated/pending/paid agency commission."
+    },
+    "/hostMonthlyPerformance/{perfId}": {
+      "description": "Individual host monthly eligible coin earnings (gift + direct send) with verified host-agency binding and effective-date transfer isolation."
+    },
+    "/agencyCommissionStatements/{stmtId}": {
+      "description": "Monthly agency commission financial statements preserving historical config snapshots, gross/adjusted/net/pending/paid breakdowns, approval metadata, and payment references."
+    },
+    "/teamCommissionStatements/{stmtId}": {
+      "description": "Separate Team Commission accounting ledger for hierarchy roles (CEO, Super Admin, Admin, BD Staff, Agency, Agent, Sub Agent, Host) isolated from agency monthly tiers."
+    },
+    "/commissionAdjustments/{adjId}": {
+      "description": "Append-only audited commission adjustment and reversal records with original amount, adjusted amount, delta, reason, admin UID, and timestamp."
+    },
+    "/commissionPayments/{payId}": {
+      "description": "Idempotent commission payout records keyed by deterministic ID cpay_{statementId}_{idempotencyKey} to prevent duplicate payments."
+    },
+    "/commissionAuditLogs/{logId}": {
+      "description": "Immutable audit log for every commission tier config change, statement approval, payout, adjustment, reversal, and monthly closing."
+    },
+    "/directCoinTransfers/{txId}": {
+      "description": "Direct coin transfers strictly enforcing the 70% receiver withdrawal points and 30% platform share formula, tracked separately from gifting."
+    },
+    "/diamondLedger/{txId}": {
+      "description": "Immutable idempotent host withdrawal diamond credit ledger keyed by gift transaction ID recording 70% host share, 30% platform share, and balance before/after."
+    },
+    "/giftDiamondProcessed/{txId}": {
+      "description": "Idempotency lock documents preventing duplicate host diamond crediting for the same gift transaction."
+    },
+    "/coinSellerInventoryLedger/{txId}": {
+      "description": "Immutable Coin Seller stock movement ledger recording CEO stock additions, deductions, and seller-to-user coin transfers with audit reasons and receipts."
+    },
+    "/badgeCatalog/{badgeId}": {
+      "description": "CEO-managed official and custom badge catalog with icon artwork URLs stored in Firebase Storage under official/badges/."
+    },
+    "/frameCatalog/{frameId}": {
+      "description": "CEO-managed official and custom avatar frame catalog with artwork URLs stored in Firebase Storage under official/frames/."
+    },
+    "/userBadgeAssignments/{assignId}": {
+      "description": "Immutable audit ledger of every badge, frame, and Coin Seller badge assignment, removal, replacement, or override performed by CEO/Staff."
+    },
+    "/admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Strictly immutable administrative audit trail recording timestamps, admin UID, action type, affected user ID, and previous/new values for every administrative and financial operation."
+    }
+  }
+}
