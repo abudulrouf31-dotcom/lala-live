@@ -146,17 +146,23 @@ class SocialEconomyViewModel(
             com.example.core.ResilientFlow.run { repo.observeAgencyJoinRequests(currentUid, isCeo).resilient("agencyJoinRequests", emptyList()) }
                 .collect { _agencyJoinRequests.value = it }
         }
-        if (isCeo) {
-            sessionJobs += viewModelScope.launch {
-                com.example.core.ResilientFlow.run { repo.observePlatformFinance().resilient("platformFinance") }
-                    .collect { _platformFinance.value = it }
-            }
+    }
+
+    private var ceoFinanceJob: kotlinx.coroutines.Job? = null
+
+    fun ensureCeoFinanceStarted() {
+        if (!repo.isCurrentUserCeo() || ceoFinanceJob != null) return
+        ceoFinanceJob = viewModelScope.launch {
+            com.example.core.ResilientFlow.run { repo.observePlatformFinance().resilient("platformFinance") }
+                .collect { _platformFinance.value = it }
         }
     }
 
     fun stopAllListeners() {
         sessionJobs.forEach { it.cancel() }
         sessionJobs.clear()
+        ceoFinanceJob?.cancel()
+        ceoFinanceJob = null
         _activeCall.value = null
     }
 
@@ -287,6 +293,13 @@ class SocialEconomyViewModel(
             repo.updateProfileMediaAndPrivacy(profilePrivacy = privacy, online = online)
                 .onSuccess { _snackbar.value = "Profile preferences saved" }
                 .onFailure { _snackbar.value = it.message ?: "Update failed" }
+        }
+    }
+
+    fun setOnlinePresence(online: Boolean) {
+        if (currentUid.isBlank()) return
+        viewModelScope.launch {
+            runCatching { repo.updateProfileMediaAndPrivacy(online = online) }
         }
     }
 
@@ -422,40 +435,58 @@ class SocialEconomyViewModel(
         senderName: String,
         text: String,
         msgType: String,
-        pickedMediaUri: Uri? = null
+        pickedMediaUri: Uri? = null,
+        audioDurationSec: Int = 0
     ) {
         viewModelScope.launch {
             val uploadedUrl = if (pickedMediaUri != null) {
-                _mediaUploadState.value = MediaUploadState.Preparing("Chat Media")
-                val res = if (msgType == "video") {
-                    mediaRepo.uploadPickedVideo(
+                val label = when (msgType) {
+                    "video" -> "Chat Video"
+                    "voice" -> "Voice Message"
+                    else -> "Chat Photo"
+                }
+                _mediaUploadState.value = MediaUploadState.Preparing(label)
+                val res = when (msgType) {
+                    "video" -> mediaRepo.uploadPickedVideo(
                         uri = pickedMediaUri,
                         folder = MediaFolder.CHAT_MEDIA,
                         secondaryScopeId = convId,
                         linkedCollection = "conversations/$convId/messages",
                         linkedField = "mediaUri",
-                        onProgress = { p -> _mediaUploadState.value = MediaUploadState.Uploading(p, "Chat Video") }
+                        onProgress = { p -> _mediaUploadState.value = MediaUploadState.Uploading(p, label) }
                     )
-                } else {
-                    mediaRepo.uploadPickedImage(
+                    "voice" -> mediaRepo.uploadVoiceNote(
+                        uri = pickedMediaUri,
+                        convId = convId,
+                        onProgress = { p -> _mediaUploadState.value = MediaUploadState.Uploading(p, label) }
+                    )
+                    else -> mediaRepo.uploadPickedImage(
                         uri = pickedMediaUri,
                         folder = MediaFolder.CHAT_MEDIA,
                         secondaryScopeId = convId,
                         linkedCollection = "conversations/$convId/messages",
                         linkedField = "mediaUri",
-                        onProgress = { p -> _mediaUploadState.value = MediaUploadState.Uploading(p, "Chat Photo") }
+                        onProgress = { p -> _mediaUploadState.value = MediaUploadState.Uploading(p, label) }
                     )
                 }
                 res.getOrElse { err ->
-                    val msg = err.message ?: "Failed to upload chat media"
-                    _mediaUploadState.value = MediaUploadState.Error(msg, "Chat Media")
+                    val msg = err.message ?: "Failed to upload $label"
+                    _mediaUploadState.value = MediaUploadState.Error(msg, label)
                     _snackbar.value = msg
                     return@launch
                 }.record.downloadUrl
             } else {
                 null
             }
-            repo.sendRichDirectMessage(convId, participantUids, senderName, text, msgType, uploadedUrl)
+            repo.sendRichDirectMessage(
+                convId = convId,
+                participantUids = participantUids,
+                senderName = senderName,
+                text = text,
+                msgType = msgType,
+                mediaUri = uploadedUrl,
+                audioDurationSec = audioDurationSec
+            )
                 .onSuccess {
                     if (uploadedUrl != null) {
                         _mediaUploadState.value = MediaUploadState.Success(uploadedUrl, "Chat Media")
@@ -469,8 +500,13 @@ class SocialEconomyViewModel(
         viewModelScope.launch { repo.updateTypingStatus(convId, isTyping) }
     }
 
-    fun markRead(convId: String, participantUids: List<String>) {
-        viewModelScope.launch { repo.markConversationRead(convId, participantUids) }
+    fun markDelivered(convId: String, messageIds: List<String>) {
+        if (messageIds.isEmpty()) return
+        viewModelScope.launch { repo.markMessagesDelivered(convId, messageIds) }
+    }
+
+    fun markRead(convId: String, participantUids: List<String>, unreadMessageIds: List<String> = emptyList()) {
+        viewModelScope.launch { repo.markConversationRead(convId, participantUids, unreadMessageIds) }
     }
 
     fun deleteMessage(convId: String, msgId: String) {

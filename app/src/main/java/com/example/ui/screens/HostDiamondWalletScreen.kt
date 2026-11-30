@@ -45,7 +45,11 @@ fun HostDiamondWalletScreen(
     withdrawals: List<WithdrawalRequest>,
     minWithdrawalDiamonds: Long,
     onRequestWithdrawal: (Long, String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    policy: com.example.data.policy.PlatformPolicyConfig = com.example.data.policy.PlatformPolicyConfig(),
+    walletTransactions: List<WalletTransaction> = emptyList(),
+    onSubmitPolicyWithdrawal: ((Long, String, String, String, String) -> Unit)? = null,
+    onOpenExchangeCenter: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val brand = LocalLalaBrand.current
@@ -61,23 +65,25 @@ fun HostDiamondWalletScreen(
         profile?.receivedGiftsCount ?: 0,
         diamondLedger.sumOf { it.quantity }
     )
-    val approvedWithdrawals = withdrawals.filter { it.status == "approved" || it.status == "paid" }
-    val pendingWithdrawals = withdrawals.filter { it.status == "pending" }
+    val approvedWithdrawals = withdrawals.filter { it.status in listOf("approved", "paid", "processing") }
+    val pendingWithdrawals = withdrawals.filter { it.status in listOf("pending", "under_review") }
     val rejectedWithdrawals = withdrawals.filter { it.status == "rejected" }
 
     var selectedTab by remember { mutableIntStateOf(0) }
-    var amountText by remember { mutableStateOf("") }
-    var payoutMethod by remember { mutableStateOf("Bank Transfer") }
-    var accountHint by remember { mutableStateOf("") }
-    val payoutMethods = listOf("Bank Transfer", "JazzCash", "EasyPaisa", "USDT (TRC20)", "PayPal")
+    var showIncomeDetails by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Host Withdrawal Diamond Wallet", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text("Host Gems & Withdrawal Wallet", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("host_diamond_wallet_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    TextButton(onClick = { showIncomeDetails = true }) {
+                        Text("Income Details", color = brand.gold, fontWeight = FontWeight.Bold)
                     }
                 }
             )
@@ -111,7 +117,7 @@ fun HostDiamondWalletScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "AVAILABLE WITHDRAWAL DIAMONDS",
+                                text = "AVAILABLE WITHDRAWAL GEMS",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFFFE6A3),
                                 fontWeight = FontWeight.Bold
@@ -121,7 +127,7 @@ fun HostDiamondWalletScreen(
                                 color = Color.White.copy(alpha = 0.16f)
                             ) {
                                 Text(
-                                    text = "70% Gift Rate",
+                                    text = "${policy.hostPolicy.regularGiftHostPercent.toInt()}% Gift Rate • v${policy.version}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
@@ -146,6 +152,17 @@ fun HostDiamondWalletScreen(
                             DiamondHeroPill("Total Earned", "$totalEarnedDiamonds 💎", Color(0xFF34D399), Modifier.weight(1f))
                             DiamondHeroPill("Gifts Recv.", "$totalReceivedGifts 🎁", Color(0xFFF472B6), Modifier.weight(1f))
                         }
+                        if (onOpenExchangeCenter != null) {
+                            OutlinedButton(
+                                onClick = onOpenExchangeCenter,
+                                border = BorderStroke(1.dp, Color(0xFFF5C451)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = Color(0xFFF5C451))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Convert Gems → Coins (Tiered Rates)", color = Color(0xFFFFE6A3), fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }
@@ -154,65 +171,25 @@ fun HostDiamondWalletScreen(
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     StatusCounterCard("Approved / Paid", "${approvedWithdrawals.size}", brand.emerald, Modifier.weight(1f))
-                    StatusCounterCard("Pending", "${pendingWithdrawals.size}", brand.amber, Modifier.weight(1f))
+                    StatusCounterCard("Pending / Review", "${pendingWithdrawals.size}", brand.amber, Modifier.weight(1f))
                     StatusCounterCard("Rejected", "${rejectedWithdrawals.size}", MaterialTheme.colorScheme.error, Modifier.weight(1f))
                 }
             }
 
-            // 3. Request Diamond Withdrawal Card
+            // 3. Policy-Driven Transparent Withdrawal Calculator (Multi-Region + Currency + Fees + Net Payout)
             item {
-                LalaCard(modifier = Modifier.fillMaxWidth()) {
-                    Text("Request Diamond Withdrawal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "Minimum withdrawal: $minWithdrawalDiamonds Diamonds. Rejected requests are refunded automatically to your diamond balance.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(payoutMethods) { m ->
-                            FilterChip(
-                                selected = payoutMethod == m,
-                                onClick = { payoutMethod = m },
-                                label = { Text(m) }
-                            )
+                PolicyWithdrawalCalculatorCard(
+                    availableGems = availableDiamonds,
+                    policy = policy,
+                    roleType = profile?.role ?: "host",
+                    onSubmitPolicyWithdrawal = { gemsAmt, methodId, currency, account, role ->
+                        if (onSubmitPolicyWithdrawal != null) {
+                            onSubmitPolicyWithdrawal(gemsAmt, methodId, currency, account, role)
+                        } else {
+                            onRequestWithdrawal(gemsAmt, "$methodId ($currency)", account)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = amountText,
-                        onValueChange = { amountText = it.filter(Char::isDigit) },
-                        label = { Text("Diamonds to Withdraw (Avail: $availableDiamonds)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth().testTag("diamond_withdraw_amount")
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = accountHint,
-                        onValueChange = { accountHint = it },
-                        label = { Text("Payout Account / Wallet Address / Number") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("diamond_withdraw_account")
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    val parsedAmt = amountText.toLongOrNull() ?: 0L
-                    Button(
-                        onClick = {
-                            if (parsedAmt >= minWithdrawalDiamonds && accountHint.trim().length >= 3) {
-                                onRequestWithdrawal(parsedAmt, payoutMethod, accountHint.trim())
-                                amountText = ""
-                                accountHint = ""
-                            }
-                        },
-                        enabled = parsedAmt >= minWithdrawalDiamonds && parsedAmt <= availableDiamonds && accountHint.trim().length >= 3,
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("diamond_withdraw_submit")
-                    ) {
-                        Icon(Icons.Default.AccountBalanceWallet, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Submit Withdrawal Request", fontWeight = FontWeight.Bold)
-                    }
-                }
+                )
             }
 
             // 4. Tabs: Gift-to-Diamond Ledger vs Withdrawal Requests
@@ -285,32 +262,15 @@ fun HostDiamondWalletScreen(
                     }
                 } else {
                     items(withdrawals, key = { it.id }) { w ->
-                        val statusColor = when (w.status) {
-                            "paid", "approved" -> brand.emerald
-                            "rejected" -> MaterialTheme.colorScheme.error
-                            else -> brand.amber
-                        }
                         LalaCard(modifier = Modifier.fillMaxWidth()) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("${w.payoutMethod} • ${w.accountHint}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                     Text("Request ID: ${w.id.take(12)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("${w.amountPoints} 💎", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold)
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = statusColor.copy(alpha = 0.16f),
-                                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
-                                    ) {
-                                        Text(
-                                            w.status.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = statusColor,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
+                                    WithdrawalStatusPill(w.status)
                                 }
                             }
                         }
@@ -318,6 +278,13 @@ fun HostDiamondWalletScreen(
                 }
             }
         }
+    }
+
+    if (showIncomeDetails) {
+        IncomeDetailsFilterSheet(
+            transactions = walletTransactions,
+            onDismiss = { showIncomeDetails = false }
+        )
     }
 }
 

@@ -71,6 +71,7 @@ fun PostMomentsScreen(
     var showEmojiBar by remember { mutableStateOf(false) }
     var showMentionSheet by remember { mutableStateOf(false) }
     var showReelStudio by remember { mutableStateOf(false) }
+    var previewComposerVideoUri by remember { mutableStateOf<String?>(null) }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 3)
@@ -178,23 +179,21 @@ fun PostMomentsScreen(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(PoppoPalette.ChipNeutralBg)
                         ) {
-                            AsyncImage(
-                                model = uri,
-                                contentDescription = "Selected media",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
                             if (selectedMediaType == "video" || selectedMediaType == "reel") {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.Center)
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.55f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                }
+                                com.example.ui.components.LalaVideoThumbnailCard(
+                                    videoSource = uri.toString(),
+                                    badgeLabel = if (selectedMediaType == "reel") "REEL" else "VIDEO",
+                                    playIconSize = 30.dp,
+                                    onPlayClick = { previewComposerVideoUri = uri.toString() },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = uri,
+                                    contentDescription = "Selected media",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
                             Box(
                                 modifier = Modifier
@@ -445,6 +444,14 @@ fun PostMomentsScreen(
                 Text("Post", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    previewComposerVideoUri?.let { vUri ->
+        com.example.ui.components.LalaFullScreenVideoDialog(
+            videoUrl = vUri,
+            title = "Video Preview",
+            onDismiss = { previewComposerVideoUri = null }
+        )
     }
 
     // Bottom Sheet: Add photos / Add videos / Cancel

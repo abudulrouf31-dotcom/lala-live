@@ -4053,14 +4053,179 @@ test("Face Verification & Identity Protection: anti-tamper Blue Tick, encrypted 
   await assertFails(ceoDb.collection("faceVerificationLogs").doc(logId).delete());
 });
 
+test("Phase 1 FCM tokens (/users/{userId}/fcmTokens/{deviceId}): strict owner isolation, validation, and cleanup", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const ceoDb = testEnv.authenticatedContext(CEO_UID, { email: CEO_EMAIL, email_verified: true }).firestore();
+  const now = pastDate(2000);
+  const deviceId = "and_device_0123456789abcdef";
+  const validTokenDoc = {
+    userId: ALICE_UID,
+    deviceId,
+    token: "fcm_token_real_android_registration_value_1234567890",
+    platform: "android",
+    appVersion: "1.0.0",
+    sdkInt: 34,
+    notificationsEnabled: true,
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  };
 
+  // Unauthenticated access denied
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).set(validTokenDoc)
+  );
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("fcmTokens").get()
+  );
 
+  // Owner registers device token (matches FcmTokenRepository.syncCurrentDeviceToken payload)
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).set(validTokenDoc)
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).get()
+  );
 
+  // Cross-user read/write/delete strictly denied
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).set({
+      ...validTokenDoc,
+      token: "hijacked_token_string_12345678901234567890",
+    })
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).delete()
+  );
 
+  // Invalid token (too short) and ghost field rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc("and_bad_short").set({
+      ...validTokenDoc,
+      deviceId: "and_bad_short",
+      token: "short",
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc("and_bad_ghost").set({
+      ...validTokenDoc,
+      deviceId: "and_bad_ghost",
+      ghostField: true,
+    })
+  );
 
+  // CEO can inspect token registry; owner can unregister on sign-out
+  await assertSucceeds(
+    ceoDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("fcmTokens").doc(deviceId).delete()
+  );
+});
 
+test("Phase 2 Advanced Chat: voice notes (audioDurationSec), video/image media, typing indicator, and sent->delivered->read receipts", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const charlieDb = testEnv.authenticatedContext("charlie_uid_003").firestore();
+  const now = pastDate(5000);
+  const convId = "conv_phase2_chat_01";
 
+  // 1. Alice starts conversation with Bob
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).set({
+      participantUids: [ALICE_UID, BOB_UID],
+      peerName: "Bob",
+      peerLalaId: "112233",
+      isGroup: false,
+      lastMessage: "🎙️ Voice note (0:18)",
+      typingUids: [],
+      lastSenderUid: ALICE_UID,
+      lastReadBy: [ALICE_UID],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
 
+  // 2. Alice sends a real voice note message with audioDurationSec and initial deliveryStatus="sent"
+  await assertSucceeds(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_1").set({
+      convId,
+      participantUids: [ALICE_UID, BOB_UID],
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      text: "🎙️ Voice note (0:18)",
+      msgType: "voice",
+      mediaUri: "https://firebasestorage.googleapis.com/v0/b/lala/o/chats%2Fconv_phase2_chat_01%2Fvoice_1.m4a",
+      audioDurationSec: 18,
+      deliveryStatus: "sent",
+      createdAt: pastDate(4000),
+    })
+  );
 
+  // 3. Invalid audioDurationSec (> 600s) and invalid deliveryStatus rejected
+  await assertFails(
+    aliceDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_bad").set({
+      convId,
+      participantUids: [ALICE_UID, BOB_UID],
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      text: "Too long",
+      msgType: "voice",
+      audioDurationSec: 999,
+      deliveryStatus: "sent",
+      createdAt: pastDate(3500),
+    })
+  );
 
+  // 4. Bob updates typingUids on conversation, marks message delivered -> read, and updates lastReadBy
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).update({
+      typingUids: [BOB_UID],
+      updatedAt: pastDate(3000),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_1").update({
+      deliveryStatus: "delivered",
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_1").update({
+      deliveryStatus: "read",
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("conversations").doc(convId).update({
+      typingUids: [],
+      lastReadBy: [ALICE_UID, BOB_UID],
+      updatedAt: pastDate(2000),
+    })
+  );
 
+  // 5. Bob CANNOT tamper with Alice's message text or audioDurationSec
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_1").update({
+      text: "Edited by peer",
+    })
+  );
+  await assertFails(
+    bobDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_1").update({
+      audioDurationSec: 1,
+    })
+  );
+
+  // 6. Outsider Charlie cannot read or update deliveryStatus
+  await assertFails(
+    charlieDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_1").get()
+  );
+  await assertFails(
+    charlieDb.collection("conversations").doc(convId).collection("messages").doc("msg_voice_1").update({
+      deliveryStatus: "read",
+    })
+  );
+});

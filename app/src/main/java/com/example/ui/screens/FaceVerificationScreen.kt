@@ -21,6 +21,8 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -171,6 +173,7 @@ fun FaceVerificationScreen(
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val currentStatus = FaceVerificationStatus.fromCode(profile?.faceVerificationStatus)
     val isCurrentlyVerified = profile?.hasActiveBlueTick() == true
 
@@ -183,6 +186,7 @@ fun FaceVerificationScreen(
     var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var pickedPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var photoDecodeError by remember { mutableStateOf<String?>(null) }
+    var decodingPickedPhoto by remember { mutableStateOf(false) }
 
     val challenge = remember { LivenessChallenge.entries.random() }
     var liveNeutralBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -213,12 +217,23 @@ fun FaceVerificationScreen(
     ) { uri ->
         if (uri != null) {
             pickedPhotoUri = uri
-            val decoded = decodeBitmapFromUri(context, uri)
-            if (decoded != null) {
-                pickedPhotoBitmap = decoded
-                photoDecodeError = null
-            } else {
-                photoDecodeError = "Could not load selected photograph. Please pick a clear JPG or PNG photo."
+            photoDecodeError = null
+            decodingPickedPhoto = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val decoded = com.example.core.SafeBitmapLoader.decodeSoftwareBitmapFromUri(
+                    context = context,
+                    uri = uri,
+                    maxEdgePx = 960
+                )
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    decodingPickedPhoto = false
+                    if (decoded != null) {
+                        pickedPhotoBitmap = decoded
+                        photoDecodeError = null
+                    } else {
+                        photoDecodeError = "Could not load selected photograph. Please pick a clear JPG or PNG photo."
+                    }
+                }
             }
         }
     }
@@ -1090,8 +1105,18 @@ private fun LiveFaceScanStepCard(
                             val preview = Preview.Builder().build().also {
                                 it.surfaceProvider = previewView.surfaceProvider
                             }
+                            val resolutionSelector = androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                                .setResolutionStrategy(
+                                    androidx.camera.core.resolutionselector.ResolutionStrategy(
+                                        android.util.Size(960, 1280),
+                                        androidx.camera.core.resolutionselector.ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                    )
+                                )
+                                .build()
                             val capture = ImageCapture.Builder()
                                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                                .setResolutionSelector(resolutionSelector)
+                                .setJpegQuality(82)
                                 .build()
                             val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
                                 CameraSelector.DEFAULT_FRONT_CAMERA
@@ -1249,27 +1274,41 @@ private fun LiveFaceScanStepCard(
                     }
                     onCapturingChanged(true)
                     onCameraError(null)
+                    val mainExecutor = ContextCompat.getMainExecutor(context)
+                    val bgExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
                     cap.takePicture(
-                        ContextCompat.getMainExecutor(context),
+                        bgExecutor,
                         object : ImageCapture.OnImageCapturedCallback() {
                             override fun onCaptureSuccess(image: ImageProxy) {
-                                val bmp = imageProxyToUprightBitmap(image)
-                                image.close()
-                                if (bmp == null) {
-                                    onCapturingChanged(false)
-                                    onCameraError("Could not process camera frame. Please try again.")
-                                    return
+                                val bmp = try {
+                                    com.example.core.SafeBitmapLoader.imageProxyToSafeDownscaledBitmap(
+                                        image = image,
+                                        maxEdgePx = 960
+                                    )
+                                } finally {
+                                    runCatching { image.close() }
+                                    runCatching { bgExecutor.shutdown() }
                                 }
-                                if (scanStage == 0) {
-                                    onCapturedNeutral(bmp)
-                                } else {
-                                    onCapturedChallenge(bmp)
+                                mainExecutor.execute {
+                                    if (bmp == null) {
+                                        onCapturingChanged(false)
+                                        onCameraError("Could not process camera frame. Please try again.")
+                                        return@execute
+                                    }
+                                    if (scanStage == 0) {
+                                        onCapturedNeutral(bmp)
+                                    } else {
+                                        onCapturedChallenge(bmp)
+                                    }
                                 }
                             }
 
                             override fun onError(exception: ImageCaptureException) {
-                                onCapturingChanged(false)
-                                onCameraError("Capture failed: ${exception.message}")
+                                runCatching { bgExecutor.shutdown() }
+                                mainExecutor.execute {
+                                    onCapturingChanged(false)
+                                    onCameraError("Capture failed: ${exception.message}")
+                                }
                             }
                         }
                     )
@@ -1694,38 +1733,8 @@ private fun UserVerificationRequestHistoryCard(request: FaceVerificationRequest)
     }
 }
 
-private fun decodeBitmapFromUri(context: Context, uri: Uri): Bitmap? {
-    return runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val source = ImageDecoder.createSource(context.contentResolver, uri)
-            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                decoder.isMutableRequired = false
-                val maxEdge = maxOf(info.size.width, info.size.height)
-                if (maxEdge > 960) {
-                    val ratio = 960f / maxEdge.toFloat()
-                    decoder.setTargetSize(
-                        (info.size.width * ratio).roundToInt().coerceAtLeast(1),
-                        (info.size.height * ratio).roundToInt().coerceAtLeast(1)
-                    )
-                }
-            }
-        } else {
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                BitmapFactory.decodeStream(stream)
-            }
-        }
-    }.getOrNull()
-}
+private fun decodeBitmapFromUri(context: Context, uri: Uri): Bitmap? =
+    com.example.core.SafeBitmapLoader.decodeSoftwareBitmapFromUri(context, uri, maxEdgePx = 960)
 
-private fun imageProxyToUprightBitmap(image: ImageProxy): Bitmap? {
-    return runCatching {
-        val rawBitmap = image.toBitmap()
-        val rotation = image.imageInfo.rotationDegrees
-        if (rotation == 0) {
-            rawBitmap
-        } else {
-            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-            Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
-        }
-    }.getOrNull()
-}
+private fun imageProxyToUprightBitmap(image: ImageProxy): Bitmap? =
+    com.example.core.SafeBitmapLoader.imageProxyToSafeDownscaledBitmap(image, maxEdgePx = 960)

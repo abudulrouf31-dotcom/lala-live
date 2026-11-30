@@ -591,6 +591,7 @@ fun HostToolsGridSheet(
                     ToolGridEntry("Screen recording", Icons.Default.FiberManualRecord, if (isRecording) "REC" else null) {
                         onToggleRecording()
                     },
+                    ToolGridEntry("Gem Reset", Icons.Default.RestartAlt, "Display") { subModal = "gem_reset" },
                     ToolGridEntry("Live Stream Intro", Icons.Default.Description, null) { subModal = "intro" }
                 )
                 ToolGridRows(entries = hostTools, columns = 5)
@@ -887,6 +888,44 @@ fun HostToolsGridSheet(
                         onSetWishTarget(target)
                         subModal = null
                     }) { Text("Save Wish") }
+                },
+                dismissButton = { TextButton(onClick = { subModal = null }) { Text("Cancel") } }
+            )
+        }
+        "gem_reset" -> {
+            var resetMode by remember { mutableStateOf("session") }
+            AlertDialog(
+                onDismissRequest = { subModal = null },
+                title = { Text("Room Gem Display Reset") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "Reset the on-screen live room gem counter for audience goals. This is a display-only counter and NEVER reduces your earned Gems or Wallet balance.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = resetMode == "session",
+                                onClick = { resetMode = "session" },
+                                label = { Text("Reset Per Session") }
+                            )
+                            FilterChip(
+                                selected = resetMode == "daily",
+                                onClick = { resetMode = "daily" },
+                                label = { Text("Reset Daily") }
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        onUpdateRoomSetting(
+                            mapOf("gemDisplayResetMode" to resetMode, "gemDisplayResetAtMillis" to System.currentTimeMillis()),
+                            if (resetMode == "session") "Gem display counter set to Reset Per Session (earnings preserved)"
+                            else "Gem display counter set to Reset Daily (earnings preserved)"
+                        )
+                        subModal = null
+                    }) { Text("Apply Reset Mode") }
                 },
                 dismissButton = { TextButton(onClick = { subModal = null }) { Text("Cancel") } }
             )
@@ -1635,7 +1674,7 @@ fun LiveAudioQualityStudioSheet(
                         Text("📡 Live Broadcast Quality", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFDE68A))
                         Text("Video Resolution:", fontSize = 12.sp, color = Color(0xFFC4B5FD))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf("SD 360p", "HD 720p", "Full HD 1080p").forEach { q ->
+                            listOf("SD 360p", "SD 540p", "HD 720p", "Full HD 1080p").forEach { q ->
                                 FilterChip(
                                     selected = zegoState.videoQualityPreset == q,
                                     onClick = { onVideoQualityChange(q) },

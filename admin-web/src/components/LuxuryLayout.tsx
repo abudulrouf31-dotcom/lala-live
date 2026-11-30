@@ -30,6 +30,7 @@ interface NavItem {
 
 export const ADMIN_NAV_ITEMS: NavItem[] = [
   { key: "dashboard", label: "CEO Dashboard", group: "Executive", icon: <LayoutDashboard className="h-4 w-4" /> },
+  { key: "policy_center", label: "CEO Policy Center (18)", group: "Executive", icon: <Crown className="h-4 w-4" /> },
   { key: "users", label: "User ID Search & Roles", group: "Executive", icon: <Users className="h-4 w-4" />, perm: "permUserManagement" },
   { key: "coins", label: "Coins, Sellers & Recharges", group: "Economy", icon: <Coins className="h-4 w-4" />, perm: "permCoinManagement" },
   { key: "withdrawals", label: "Withdrawals & Earnings", group: "Economy", icon: <Wallet className="h-4 w-4" />, perm: "permWithdrawalManagement" },
@@ -57,7 +58,7 @@ export function LuxuryLayout({
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const visibleNav = ADMIN_NAV_ITEMS.filter((item) => {
-    if (item.key === "permissions_settings") return auth.isCeo;
+    if (item.key === "permissions_settings" || item.key === "policy_center") return auth.isCeo;
     return auth.hasPermission(item.perm);
   });
 

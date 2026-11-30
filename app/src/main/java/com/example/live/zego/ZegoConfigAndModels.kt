@@ -4,6 +4,7 @@ import com.example.data.LiveRoom
 import com.example.data.LiveRoomSeat
 import com.example.data.live.ActiveSeatLock
 import com.example.data.live.NetworkQualityLevel
+import com.example.live.network.LiveStreamTelemetry
 
 /**
  * Public, non-secret client configuration for ZEGOCLOUD Express SDK.
@@ -121,6 +122,11 @@ data class ZegoSessionUiState(
     val soundLevelByUid: Map<String, Float> = emptyMap(),
     val remoteStreams: List<ZegoRemoteStreamInfo> = emptyList(),
     val networkQuality: NetworkQualityLevel = NetworkQualityLevel.EXCELLENT,
+    val beautySettings: ZegoBeautySettings = ZegoBeautySettings(),
+    val effectsEnvReady: Boolean = false,
+    val telemetry: LiveStreamTelemetry = LiveStreamTelemetry(),
+    val autoReconnectAttempt: Int = 0,
+    val isPreLivePreviewActive: Boolean = false,
     val lastError: String? = null
 ) {
     val primaryRemoteVideoStream: ZegoRemoteStreamInfo?

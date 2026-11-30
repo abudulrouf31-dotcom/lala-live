@@ -94,7 +94,9 @@ fun AgentDashboardScreen(
     onCreateSupportTicket: (String, String, String, String, String) -> Unit = { _, _, _, _, _ -> },
     onReplySupportTicket: (AgentSupportTicket, String) -> Unit = { _, _ -> },
     commissionUiState: com.example.viewmodel.CommissionUiState? = null,
-    onDirectSendCoins: ((receiverUid: String, receiverName: String, coins: Long) -> Unit)? = null
+    onDirectSendCoins: ((receiverUid: String, receiverName: String, coins: Long) -> Unit)? = null,
+    policy: com.example.data.policy.PlatformPolicyConfig = com.example.data.policy.PlatformPolicyConfig(),
+    hostViolations: List<com.example.data.policy.HostViolationRecord> = emptyList()
 ) {
     BackHandler(onBack = onBack)
     val clipboard = LocalClipboardManager.current
@@ -229,22 +231,6 @@ fun AgentDashboardScreen(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (isCeo) {
-                            Surface(
-                                onClick = onOpenCeoAgentPanel,
-                                shape = RoundedCornerShape(999.dp),
-                                color = AgentIndigo,
-                                modifier = Modifier.testTag("agent_open_ceo_control_btn")
-                            ) {
-                                Text(
-                                    "CEO Control",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
                         IconButton(
                             onClick = onOpenAgentRanking,
                             modifier = Modifier.testTag("agent_header_ranking_btn")
@@ -333,15 +319,6 @@ fun AgentDashboardScreen(
                             ) {
                                 Text("Submit Agency Application to CEO", color = Color.White, fontWeight = FontWeight.Bold)
                             }
-                            if (isCeo) {
-                                OutlinedButton(
-                                    onClick = onOpenCeoAgentPanel,
-                                    border = BorderStroke(1.dp, AgentIndigo),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Open CEO Agent Management Panel", color = AgentIndigo, fontWeight = FontWeight.Bold)
-                                }
-                            }
                         }
                     }
                 }
@@ -409,6 +386,21 @@ fun AgentDashboardScreen(
                     }
                 }
 
+                // 3a. CUSTOM 5-LEVEL AGENT COMMISSION (A1–A5) + NETWORK TREE + VIOLATIONS DASHBOARD
+                item {
+                    AgentFiveLevelPolicyDashboardCard(
+                        policy = policy,
+                        agentProfile = agentProfile,
+                        agentWallet = agentWallet,
+                        subAgencies = subAgencies,
+                        managedHosts = managedHosts,
+                        commissionLedger = commissionLedger,
+                        hostViolations = hostViolations,
+                        monthlyEligibleGems = targetProgress.currentAchievementCoins,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                }
+
                 // 3b. MONTHLY AGENCY COMMISSION TIER PROGRESS (4% -> 20%) & HOST PERFORMANCE CARD
                 if (commissionUiState != null) {
                     item {
@@ -418,7 +410,7 @@ fun AgentDashboardScreen(
                         val myMonthlyHosts = commissionUiState.hostPerformances.filter {
                             it.agencyUid == agentProfile.agentUid
                         }
-                        com.example.ui.enterprise.AgencyMonthlyTierPerformanceCard(
+                        AgencyMonthlyTierPerformanceCard(
                             agencyName = agentProfile.agencyName,
                             agencyIdCode = agentProfile.agencyIdCode ?: agentProfile.inviteCode,
                             monthKey = commissionUiState.selectedMonthKey,

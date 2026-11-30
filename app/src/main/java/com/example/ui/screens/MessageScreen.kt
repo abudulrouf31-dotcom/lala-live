@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -39,10 +42,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.data.*
+import com.example.data.chat.ChatDeliveryStateMachine
+import com.example.data.chat.ChatDeliveryStatus
+import com.example.notifications.AppForegroundTracker
+import com.example.notifications.LalaNotificationDispatcher
 import com.example.ui.components.*
 import com.example.ui.theme.LalaLiveTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 private val MsgInkPrimary = LalaLuxuryColors.InkPrimary
 private val MsgInkSecondary = LalaLuxuryColors.InkSecondary
@@ -83,16 +93,19 @@ fun MessageScreen(
     onCreateGroupChat: (String, List<PublicProfile>, (Conversation) -> Unit) -> Unit,
     onOpenConversation: (String) -> Unit,
     onSendDirectMessage: (Conversation, String) -> Unit,
-    onSendRichMessage: (Conversation, String, String, Uri?) -> Unit = { conv, text, _, _ -> onSendDirectMessage(conv, text) },
+    onSendRichMessage: (Conversation, String, String, Uri?, Int) -> Unit = { conv, text, _, _, _ -> onSendDirectMessage(conv, text) },
     onDeleteMessage: (String, String) -> Unit = { _, _ -> },
     onTypingChanged: (String, Boolean) -> Unit = { _, _ -> },
-    onMarkRead: (Conversation) -> Unit = {},
+    onMarkDelivered: (String, List<String>) -> Unit = { _, _ -> },
+    onMarkRead: (Conversation, List<String>) -> Unit = { _, _ -> },
     onStartAudioCall: (String, String) -> Unit = { _, _ -> },
     onStartVideoCall: (String, String) -> Unit = { _, _ -> },
     onBlockUser: (String, String, String?) -> Unit,
     onReportUser: (String, String) -> Unit,
     onNavigateAnnouncementTarget: (String) -> Unit,
-    onOpenHelpCenter: () -> Unit
+    onOpenHelpCenter: () -> Unit,
+    initialOpenConvId: String? = null,
+    onConsumedInitialOpenConv: () -> Unit = {}
 ) {
     var activeConversation by remember { mutableStateOf<Conversation?>(null) }
     var subView by remember { mutableStateOf(MessageSubView.NONE) }
@@ -102,6 +115,20 @@ fun MessageScreen(
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var batchDeleteMode by remember { mutableStateOf(false) }
     var selectedConvIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val profilesByUid = remember(allPublicProfiles) {
+        allPublicProfiles.associateBy { it.userId }
+    }
+
+    LaunchedEffect(initialOpenConvId, conversations) {
+        val targetId = initialOpenConvId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val match = conversations.firstOrNull { it.id == targetId }
+        if (match != null) {
+            activeConversation = match
+            onOpenConversation(match.id)
+            onConsumedInitialOpenConv()
+        }
+    }
 
     val activeConvLive = activeConversation?.let { selected ->
         conversations.firstOrNull { it.id == selected.id } ?: selected
@@ -113,19 +140,24 @@ fun MessageScreen(
             activeConversation = null
         }
         val peerUid = activeConvLive.participantUids.firstOrNull { it != currentUid } ?: "peer"
+        val peerProfile = profilesByUid[peerUid]
         DirectChatView(
             currentUid = currentUid,
             conversation = activeConvLive,
+            peerProfile = peerProfile,
             messages = activeMessages,
             onBack = {
                 onTypingChanged(activeConvLive.id, false)
                 activeConversation = null
             },
             onSend = { text -> onSendDirectMessage(activeConvLive, text) },
-            onSendRich = { text, type, uri -> onSendRichMessage(activeConvLive, text, type, uri) },
+            onSendRich = { text, type, uri, durationSec ->
+                onSendRichMessage(activeConvLive, text, type, uri, durationSec)
+            },
             onDeleteMessage = { msgId -> onDeleteMessage(activeConvLive.id, msgId) },
             onTypingChanged = { typing -> onTypingChanged(activeConvLive.id, typing) },
-            onMarkRead = { onMarkRead(activeConvLive) },
+            onMarkDelivered = { ids -> onMarkDelivered(activeConvLive.id, ids) },
+            onMarkRead = { unreadIds -> onMarkRead(activeConvLive, unreadIds) },
             onStartAudioCall = { onStartAudioCall(peerUid, activeConvLive.peerName) },
             onStartVideoCall = { onStartVideoCall(peerUid, activeConvLive.peerName) },
             onBlock = { onBlockUser(peerUid, activeConvLive.peerName, activeConvLive.peerLalaId) },
@@ -559,6 +591,18 @@ fun MessageScreen(
                                             )
                                         }
                                     }
+                                    val convPeerUid = conv.participantUids.firstOrNull { it != currentUid }
+                                    val convPeerOnline = !conv.isGroup && convPeerUid != null && profilesByUid[convPeerUid]?.online == true
+                                    if (convPeerOnline && !batchDeleteMode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(13.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF22C55E))
+                                                .border(2.dp, Color.White, CircleShape)
+                                        )
+                                    }
                                     if (isUnread && !batchDeleteMode) {
                                         Box(
                                             modifier = Modifier
@@ -608,10 +652,12 @@ fun MessageScreen(
                                             }
                                         }
                                     }
+                                    val convPeerTypingPreview = conv.typingUids.any { it != currentUid }
                                     Text(
-                                        text = conv.lastMessage.ifBlank { "Tap to chat" },
+                                        text = if (convPeerTypingPreview) "Typing..." else conv.lastMessage.ifBlank { "Tap to chat" },
                                         fontSize = 12.2.sp,
-                                        color = MsgInkSecondary,
+                                        fontWeight = if (convPeerTypingPreview) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (convPeerTypingPreview) MsgBrandAccent else MsgInkSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1010,39 +1056,127 @@ private fun MoreSheetActionItem(
 private fun DirectChatView(
     currentUid: String,
     conversation: Conversation,
+    peerProfile: PublicProfile?,
     messages: List<DirectMessage>,
     onBack: () -> Unit,
     onSend: (String) -> Unit,
-    onSendRich: (String, String, Uri?) -> Unit,
+    onSendRich: (String, String, Uri?, Int) -> Unit,
     onDeleteMessage: (String) -> Unit,
     onTypingChanged: (Boolean) -> Unit,
-    onMarkRead: () -> Unit,
+    onMarkDelivered: (List<String>) -> Unit,
+    onMarkRead: (List<String>) -> Unit,
     onStartAudioCall: () -> Unit,
     onStartVideoCall: () -> Unit,
     onBlock: () -> Unit,
     onReport: () -> Unit
 ) {
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     var showMenu by remember { mutableStateOf(false) }
     var showStickers by remember { mutableStateOf(false) }
+    var playingChatVideoUrl by remember { mutableStateOf<String?>(null) }
+    var previewPhotoUrl by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(conversation.id, messages.size) {
-        onMarkRead()
+    // Real Voice Note Recorder state
+    val voiceRecorder = remember(context) { VoiceNoteRecorder(context) }
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
+    var recordingAmplitude by remember { mutableFloatStateOf(0.2f) }
+    var voiceErrorHint by remember { mutableStateOf<String?>(null) }
+
+    val startVoiceRecording: () -> Unit = {
+        voiceErrorHint = null
+        VoicePlaybackManager.stop()
+        if (voiceRecorder.start()) {
+            isRecordingVoice = true
+            recordingSeconds = 0
+        } else {
+            voiceErrorHint = "Microphone busy or unavailable. Try again."
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecording()
+        } else {
+            voiceErrorHint = "Microphone permission is required to record voice messages."
+        }
+    }
+
+    // Track active conversation for Phase 1 FCM suppression & clean up recorder/player/typing on leave
+    DisposableEffect(conversation.id) {
+        AppForegroundTracker.setActiveConversation(conversation.id)
+        LalaNotificationDispatcher.cancelForConversation(context, conversation.id)
+        onDispose {
+            AppForegroundTracker.setActiveConversation(null)
+            voiceRecorder.cancel()
+            VoicePlaybackManager.stop()
+            onTypingChanged(false)
+        }
+    }
+
+    // Recording timer & live amplitude sampling (auto-stops at 120s)
+    LaunchedEffect(isRecordingVoice) {
+        while (isRecordingVoice && isActive) {
+            recordingSeconds = voiceRecorder.elapsedSeconds()
+            recordingAmplitude = voiceRecorder.currentAmplitudeNormalized()
+            if (recordingSeconds >= 120) {
+                isRecordingVoice = false
+                voiceRecorder.stopAndFinalize()?.let { (uri, dur) ->
+                    onSendRich("Voice message (${dur}s)", "voice", uri, dur)
+                }
+                break
+            }
+            delay(200L)
+        }
+    }
+
+    // Debounced typing indicator with 3.5s inactivity auto-clear
+    LaunchedEffect(input) {
+        if (input.isNotBlank()) {
+            onTypingChanged(true)
+            delay(3500L)
+            onTypingChanged(false)
+        } else {
+            onTypingChanged(false)
+        }
+    }
+
+    // Monotonic Delivered -> Seen acknowledgement for incoming peer messages
+    LaunchedEffect(conversation.id, messages) {
+        val toDeliver = ChatDeliveryStateMachine.messagesNeedingDeliveredAck(messages, currentUid)
+        if (toDeliver.isNotEmpty()) {
+            onMarkDelivered(toDeliver)
+        }
+        val toRead = ChatDeliveryStateMachine.messagesNeedingReadAck(messages, currentUid)
+        if (toRead.isNotEmpty() || currentUid !in conversation.lastReadBy) {
+            onMarkRead(toRead)
+        }
     }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) onSendRich("Sent a photo", "image", uri)
+        if (uri != null) onSendRich("Sent a photo", "image", uri, 0)
     }
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) onSendRich("Sent a video", "video", uri)
+        if (uri != null) onSendRich("Sent a video", "video", uri, 0)
     }
 
     val peerIsTyping = conversation.typingUids.any { it != currentUid }
     val peerHasRead = conversation.lastReadBy.any { it != currentUid }
+    val presenceLabel = remember(peerProfile, peerIsTyping, conversation.isGroup) {
+        if (conversation.isGroup) {
+            if (peerIsTyping) "Someone is typing..." else "${conversation.participantUids.size} members"
+        } else {
+            ChatDeliveryStateMachine.formatPresenceLabel(peerProfile, peerIsTyping)
+        }
+    }
+    val isPeerOnline = !conversation.isGroup && peerProfile?.online == true
 
     LalaLiveTheme(darkTheme = false) {
         Scaffold(
@@ -1055,7 +1189,7 @@ private fun DirectChatView(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .height(50.dp)
+                                .height(54.dp)
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1079,11 +1213,30 @@ private fun DirectChatView(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (conversation.isGroup) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (isPeerOnline || peerIsTyping) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (peerIsTyping) MsgBrandAccent else Color(0xFF22C55E))
+                                        )
+                                    }
                                     Text(
-                                        text = "${conversation.participantUids.size} members",
+                                        text = presenceLabel,
                                         fontSize = 11.sp,
-                                        color = MsgInkSecondary
+                                        fontWeight = if (isPeerOnline || peerIsTyping) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = when {
+                                            peerIsTyping -> MsgBrandAccent
+                                            isPeerOnline -> Color(0xFF159A57)
+                                            else -> MsgInkSecondary
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("chat_peer_presence_label")
                                     )
                                 }
                             }
@@ -1143,10 +1296,16 @@ private fun DirectChatView(
                     .imePadding()
             ) {
                 if (peerIsTyping) {
-                    Surface(color = Color(0xFFEDEFFF), modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        color = Color(0xFFEDEFFF),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_typing_banner")
+                    ) {
                         Text(
                             "${conversation.peerName} is typing...",
                             fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
                             color = MsgBrandAccent,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                         )
@@ -1185,7 +1344,7 @@ private fun DirectChatView(
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (mine) MsgBrandAccent else Color.White,
                                 border = if (mine) null else BorderStroke(0.8.dp, Color(0xFFE9EDF5)),
-                                modifier = Modifier.widthIn(max = 264.dp)
+                                modifier = Modifier.widthIn(max = 268.dp)
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
                                     if (conversation.isGroup && !mine) {
@@ -1206,24 +1365,48 @@ private fun DirectChatView(
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier
                                                         .fillMaxWidth()
-                                                        .height(140.dp)
+                                                        .height(156.dp)
                                                         .clip(RoundedCornerShape(10.dp))
+                                                        .clickable { previewPhotoUrl = msg.mediaUri }
+                                                        .testTag("chat_photo_${msg.id}")
                                                 )
                                                 Spacer(Modifier.height(5.dp))
                                             }
                                             Text(msg.text, color = if (mine) Color.White else MsgInkPrimary, fontSize = 12.5.sp)
                                         }
                                         "video" -> {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Icon(Icons.Default.PlayCircleFilled, contentDescription = null, tint = if (mine) Color(0xFFFFDF8E) else MsgBrandAccent, modifier = Modifier.size(22.dp))
-                                                Text(msg.text, color = if (mine) Color.White else MsgInkPrimary, fontSize = 13.sp)
+                                            if (!msg.mediaUri.isNullOrBlank()) {
+                                                LalaVideoThumbnailCard(
+                                                    videoSource = msg.mediaUri,
+                                                    badgeLabel = "VIDEO",
+                                                    playIconSize = 42.dp,
+                                                    onPlayClick = { playingChatVideoUrl = msg.mediaUri },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(156.dp)
+                                                        .testTag("chat_video_card_${msg.id}")
+                                                )
+                                                Spacer(Modifier.height(5.dp))
+                                            }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.clickable(enabled = !msg.mediaUri.isNullOrBlank()) {
+                                                    playingChatVideoUrl = msg.mediaUri
+                                                }
+                                            ) {
+                                                Icon(Icons.Default.PlayCircleFilled, contentDescription = null, tint = if (mine) Color(0xFFFFDF8E) else MsgBrandAccent, modifier = Modifier.size(20.dp))
+                                                Text(msg.text, color = if (mine) Color.White else MsgInkPrimary, fontSize = 12.5.sp)
                                             }
                                         }
                                         "voice" -> {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Icon(Icons.Default.GraphicEq, contentDescription = null, tint = if (mine) Color(0xFFFFDF8E) else Color(0xFF159A57), modifier = Modifier.size(19.dp))
-                                                Text(msg.text, color = if (mine) Color.White else MsgInkPrimary, fontSize = 13.sp)
-                                            }
+                                            ChatVoiceMessageBubble(
+                                                messageId = msg.id,
+                                                audioUrl = msg.mediaUri,
+                                                durationSec = msg.audioDurationSec,
+                                                fallbackText = msg.text,
+                                                isMine = mine
+                                            )
                                         }
                                         "sticker" -> {
                                             Text(msg.text, fontSize = 26.sp)
@@ -1238,14 +1421,31 @@ private fun DirectChatView(
                                         }
                                     }
                                     Spacer(Modifier.height(3.dp))
-                                    val receipt = if (mine) {
-                                        if (peerHasRead || msg.deliveryStatus == "read") " • ✓✓ Read" else " • ✓ Sent"
-                                    } else ""
-                                    Text(
-                                        text = "${formatTimestamp(msg.createdAt)}$receipt",
-                                        color = if (mine) Color.White.copy(alpha = 0.78f) else MsgInkSecondary,
-                                        fontSize = 10.sp
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = formatTimestamp(msg.createdAt),
+                                            color = if (mine) Color.White.copy(alpha = 0.78f) else MsgInkSecondary,
+                                            fontSize = 10.sp
+                                        )
+                                        if (mine) {
+                                            val status = ChatDeliveryStateMachine.effectiveReceiptStatus(msg, peerHasRead)
+                                            val (label, tint) = when (status) {
+                                                ChatDeliveryStatus.READ -> "✓✓ Seen" to Color(0xFF7DD3FC)
+                                                ChatDeliveryStatus.DELIVERED -> "✓✓ Delivered" to Color.White.copy(alpha = 0.85f)
+                                                ChatDeliveryStatus.SENT -> "✓ Sent" to Color.White.copy(alpha = 0.68f)
+                                            }
+                                            Text(
+                                                text = "• $label",
+                                                color = tint,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (status == ChatDeliveryStatus.READ) FontWeight.Bold else FontWeight.Normal,
+                                                modifier = Modifier.testTag("chat_receipt_${msg.id}")
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1263,7 +1463,7 @@ private fun DirectChatView(
                                     shape = RoundedCornerShape(12.dp),
                                     color = Color(0xFFF3F5FA),
                                     modifier = Modifier.clickable {
-                                        onSendRich(sticker, "sticker", null)
+                                        onSendRich(sticker, "sticker", null, 0)
                                         showStickers = false
                                     }
                                 ) {
@@ -1274,90 +1474,203 @@ private fun DirectChatView(
                     }
                 }
 
-                // Crisp Light Composer & Media Bar
+                if (!voiceErrorHint.isNullOrBlank()) {
+                    Surface(color = Color(0xFFFFF1F2), modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = voiceErrorHint.orEmpty(),
+                            fontSize = 11.5.sp,
+                            color = MsgBadgeRed,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                // Crisp Light Composer & Media Bar (with Real Voice Recorder)
                 Surface(color = Color.White, shadowElevation = 4.dp) {
                     Column {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                modifier = Modifier.size(40.dp)
+                        if (isRecordingVoice) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("chat_voice_recording_bar"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Rounded.Image, contentDescription = "Send photo", tint = MsgBrandAccent, modifier = Modifier.size(20.dp))
+                                IconButton(
+                                    onClick = {
+                                        voiceRecorder.cancel()
+                                        isRecordingVoice = false
+                                        recordingSeconds = 0
+                                    },
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFFFE4E6))
+                                        .testTag("chat_voice_cancel_btn")
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Cancel voice recording", tint = MsgBadgeRed)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MsgBadgeRed)
+                                )
+                                Text(
+                                    text = "Recording ${ChatDeliveryStateMachine.formatVoiceDuration(recordingSeconds)}",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MsgInkPrimary
+                                )
+                                // Live amplitude bars
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(22.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    for (i in 0 until 8) {
+                                        val scale = ((recordingAmplitude * (0.6f + ((i % 3) * 0.25f)))).coerceIn(0.2f, 1f)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight(scale)
+                                                .clip(RoundedCornerShape(2.dp))
+                                                .background(MsgBadgeRed.copy(alpha = 0.85f))
+                                        )
+                                    }
+                                }
+                                FilledIconButton(
+                                    onClick = {
+                                        isRecordingVoice = false
+                                        val recorded = voiceRecorder.stopAndFinalize()
+                                        recordingSeconds = 0
+                                        if (recorded != null) {
+                                            val (voiceUri, durSec) = recorded
+                                            onSendRich("Voice message (${durSec}s)", "voice", voiceUri, durSec)
+                                        } else {
+                                            voiceErrorHint = "Voice recording was too short."
+                                        }
+                                    },
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = Color(0xFF159A57),
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .testTag("chat_voice_send_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice message", modifier = Modifier.size(18.dp))
+                                }
                             }
-                            IconButton(
-                                onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                                modifier = Modifier.size(40.dp)
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.VideoLibrary, contentDescription = "Send video", tint = Color(0xFFF04E78), modifier = Modifier.size(20.dp))
+                                IconButton(
+                                    onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    modifier = Modifier.size(42.dp).testTag("chat_pick_photo_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Image, contentDescription = "Send photo", tint = MsgBrandAccent, modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(
+                                    onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                                    modifier = Modifier.size(42.dp).testTag("chat_pick_video_btn")
+                                ) {
+                                    Icon(Icons.Rounded.VideoLibrary, contentDescription = "Send video", tint = Color(0xFFF04E78), modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(
+                                    onClick = {
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            startVoiceRecording()
+                                        } else {
+                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                    modifier = Modifier.size(42.dp).testTag("chat_record_voice_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Mic, contentDescription = "Record voice message", tint = Color(0xFF159A57), modifier = Modifier.size(20.dp))
+                                }
+                                IconButton(
+                                    onClick = { showStickers = !showStickers },
+                                    modifier = Modifier.size(42.dp)
+                                ) {
+                                    Icon(Icons.Rounded.EmojiEmotions, contentDescription = "Emojis and stickers", tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
+                                }
                             }
-                            IconButton(
-                                onClick = { onSendRich("🎙️ Voice message (0:05)", "voice", null) },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(Icons.Rounded.Mic, contentDescription = "Send voice message", tint = Color(0xFF159A57), modifier = Modifier.size(20.dp))
-                            }
-                            IconButton(
-                                onClick = { showStickers = !showStickers },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(Icons.Rounded.EmojiEmotions, contentDescription = "Emojis and stickers", tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
-                            }
-                        }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedTextField(
-                                value = input,
-                                onValueChange = {
-                                    if (it.length <= 1000) {
-                                        input = it
-                                        onTypingChanged(it.isNotBlank())
-                                    }
-                                },
-                                placeholder = { Text("Write a message...", fontSize = 13.sp, color = MsgInkSecondary) },
-                                singleLine = true,
-                                textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, color = MsgInkPrimary),
-                                shape = RoundedCornerShape(22.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedContainerColor = Color(0xFFF3F5FA),
-                                    unfocusedContainerColor = Color(0xFFF3F5FA),
-                                    focusedBorderColor = MsgBrandAccent,
-                                    unfocusedBorderColor = Color.Transparent,
-                                    focusedTextColor = MsgInkPrimary,
-                                    unfocusedTextColor = MsgInkPrimary
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            FilledIconButton(
-                                onClick = {
-                                    if (input.isNotBlank()) {
-                                        onSendRich(input, "text", null)
-                                        input = ""
-                                        onTypingChanged(false)
-                                    }
-                                },
-                                colors = IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = MsgBrandAccent,
-                                    contentColor = Color.White
-                                ),
-                                modifier = Modifier.size(42.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send direct message", modifier = Modifier.size(18.dp))
+                                OutlinedTextField(
+                                    value = input,
+                                    onValueChange = {
+                                        if (it.length <= 1000) {
+                                            input = it
+                                            voiceErrorHint = null
+                                        }
+                                    },
+                                    placeholder = { Text("Write a message...", fontSize = 13.sp, color = MsgInkSecondary) },
+                                    singleLine = true,
+                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, color = MsgInkPrimary),
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = Color(0xFFF3F5FA),
+                                        unfocusedContainerColor = Color(0xFFF3F5FA),
+                                        focusedBorderColor = MsgBrandAccent,
+                                        unfocusedBorderColor = Color.Transparent,
+                                        focusedTextColor = MsgInkPrimary,
+                                        unfocusedTextColor = MsgInkPrimary
+                                    ),
+                                    modifier = Modifier.weight(1f).testTag("chat_message_input")
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                FilledIconButton(
+                                    onClick = {
+                                        if (input.isNotBlank()) {
+                                            onSendRich(input, "text", null, 0)
+                                            input = ""
+                                            onTypingChanged(false)
+                                        }
+                                    },
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = MsgBrandAccent,
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier.size(44.dp).testTag("chat_send_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send direct message", modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+        playingChatVideoUrl?.let { url ->
+            LalaFullScreenVideoDialog(
+                videoUrl = url,
+                title = "Chat Video",
+                onDismiss = { playingChatVideoUrl = null }
+            )
+        }
+        previewPhotoUrl?.let { url ->
+            LalaFullScreenImageDialog(
+                imageUrl = url,
+                onDismiss = { previewPhotoUrl = null }
+            )
         }
     }
 }

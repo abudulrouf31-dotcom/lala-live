@@ -37,24 +37,35 @@ import com.example.ui.theme.LocalLalaBrand
 @Composable
 fun RankingScreen(
     rooms: List<LiveRoom>,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    policy: com.example.data.policy.PlatformPolicyConfig = com.example.data.policy.PlatformPolicyConfig(),
+    onClaimYesterdayReward: ((boardType: String, rankPosition: Int, rewardGems: Long) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val brand = LocalLalaBrand.current
-    var mainTab by remember { mutableStateOf("Host") } // Host, Rich, Gift
-    var periodTab by remember { mutableStateOf("Mon–Thu") } // Mon–Thu, Fri–Sun, Rocket Host
+    var mainTab by remember { mutableStateOf("Charm") } // Charm, Wealth, Game, Agency, Agent, Active
+    var periodTab by remember { mutableStateOf("Daily (Weekday)") } // Hourly, Daily (Weekday), Daily (Weekend), Weekly, Monthly
     var selectedCountry by remember { mutableStateOf("Popular") }
     var showRules by remember { mutableStateOf(false) }
 
+    val lb = policy.leaderboardPolicy
     val rankedHosts = remember(rooms, selectedCountry) {
         rooms.filter { selectedCountry == "Popular" || it.hostCountry.equals(selectedCountry, ignoreCase = true) }
             .sortedByDescending { it.pointsEarned + it.viewerCount * 10 }
     }
 
+    val top1PrizeLabel = when (periodTab) {
+        "Hourly" -> "Honorary Title + ${lb.hourlyTop1BoostScore} Hot Boost"
+        "Daily (Weekend)" -> "Top 1: ${lb.dailyWeekendTop1Gems} Gems (Weekend Pool $${lb.dailyWeekendPoolUsd.toInt()})"
+        "Weekly" -> "Top 1 Charm: ${lb.weeklyCharmTop1Gems} Gems + Live Frame"
+        "Monthly" -> "Top Agency Pool: ${lb.monthlyTopAgencyBonusGems} Gems"
+        else -> "Top 1: ${lb.dailyWeekdayTop1Gems} Gems (Weekday Pool $${lb.dailyWeekdayPoolUsd.toInt()})"
+    }
+
     Scaffold(
         topBar = {
             LalaTopBar(
-                title = "Host Income Ranking",
+                title = "LALA LIVE Leaderboards",
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = { showRules = true }) {
@@ -72,15 +83,15 @@ fun RankingScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Host", "Rich", "Gift").forEach { tab ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("Charm", "Wealth", "Game", "Agency", "Agent", "Active")) { tab ->
                         FilterChip(selected = mainTab == tab, onClick = { mainTab = tab }, label = { Text(tab) })
                     }
                 }
             }
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Mon–Thu", "Fri–Sun", "Rocket Host").forEach { p ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf("Hourly", "Daily (Weekday)", "Daily (Weekend)", "Weekly", "Monthly")) { p ->
                         FilterChip(selected = periodTab == p, onClick = { periodTab = p }, label = { Text(p) })
                     }
                 }
@@ -97,12 +108,33 @@ fun RankingScreen(
                 }
             }
             item {
-                LalaCard(containerColor = brand.goldContainer.copy(alpha = 0.65f)) {
+                LalaCard(containerColor = brand.goldContainer.copy(alpha = 0.72f)) {
                     Text(
-                        text = "Eligibility Rule: Valid live broadcast duration must be >= 1 hour during the $periodTab cycle.",
+                        text = "$mainTab • $periodTab Reward Pool (Policy v${policy.version})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = brand.gold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "$top1PrizeLabel\nQualification Gate: >= ${lb.minLiveMinutesToQualify} min live broadcast.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (lb.manualYesterdayClaimEnabled && onClaimYesterdayReward != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                val reward = if (periodTab.contains("Weekend")) lb.dailyWeekendTop1Gems / 10 else lb.dailyWeekdayTop1Gems / 10
+                                onClaimYesterdayReward("${mainTab.lowercase()}_${periodTab.lowercase()}", 1, reward.coerceAtLeast(1000L))
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("claim_yesterday_leaderboard_btn")
+                        ) {
+                            Icon(Icons.Default.Diamond, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Claim Yesterday's Leaderboard Diamonds")
+                        }
+                    }
                 }
             }
             // Top 3 Podium
@@ -152,8 +184,16 @@ fun RankingScreen(
     if (showRules) {
         AlertDialog(
             onDismissRequest = { showRules = false },
-            title = { Text("Ranking Rules") },
-            text = { Text("1. Only public live rooms lasting >= 60 minutes count.\n2. Cycles reset Mon–Thu and Fri–Sun UTC.\n3. Anti-fraud checks verify organic gift points before reward payout.") },
+            title = { Text("LALA LIVE Leaderboard Rules & Rewards") },
+            text = {
+                Text(
+                    "1. Participation Gate: Broadcast >= ${lb.minLiveMinutesToQualify} minutes in public Live/Party rooms.\n" +
+                        "2. Daily Weekday (Mon–Fri): $${lb.dailyWeekdayPoolUsd.toInt()} total pool (Top 1: ${lb.dailyWeekdayTop1Gems} Gems).\n" +
+                        "3. Daily Weekend Boost (Sat–Sun): $${lb.dailyWeekendPoolUsd.toInt()} total pool (Top 1: ${lb.dailyWeekendTop1Gems} Gems).\n" +
+                        "4. Weekly Charm Top 1 earns up to ${lb.weeklyCharmTop1Gems} Gems + Exclusive Live Frame.\n" +
+                        "5. Tap 'Claim Yesterday's Leaderboard Diamonds' to collect daily ranking rewards."
+                )
+            },
             confirmButton = { Button(onClick = { showRules = false }) { Text("Understood") } }
         )
     }

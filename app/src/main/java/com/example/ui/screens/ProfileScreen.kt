@@ -59,8 +59,8 @@ enum class ProfileDestination {
     WALLET_COINS, WALLET_POINTS, VIP,
     AGENT_CENTER, AGENT_ADD_HOST, AGENT_INVITE, COINS_TRADING, AGENT_RANKING,
     STREAMER_CENTER, HELP_CENTER, WATCH_HISTORY, GUARDIAN, LEVEL,
-    BAG, AUTHENTICATION, FOLLOW_US, CEO_CONTROL_ROOM,
-    ENTERPRISE_DASHBOARD, COIN_SELLER_PORTAL, BD_PORTAL, HOST_PORTAL,
+    BAG, AUTHENTICATION, FOLLOW_US,
+    COIN_SELLER_PORTAL, BD_PORTAL, HOST_PORTAL,
     SOCIAL_HUB, MY_AGENCY, GIFT_CENTER, CALL_HISTORY, COSMETICS_CENTER
 }
 
@@ -674,9 +674,9 @@ fun ProfileScreen(
                 )
             }
 
-            // 7. Executive & Role Portals (CEO Super Admin / Coin Seller side-by-side luxury cards + Host / BD)
-            val hasStaffPortal = isCeo || (myStaffRole?.active == true && myStaffRole.enabledCount() > 0)
-            if (hasStaffPortal || myCoinSeller?.active == true || myHostRecord != null) {
+            // 7. Mobile Role Portals (Coin Seller / Host / BD Manager — CEO Admin Panel is managed separately on Web)
+            val isBdPortalUser = myStaffRole?.active == true && myStaffRole.role == StaffRoleType.BD_MANAGER.code
+            if (myCoinSeller?.active == true || myHostRecord != null || isBdPortalUser) {
                 item {
                     Column(
                         modifier = Modifier
@@ -684,161 +684,30 @@ fun ProfileScreen(
                             .padding(horizontal = 14.dp, vertical = 5.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val showBothPrimary = hasStaffPortal && myCoinSeller?.active == true
-                        if (showBothPrimary) {
-                            val staffTitle = if (isCeo) "CEO Super Admin\nControl Room" else "${StaffRoleType.fromCode(myStaffRole?.role ?: "moderator").displayName}\nControl Room"
-                            val staffSub = if (isCeo) "Manage • Monitor • Control" else "${myStaffRole?.enabledCount() ?: 0}/14 modules"
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        if (myCoinSeller?.active == true) {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = Color.Transparent,
+                                border = BorderStroke(1.2.dp, Color(0xFFFFC131)),
+                                shadowElevation = 3.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(Brush.horizontalGradient(listOf(Color(0xFFFFF6D1), Color(0xFFFFE17D))))
+                                    .clickable { onNavigate(ProfileDestination.COIN_SELLER_PORTAL) }
+                                    .testTag("profile_coin_seller_portal_card")
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = Color.Transparent,
-                                    border = BorderStroke(1.2.dp, LalaLuxuryColors.GoldChampion),
-                                    shadowElevation = 4.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(82.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Brush.linearGradient(listOf(Color(0xFF390B9E), Color(0xFF6B14EC), Color(0xFF280668))))
-                                        .clickable { onNavigate(ProfileDestination.ENTERPRISE_DASHBOARD) }
-                                        .testTag("profile_ceo_super_admin_card")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(Brush.linearGradient(LalaLuxuryColors.GoldGradient)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = Color(0xFF3E1800), modifier = Modifier.size(21.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(staffTitle, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp, lineHeight = 13.5.sp, maxLines = 2)
-                                            Text(staffSub, color = LalaLuxuryColors.GoldBright, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = LalaLuxuryColors.GoldBright, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.PointOfSale, contentDescription = null, tint = Color(0xFFC27200), modifier = Modifier.size(22.dp))
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Official Coin Seller Portal (${myCoinSeller.sellerCode})", color = Color(0xFF2E1600), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                        Text("Stock: ${myCoinSeller.coinBalance} Coins • Recharge Users", color = Color(0xFF6B3E00), fontSize = 11.sp)
                                     }
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = Color.Transparent,
-                                    border = BorderStroke(1.2.dp, Color(0xFFFFC131)),
-                                    shadowElevation = 4.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(82.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Brush.linearGradient(listOf(Color(0xFFFFF5C7), Color(0xFFFFDE6B))))
-                                        .clickable { onNavigate(ProfileDestination.COIN_SELLER_PORTAL) }
-                                        .testTag("profile_coin_seller_portal_card")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFE68A00)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Default.PointOfSale, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                        }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text("Official Coin Seller\n(${myCoinSeller?.sellerCode})", color = Color(0xFF2E1600), fontWeight = FontWeight.ExtraBold, fontSize = 11.sp, lineHeight = 13.5.sp, maxLines = 2)
-                                            Text("Stock • Recharge • Users", color = Color(0xFF6B3E00), fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color(0xFF6B3E00), modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        } else {
-                            if (hasStaffPortal) {
-                                val staffTitle = if (isCeo) {
-                                    "CEO Super Admin Control Room"
-                                } else {
-                                    "${StaffRoleType.fromCode(myStaffRole?.role ?: "moderator").displayName} Control Room"
-                                }
-                                val staffSub = if (isCeo) {
-                                    "14 Modules • Policy Manager • Users • Agencies • Economy"
-                                } else {
-                                    "${myStaffRole?.enabledCount() ?: 0}/14 authorized staff modules"
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = Color.Transparent,
-                                    border = BorderStroke(1.2.dp, LalaLuxuryColors.GoldChampion),
-                                    shadowElevation = 4.dp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .clickable { onNavigate(ProfileDestination.ENTERPRISE_DASHBOARD) }
-                                        .testTag("profile_ceo_super_admin_card")
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    listOf(Color(0xFF2B0770), Color(0xFF6814EC), Color(0xFF42107C))
-                                                )
-                                            )
-                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(Brush.linearGradient(LalaLuxuryColors.GoldGradient)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = Color(0xFF3E1800), modifier = Modifier.size(20.dp))
-                                        }
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(staffTitle, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
-                                            Text(staffSub, color = LalaLuxuryColors.GoldBright, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = LalaLuxuryColors.GoldBright, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            }
-
-                            if (myCoinSeller?.active == true) {
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = Color.Transparent,
-                                    border = BorderStroke(1.2.dp, Color(0xFFFFC131)),
-                                    shadowElevation = 3.dp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Brush.horizontalGradient(listOf(Color(0xFFFFF6D1), Color(0xFFFFE17D))))
-                                        .clickable { onNavigate(ProfileDestination.COIN_SELLER_PORTAL) }
-                                        .testTag("profile_coin_seller_portal_card")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(Icons.Default.PointOfSale, contentDescription = null, tint = Color(0xFFC27200), modifier = Modifier.size(22.dp))
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("Official Coin Seller Portal (${myCoinSeller.sellerCode})", color = Color(0xFF2E1600), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                                            Text("Stock: ${myCoinSeller.coinBalance} Coins • Recharge Users", color = Color(0xFF6B3E00), fontSize = 11.sp)
-                                        }
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color(0xFFC27200), modifier = Modifier.size(18.dp))
-                                    }
+                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color(0xFFC27200), modifier = Modifier.size(18.dp))
                                 }
                             }
                         }

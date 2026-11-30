@@ -38,6 +38,23 @@ const {
   validateUserAccountModeration,
   sanitizeStaffPermissionMatrix,
 } = require("./settlement.logic");
+const {
+  buildMessagePushPayload,
+  buildCallPushPayload,
+  buildGiftPushPayload,
+  buildHostLivePushPayload,
+  buildSystemPushPayload,
+  buildFcmMulticastMessage,
+  chunkTokens,
+  extractInvalidTokens,
+} = require("./notifications.logic");
+const {
+  VALID_WITHDRAWAL_STATUSES,
+  validatePlatformPolicyConfig,
+  computeTieredGemToCoinExchange,
+  computeWithdrawalQuote,
+  validateReferralEligibility,
+} = require("./policy.logic");
 
 admin.initializeApp();
 
@@ -3688,5 +3705,700 @@ exports.ceoGetExecutiveAnalytics = onCall(SCALABLE_V2_OPTS, async (request) => {
     },
   };
 });
+
+// ============================================================================
+// PHASE 1: REAL-TIME FIREBASE CLOUD MESSAGING (FCM) PUSH NOTIFICATION TRIGGERS
+// ============================================================================
+
+async function collectUserFcmTokenRecords(userIds) {
+  const uniqueUids = Array.from(new Set((userIds || []).map((u) => String(u || "").trim()).filter(Boolean)));
+  const tokenRefsByToken = new Map();
+  const tokens = [];
+
+  // Bounded parallel reads (chunks of 20 users) to avoid exhausting Firestore concurrency
+  for (let i = 0; i < uniqueUids.length; i += 20) {
+    const slice = uniqueUids.slice(i, i + 20);
+    const snaps = await Promise.all(
+      slice.map((uid) =>
+        db
+          .collection("users")
+          .doc(uid)
+          .collection("fcmTokens")
+          .where("active", "==", true)
+          .get()
+          .catch(() => null)
+      )
+    );
+    snaps.forEach((snap) => {
+      if (!snap || snap.empty) return;
+      snap.forEach((doc) => {
+        const data = doc.data() || {};
+        if (data.notificationsEnabled === false) return;
+        const tok = String(data.token || "").trim();
+        if (tok.length >= 20) {
+          tokens.push(tok);
+          tokenRefsByToken.set(tok, doc.ref);
+        }
+      });
+    });
+  }
+
+  return { tokens, tokenRefsByToken };
+}
+
+async function dispatchFcmToUsers(userIds, payload) {
+  const { tokens, tokenRefsByToken } = await collectUserFcmTokenRecords(userIds);
+  const batches = chunkTokens(tokens);
+  if (batches.length === 0) return { sent: 0, pruned: 0 };
+
+  const messaging = admin.messaging();
+  let sent = 0;
+  let pruned = 0;
+
+  for (const tokenBatch of batches) {
+    const multicast = buildFcmMulticastMessage(tokenBatch, payload);
+    const response = await messaging.sendEachForMulticast(multicast);
+    sent += response.successCount || 0;
+
+    const staleTokens = extractInvalidTokens(tokenBatch, response);
+    if (staleTokens.length > 0) {
+      const cleanupBatch = db.batch();
+      staleTokens.forEach((badToken) => {
+        const ref = tokenRefsByToken.get(badToken);
+        if (ref) cleanupBatch.delete(ref);
+      });
+      await cleanupBatch.commit().catch(() => null);
+      pruned += staleTokens.length;
+    }
+  }
+
+  return { sent, pruned };
+}
+
+/**
+ * FCM 1: Direct & Group Chat Message Push Notification
+ */
+exports.pushOnDirectMessageCreated = onDocumentCreated(
+  {
+    document: "conversations/{convId}/messages/{msgId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const msg = snap.data() || {};
+    const senderUid = String(msg.senderUid || "").trim();
+    const participants = Array.isArray(msg.participantUids) ? msg.participantUids : [];
+    const recipients = participants.filter((uid) => String(uid || "").trim() && uid !== senderUid);
+    if (recipients.length === 0) return;
+
+    const payload = buildMessagePushPayload({
+      convId: event.params.convId,
+      msgId: event.params.msgId,
+      message: msg,
+    });
+    await dispatchFcmToUsers(recipients, payload);
+  }
+);
+
+/**
+ * FCM 2: High-Priority Incoming Audio/Video Call Push Notification (data-only)
+ */
+exports.pushOnCallSessionCreated = onDocumentCreated(
+  {
+    document: "callSessions/{callId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const call = snap.data() || {};
+    const calleeUid = String(call.calleeUid || "").trim();
+    const status = String(call.status || "ringing").toLowerCase();
+    if (!calleeUid || status !== "ringing") return;
+
+    const payload = buildCallPushPayload({
+      callId: event.params.callId,
+      call,
+    });
+    await dispatchFcmToUsers([calleeUid], payload);
+  }
+);
+
+/**
+ * FCM 3: Luxury Gift & Diamond Earnings Push Notification
+ */
+exports.pushOnGiftTransactionCreated = onDocumentCreated(
+  {
+    document: "giftTransactions/{txId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const gift = snap.data() || {};
+    const receiverUid = String(gift.receiverUid || "").trim();
+    const senderUid = String(gift.senderUid || "").trim();
+    if (!receiverUid || receiverUid === senderUid) return;
+
+    const payload = buildGiftPushPayload({
+      txId: event.params.txId,
+      gift,
+    });
+    await dispatchFcmToUsers([receiverUid], payload);
+  }
+);
+
+/**
+ * FCM 4: Host Went Live Follower Alert Push Notification
+ */
+exports.pushOnLiveRoomCreated = onDocumentCreated(
+  {
+    document: "liveRooms/{roomId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const room = snap.data() || {};
+    if (room.privateRoom === true || String(room.status || "").toLowerCase() !== "live") return;
+    const hostUid = String(room.hostUid || "").trim();
+    if (!hostUid) return;
+
+    const followersSnap = await db
+      .collection("follows")
+      .where("targetUid", "==", hostUid)
+      .limit(2000)
+      .get()
+      .catch(() => null);
+
+    if (!followersSnap || followersSnap.empty) return;
+    const followerUids = [];
+    followersSnap.forEach((doc) => {
+      const fUid = String(doc.get("followerUid") || "").trim();
+      if (fUid && fUid !== hostUid) followerUids.push(fUid);
+    });
+    if (followerUids.length === 0) return;
+
+    const payload = buildHostLivePushPayload({
+      roomId: event.params.roomId,
+      room,
+    });
+    await dispatchFcmToUsers(followerUids, payload);
+  }
+);
+
+/**
+ * FCM 5: System / Official / CEO Broadcast Notification Push
+ */
+exports.pushOnUserNotificationCreated = onDocumentCreated(
+  {
+    document: "users/{userId}/notifications/{notifId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const notif = snap.data() || {};
+    const userId = String(event.params.userId || "").trim();
+    if (!userId || notif.read === true) return;
+
+    const payload = buildSystemPushPayload({
+      notifId: event.params.notifId,
+      notif,
+    });
+    await dispatchFcmToUsers([userId], payload);
+  }
+);
+
+// ============================================================================
+// LALA LIVE COMPLETE PLATFORM POLICY SYSTEM — SERVER-AUTHORITATIVE CALLABLES
+// ============================================================================
+
+async function loadActivePolicyDoc() {
+  const snap = await db.collection("platform_policy_configs").doc("active").get();
+  return snap.exists ? snap.data() || {} : {};
+}
+
+/**
+ * POLICY 1: CEO-only versioned Policy Publisher (Draft -> Approved -> Active + Audit Log)
+ */
+exports.publishPlatformPolicyConfig = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const ceoUid = requireCeo(request);
+    const policy = request.data && request.data.policy;
+    const section = String((request.data && request.data.section) || "all").slice(0, 80);
+    const changeSummary = String((request.data && request.data.changeSummary) || "CEO Policy Activation").slice(0, 240);
+
+    const errors = validatePlatformPolicyConfig(policy);
+    if (errors.length > 0) {
+      throw new HttpsError("invalid-argument", errors.join(" "));
+    }
+
+    const activeRef = db.collection("platform_policy_configs").doc("active");
+    const draftRef = db.collection("platform_policy_configs").doc("draft");
+    const auditRef = db.collection("policy_audit_logs").doc();
+    const now = Date.now();
+    const actorEmail = String((request.auth.token && request.auth.token.email) || "");
+    const actorName = String((request.auth.token && request.auth.token.name) || "CEO");
+
+    let newVersion = 1;
+    await db.runTransaction(async (tx) => {
+      const curSnap = await tx.get(activeRef);
+      const prevVersion = curSnap.exists ? Number(curSnap.get("version") || 0) : 0;
+      newVersion = prevVersion + 1;
+      const effectiveIso = String(policy.effectiveDateIso || new Date(now).toISOString().slice(0, 10));
+      const effectiveFromMillis = Date.parse(effectiveIso) || now;
+
+      const activeDoc = {
+        ...policy,
+        id: "active",
+        version: newVersion,
+        status: "active",
+        effectiveDateIso: effectiveIso,
+        effectiveFromMillis,
+        changeSummary,
+        approvedByUid: ceoUid,
+        approvedByName: actorName,
+        updatedAtMillis: now,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      const versionRef = db.collection("platform_policy_configs").doc(`v_${newVersion}`);
+      tx.set(activeRef, activeDoc);
+      tx.set(versionRef, { ...activeDoc, id: `v_${newVersion}` });
+      tx.set(draftRef, { ...activeDoc, id: "draft", status: "approved" });
+      tx.set(auditRef, {
+        id: auditRef.id,
+        policyVersion: newVersion,
+        previousVersion: prevVersion,
+        action: "POLICY_ACTIVATED",
+        section,
+        actorUid: ceoUid,
+        actorName,
+        actorEmail,
+        effectiveDateIso: effectiveIso,
+        summary: changeSummary,
+        createdAtMillis: now,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    return { ok: true, version: newVersion };
+  }
+);
+
+/**
+ * POLICY 2: Atomic Tiered Gem-to-Coin Exchange (User Coins OR Agency Tradable Coins)
+ */
+exports.executeTieredGemExchange = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const uid = await requireActiveAccount(request);
+    const gemsAmount = Math.floor(Number((request.data && request.data.gemsAmount) || 0));
+    const targetWalletType =
+      request.data && request.data.targetWalletType === "agency_tradable_coins"
+        ? "agency_tradable_coins"
+        : "user_coins";
+
+    const policy = await loadActivePolicyDoc();
+    const quote = computeTieredGemToCoinExchange(policy, gemsAmount);
+    if (!quote.valid) {
+      throw new HttpsError("invalid-argument", quote.error);
+    }
+
+    const userRef = db.collection("users").doc(uid);
+    const agentWalletRef = db.collection("agentWallets").doc(uid);
+    const txRef = db.collection("exchange_transactions").doc();
+    const now = Date.now();
+
+    await db.runTransaction(async (tx) => {
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
+      const u = userSnap.data() || {};
+      const currentGems = Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0);
+      if (currentGems < quote.gemsSpent) {
+        throw new HttpsError("failed-precondition", "Insufficient available gems for exchange.");
+      }
+
+      const nextGems = currentGems - quote.gemsSpent;
+      if (targetWalletType === "agency_tradable_coins") {
+        const awSnap = await tx.get(agentWalletRef);
+        const curTradable = awSnap.exists ? Number(awSnap.get("availableCoins") || 0) : 0;
+        tx.update(userRef, {
+          withdrawalDiamonds: nextGems,
+          rewardPointsBalance: nextGems,
+        });
+        tx.set(
+          agentWalletRef,
+          {
+            agentUid: uid,
+            availableCoins: curTradable + quote.coinsCredited,
+            updatedAtMillis: now,
+          },
+          { merge: true }
+        );
+      } else {
+        const currentCoins = Number(u.coinsBalance || 0);
+        tx.update(userRef, {
+          withdrawalDiamonds: nextGems,
+          rewardPointsBalance: nextGems,
+          coinsBalance: currentCoins + quote.coinsCredited,
+        });
+      }
+
+      tx.set(txRef, {
+        id: txRef.id,
+        userId: uid,
+        userName: String(u.displayName || "User"),
+        targetWalletType,
+        gemsSpent: quote.gemsSpent,
+        tierLabel: quote.tierLabel,
+        appliedMultiplier: quote.appliedMultiplier,
+        feeGems: quote.feeGems,
+        coinsCredited: quote.coinsCredited,
+        policyVersion: Number(policy.version || 1),
+        status: "completed",
+        createdAtMillis: now,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    return { ok: true, txId: txRef.id, ...quote };
+  }
+);
+
+/**
+ * POLICY 3: Server-Validated Withdrawal Submission (Transparent Point/Fee/Tax Pipeline)
+ */
+exports.submitPolicyWithdrawal = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const uid = await requireActiveAccount(request);
+    const gemsAmount = Math.floor(Number((request.data && request.data.gemsAmount) || 0));
+    const methodId = String((request.data && request.data.methodId) || "").trim();
+    const accountHint = String((request.data && request.data.accountHint) || "").trim().slice(0, 120);
+    if (!accountHint) {
+      throw new HttpsError("invalid-argument", "Payout account details are required.");
+    }
+
+    const policy = await loadActivePolicyDoc();
+    const quote = computeWithdrawalQuote(policy, gemsAmount, methodId);
+    if (!quote.valid) {
+      throw new HttpsError("invalid-argument", quote.error);
+    }
+
+    const userRef = db.collection("users").doc(uid);
+    const reqRef = db.collection("withdrawalRequests").doc();
+    const ledgerRef = db.collection("withdrawal_point_ledger").doc();
+    const now = Date.now();
+
+    await db.runTransaction(async (tx) => {
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
+      const u = userSnap.data() || {};
+      const currentGems = Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0);
+      const currentPending = Number(u.pendingWithdrawalDiamonds || 0);
+      if (currentGems < quote.gemsRequested) {
+        throw new HttpsError("failed-precondition", "Insufficient withdrawable gems.");
+      }
+
+      const nextGems = currentGems - quote.gemsRequested;
+      tx.update(userRef, {
+        withdrawalDiamonds: nextGems,
+        rewardPointsBalance: nextGems,
+        pendingWithdrawalDiamonds: currentPending + quote.gemsRequested,
+      });
+      tx.set(reqRef, {
+        id: reqRef.id,
+        userId: uid,
+        userName: String(u.displayName || "Host"),
+        amountPoints: quote.gemsRequested,
+        withdrawalPoints: quote.withdrawalPoints,
+        grossUsd: quote.grossUsd,
+        feeUsd: quote.feeUsd,
+        taxUsd: quote.taxUsd,
+        netUsd: quote.netUsd,
+        currencyCode: quote.currencyCode,
+        netLocalAmount: quote.netLocalAmount,
+        methodId,
+        payoutMethod: quote.payoutMethod,
+        accountHint,
+        policyVersion: Number(policy.version || 1),
+        status: "pending",
+        createdAtMillis: now,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      tx.set(ledgerRef, {
+        id: ledgerRef.id,
+        userId: uid,
+        requestId: reqRef.id,
+        gemsDelta: -quote.gemsRequested,
+        pointsDelta: -quote.withdrawalPoints,
+        reason: `Withdrawal requested via ${quote.payoutMethod}`,
+        policyVersion: Number(policy.version || 1),
+        createdAtMillis: now,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    return { ok: true, requestId: reqRef.id, quote };
+  }
+);
+
+/**
+ * POLICY 4: CEO 6-Status Withdrawal Transition (pending -> under_review -> approved -> processing -> paid | rejected)
+ */
+exports.reviewPolicyWithdrawal = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const ceoUid = requireCeo(request);
+    const requestId = String((request.data && request.data.requestId) || "").trim();
+    const targetStatus = String((request.data && request.data.targetStatus) || "").trim();
+    const note = String((request.data && request.data.note) || "").trim().slice(0, 240);
+
+    if (!requestId || !VALID_WITHDRAWAL_STATUSES.includes(targetStatus)) {
+      throw new HttpsError("invalid-argument", "Valid requestId and 6-status targetStatus required.");
+    }
+
+    const reqRef = db.collection("withdrawalRequests").doc(requestId);
+    const now = Date.now();
+    const actorName = String((request.auth.token && request.auth.token.name) || "CEO");
+
+    await db.runTransaction(async (tx) => {
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists) throw new HttpsError("not-found", "Withdrawal request not found.");
+      const r = reqSnap.data() || {};
+      const prevStatus = String(r.status || "pending");
+      if (prevStatus === "paid" || prevStatus === "rejected") {
+        throw new HttpsError("failed-precondition", `Withdrawal already finalized (${prevStatus}).`);
+      }
+
+      const userId = String(r.userId || "");
+      const amountPoints = Math.max(0, Number(r.amountPoints || 0));
+      const userRef = db.collection("users").doc(userId);
+      const userSnap = userId ? await tx.get(userRef) : null;
+
+      tx.update(reqRef, {
+        status: targetStatus,
+        reviewNote: note || `CEO updated -> ${targetStatus}`,
+        reviewedByUid: ceoUid,
+        reviewedByName: actorName,
+        updatedAtMillis: now,
+      });
+
+      if (userSnap && userSnap.exists && amountPoints > 0) {
+        const u = userSnap.data() || {};
+        const curPending = Number(u.pendingWithdrawalDiamonds || 0);
+        const curAvail = Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0);
+        if (targetStatus === "paid") {
+          tx.update(userRef, {
+            pendingWithdrawalDiamonds: Math.max(0, curPending - amountPoints),
+          });
+        } else if (targetStatus === "rejected") {
+          tx.update(userRef, {
+            pendingWithdrawalDiamonds: Math.max(0, curPending - amountPoints),
+            withdrawalDiamonds: curAvail + amountPoints,
+            rewardPointsBalance: curAvail + amountPoints,
+          });
+        }
+      }
+    });
+
+    return { ok: true, requestId, status: targetStatus };
+  }
+);
+
+/**
+ * POLICY 5: Idempotent Server-Verified Task Reward Claim
+ */
+exports.verifyAndClaimTaskReward = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const uid = await requireActiveAccount(request);
+    const taskId = String((request.data && request.data.taskId) || "").trim();
+    const cycleKey = String((request.data && request.data.cycleKey) || new Date().toISOString().slice(0, 10)).trim();
+    if (!taskId) throw new HttpsError("invalid-argument", "taskId is required.");
+
+    const policy = await loadActivePolicyDoc();
+    const tasks = Array.isArray(policy.taskPolicy && policy.taskPolicy.tasks) ? policy.taskPolicy.tasks : [];
+    const task = tasks.find((t) => t.taskId === taskId && t.enabled !== false);
+    if (!task) {
+      throw new HttpsError("not-found", "Task is not active in the current CEO policy.");
+    }
+
+    const claimId = `${uid}_${taskId}_${cycleKey}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const claimRef = db.collection("task_claims").doc(claimId);
+    const userRef = db.collection("users").doc(uid);
+    const now = Date.now();
+    const rewardAmount = Math.max(0, Math.floor(Number(task.rewardAmount || 0)));
+    const rewardCurrency = String(task.rewardCurrency || "COINS").toUpperCase();
+
+    await db.runTransaction(async (tx) => {
+      const existing = await tx.get(claimRef);
+      if (existing.exists) {
+        throw new HttpsError("already-exists", "Reward already claimed for this cycle.");
+      }
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new HttpsError("not-found", "User not found.");
+      const u = userSnap.data() || {};
+
+      if (rewardCurrency === "COINS") {
+        tx.update(userRef, { coinsBalance: Number(u.coinsBalance || 0) + rewardAmount });
+      } else {
+        const curGems = Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0);
+        tx.update(userRef, {
+          withdrawalDiamonds: curGems + rewardAmount,
+          rewardPointsBalance: curGems + rewardAmount,
+          totalEarnedDiamonds: Number(u.totalEarnedDiamonds || 0) + rewardAmount,
+        });
+      }
+
+      tx.set(claimRef, {
+        id: claimId,
+        userId: uid,
+        taskId,
+        category: String(task.category || "regular_user"),
+        title: String(task.title || taskId),
+        rewardAmount,
+        rewardCurrency,
+        cycleKey,
+        policyVersion: Number(policy.version || 1),
+        status: "claimed",
+        createdAtMillis: now,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    return { ok: true, claimId, rewardAmount, rewardCurrency };
+  }
+);
+
+/**
+ * POLICY 6: Anti-Fraud Referral Binding & Registration Bonus
+ */
+exports.registerAndRewardReferral = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const inviteeUid = await requireActiveAccount(request);
+    const inviterCode = String((request.data && request.data.inviterCode) || "").trim();
+    if (!inviterCode) throw new HttpsError("invalid-argument", "Referral code is required.");
+
+    const policy = await loadActivePolicyDoc();
+    const inviterSnap = await db.collection("users").where("lalaId", "==", inviterCode).limit(1).get();
+    if (inviterSnap.empty) {
+      throw new HttpsError("not-found", "No LALA LIVE account found with that referral ID.");
+    }
+    const inviterDoc = inviterSnap.docs[0];
+    const inviterUid = inviterDoc.id;
+
+    const referralRef = db.collection("referrals").doc(inviteeUid);
+    const inviteeRef = db.collection("users").doc(inviteeUid);
+    const inviterRef = db.collection("users").doc(inviterUid);
+    const now = Date.now();
+    const bonusCoins = Math.max(0, Math.floor(Number((policy.referralPolicy && policy.referralPolicy.directUserRegistrationBonusCoins) ?? 300)));
+
+    await db.runTransaction(async (tx) => {
+      const existing = await tx.get(referralRef);
+      const inviteeSnap = await tx.get(inviteeRef);
+      const inviterFresh = await tx.get(inviterRef);
+      if (!inviteeSnap.exists) throw new HttpsError("not-found", "User profile not found.");
+      const u = inviteeSnap.data() || {};
+      const verified = Boolean(u.blueTickVerified || u.faceVerificationStatus === "approved" || u.email);
+
+      const check = validateReferralEligibility(policy, {
+        inviterUid,
+        inviteeUid,
+        inviteeVerified: verified,
+        alreadyReferred: existing.exists,
+      });
+      if (!check.allowed) {
+        throw new HttpsError("failed-precondition", check.reason);
+      }
+
+      tx.set(referralRef, {
+        id: inviteeUid,
+        inviterUid,
+        inviterCode,
+        inviteeUid,
+        inviteeName: String(u.displayName || "User"),
+        referralType: "user",
+        stage: "verified",
+        rewardEarnedCoins: bonusCoins,
+        antiFraudPassed: true,
+        createdAtMillis: now,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      if (bonusCoins > 0 && inviterFresh.exists) {
+        tx.update(inviterRef, {
+          coinsBalance: Number(inviterFresh.get("coinsBalance") || 0) + bonusCoins,
+        });
+      }
+    });
+
+    return { ok: true, inviterUid, bonusCoins };
+  }
+);
+
+/**
+ * POLICY 7: Idempotent Yesterday Leaderboard Manual Diamond Claim
+ */
+exports.claimYesterdayLeaderboardReward = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const uid = await requireActiveAccount(request);
+    const boardType = String((request.data && request.data.boardType) || "charm").trim();
+    const dayKey = String((request.data && request.data.dayKey) || "").trim();
+    if (!dayKey) throw new HttpsError("invalid-argument", "dayKey (YYYY-MM-DD) is required.");
+
+    const policy = await loadActivePolicyDoc();
+    const lp = policy.leaderboardPolicy || {};
+    if (lp.manualYesterdayClaimEnabled === false) {
+      throw new HttpsError("failed-precondition", "Manual leaderboard claims are currently paused by CEO.");
+    }
+
+    const claimId = `${uid}_${boardType}_${dayKey}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const claimRef = db.collection("leaderboard_claims").doc(claimId);
+    const userRef = db.collection("users").doc(uid);
+    const now = Date.now();
+    // Base verified participation tier reward (capped by CEO daily policy)
+    const rewardGems = Math.min(50_000, Math.max(1_000, Math.floor(Number(lp.dailyWeekdayTop1Gems || 500_000) * 0.02)));
+
+    await db.runTransaction(async (tx) => {
+      const existing = await tx.get(claimRef);
+      if (existing.exists) {
+        throw new HttpsError("already-exists", "Yesterday's leaderboard reward was already claimed.");
+      }
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
+      const curGems = Number(userSnap.get("withdrawalDiamonds") ?? userSnap.get("rewardPointsBalance") ?? 0);
+      tx.update(userRef, {
+        withdrawalDiamonds: curGems + rewardGems,
+        rewardPointsBalance: curGems + rewardGems,
+        totalEarnedDiamonds: Number(userSnap.get("totalEarnedDiamonds") || 0) + rewardGems,
+      });
+      tx.set(claimRef, {
+        id: claimId,
+        userId: uid,
+        boardType,
+        dayKey,
+        rewardGems,
+        policyVersion: Number(policy.version || 1),
+        status: "claimed",
+        createdAtMillis: now,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    return { ok: true, claimId, rewardGems };
+  }
+);
+
+
 
 

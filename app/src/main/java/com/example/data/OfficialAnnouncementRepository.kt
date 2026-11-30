@@ -147,35 +147,33 @@ class OfficialAnnouncementRepository(context: Context) {
     /** Encodes a Photo Picker image URI into a compact Base64 JPEG data URI so all registered users see it across devices. */
     suspend fun encodePickedBannerToDataUri(uri: Uri): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val stream = appContext.contentResolver.openInputStream(uri)
-                ?: return@withContext Result.failure(IllegalStateException("Unable to read selected image"))
-            val original = stream.use { BitmapFactory.decodeStream(it) }
-                ?: return@withContext Result.failure(IllegalStateException("Unsupported image format"))
-
-            val maxDim = 760
-            val scale = minOf(maxDim.toFloat() / original.width.coerceAtLeast(1), maxDim.toFloat() / original.height.coerceAtLeast(1), 1f)
-            val targetW = (original.width * scale).toInt().coerceAtLeast(1)
-            val targetH = (original.height * scale).toInt().coerceAtLeast(1)
-            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(original, targetW, targetH, true) else original
+            val scaled = com.example.core.SafeBitmapLoader.decodeSoftwareBitmapFromUri(
+                context = appContext,
+                uri = uri,
+                maxEdgePx = 760
+            ) ?: return@withContext Result.failure(IllegalStateException("Unable to read or decode selected image"))
 
             var quality = 76
             var encoded: String
-            do {
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                encoded = "data:image/jpeg;base64,$b64"
-                quality -= 12
-            } while (encoded.length > 220_000 && quality >= 28)
-
-            if (scaled !== original) scaled.recycle()
-            original.recycle()
+            try {
+                do {
+                    val out = ByteArrayOutputStream()
+                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                    encoded = "data:image/jpeg;base64,$b64"
+                    quality -= 12
+                } while (encoded.length > 220_000 && quality >= 28)
+            } finally {
+                scaled.recycle()
+            }
 
             if (encoded.length > 245_000) {
                 Result.failure(IllegalStateException("Image is too large after compression. Pick a smaller image or paste an image URL."))
             } else {
                 Result.success(encoded)
             }
+        } catch (oom: OutOfMemoryError) {
+            Result.failure(IllegalStateException("Image is too large for device memory. Please choose a smaller photo."))
         } catch (e: Exception) {
             Result.failure(e)
         }

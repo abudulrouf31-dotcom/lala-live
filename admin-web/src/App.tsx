@@ -15,6 +15,7 @@ import { VirtualStoreAndGiftsPage } from "./pages/VirtualStoreAndGiftsPage";
 import { BannersAndNotificationsPage } from "./pages/BannersAndNotificationsPage";
 import { PermissionsAndSettingsPage } from "./pages/PermissionsAndSettingsPage";
 import { ReportsAndAuditLogsPage } from "./pages/ReportsAndAuditLogsPage";
+import { CeoPolicyCenterPage } from "./pages/CeoPolicyCenterPage";
 
 export function App() {
   const auth = useAdminAuth();
@@ -27,6 +28,7 @@ export function App() {
   return (
     <LuxuryLayout auth={auth} activeNav={activeNav} onSelectNav={setActiveNav}>
       {activeNav === "dashboard" && <DashboardOverviewPage onNavigate={setActiveNav} />}
+      {activeNav === "policy_center" && <CeoPolicyCenterPage />}
       {activeNav === "users" && <GlobalUserSearchPage />}
       {activeNav === "coins" && <CoinManagementPage />}
       {activeNav === "withdrawals" && <WithdrawalsAndEarningsPage />}

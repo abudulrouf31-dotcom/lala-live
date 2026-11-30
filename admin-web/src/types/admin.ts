@@ -1,5 +1,6 @@
 export type AdminNavKey =
   | "dashboard"
+  | "policy_center"
   | "users"
   | "coins"
   | "withdrawals"
@@ -319,21 +320,53 @@ export interface StaffRoleRecord {
   updatedAtMillis: number;
 }
 
+export type AuditLogSource =
+  | "admin_audit_logs"
+  | "auditLogs"
+  | "ceoAdminAuditLogs"
+  | "faceVerificationLogs"
+  | "commissionAuditLogs";
+
+export type AuditLogCategory = "manager" | "agency" | "financial" | "security" | "general";
+
 export interface UnifiedAuditLogRecord {
   id: string;
-  source: "admin_audit_logs" | "auditLogs" | "ceoAdminAuditLogs" | "faceVerificationLogs" | "commissionAuditLogs";
+  source: AuditLogSource;
+  category: AuditLogCategory;
   actorUid: string;
   actorName: string;
   actorRole: string;
   actionType: string;
   affectedUserId: string;
+  agencyId: string;
   targetResourceId: string;
   financialOperation: boolean;
   previousValue: string;
   newValue: string;
+  previousNumericValue?: number;
+  newNumericValue?: number;
   deltaAmount?: number;
   currency?: string;
+  receiptRef?: string;
+  reason?: string;
   summary: string;
+  createdAtMillis: number;
+}
+
+export interface AuditStreamStatus {
+  connectedSources: AuditLogSource[];
+  restrictedSources: AuditLogSource[];
+  lastSyncedAtMillis: number;
+}
+
+export interface SafetyReportRecord {
+  id: string;
+  reporterUid: string;
+  targetType: string;
+  targetId: string;
+  reason: string;
+  details: string;
+  status: "open" | "reviewed" | "resolved";
   createdAtMillis: number;
 }
 

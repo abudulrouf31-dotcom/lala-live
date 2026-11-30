@@ -7,6 +7,8 @@ import {
   subscribeDiamondLedger,
   subscribeHostWithdrawals,
 } from "../lib/adminService";
+import { updateWithdrawalSixStatus } from "../lib/policyService";
+import type { WithdrawalSixStatus } from "../types/policy";
 import type { AgentWithdrawalRecord, DiamondLedgerRecord, WithdrawalRequestRecord } from "../types/admin";
 import {
   FeedbackBanner,
@@ -44,16 +46,12 @@ export function WithdrawalsAndEarningsPage() {
     };
   }, []);
 
-  const reviewHostWd = async (requestId: string, action: "approve" | "paid" | "reject") => {
+  const reviewHostWd = async (requestId: string, targetStatus: WithdrawalSixStatus) => {
     setBusy(true);
     setFeedback(null);
     try {
-      await callCloudFn("reviewHostDiamondWithdrawal", {
-        requestId,
-        action,
-        note: note || `CEO Web ${action}`,
-      });
-      setFeedback({ tone: "success", msg: `Host withdrawal ${requestId} updated -> ${action}.` });
+      await updateWithdrawalSixStatus(requestId, targetStatus, note || `CEO Web ${targetStatus}`);
+      setFeedback({ tone: "success", msg: `Host withdrawal ${requestId} updated -> ${targetStatus}.` });
     } catch (e) {
       setFeedback({ tone: "error", msg: e instanceof Error ? e.message : "Host withdrawal review failed." });
     } finally {
@@ -78,8 +76,9 @@ export function WithdrawalsAndEarningsPage() {
     }
   };
 
-  const pendingHost = hostWds.filter((w) => w.status === "pending" || w.status === "approved");
-  const pendingAgent = agentWds.filter((w) => w.status === "pending" || w.status === "approved");
+  const activeStatuses = new Set(["pending", "under_review", "approved", "processing"]);
+  const pendingHost = hostWds.filter((w) => activeStatuses.has(w.status));
+  const pendingAgent = agentWds.filter((w) => activeStatuses.has(w.status));
   const totalDiamondsAwarded = diamondLedger.reduce((s, d) => s + d.diamondsAwarded, 0);
   const totalPlatformShare = diamondLedger.reduce((s, d) => s + d.platformShareCoins, 0);
 
@@ -140,17 +139,27 @@ export function WithdrawalsAndEarningsPage() {
                       <StatusPill status={w.status} />
                     </td>
                     <td className="py-2.5 text-right">
-                      {w.status === "pending" || w.status === "approved" ? (
-                        <div className="inline-flex gap-1.5">
+                      {activeStatuses.has(w.status) ? (
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
                           {w.status === "pending" && (
-                            <button type="button" disabled={busy} onClick={() => reviewHostWd(w.id, "approve")} className={btnSecondaryCls}>
+                            <button type="button" disabled={busy} onClick={() => reviewHostWd(w.id, "under_review")} className={btnSecondaryCls}>
+                              Review
+                            </button>
+                          )}
+                          {(w.status === "pending" || w.status === "under_review") && (
+                            <button type="button" disabled={busy} onClick={() => reviewHostWd(w.id, "approved")} className={btnSecondaryCls}>
                               Approve
+                            </button>
+                          )}
+                          {w.status === "approved" && (
+                            <button type="button" disabled={busy} onClick={() => reviewHostWd(w.id, "processing")} className={btnSecondaryCls}>
+                              Processing
                             </button>
                           )}
                           <button type="button" disabled={busy} onClick={() => reviewHostWd(w.id, "paid")} className={btnSuccessCls}>
                             <CheckCircle2 className="h-3.5 w-3.5" /> Mark Paid
                           </button>
-                          <button type="button" disabled={busy} onClick={() => reviewHostWd(w.id, "reject")} className={btnDangerCls}>
+                          <button type="button" disabled={busy} onClick={() => reviewHostWd(w.id, "rejected")} className={btnDangerCls}>
                             <XCircle className="h-3.5 w-3.5" /> Reject & Refund
                           </button>
                         </div>

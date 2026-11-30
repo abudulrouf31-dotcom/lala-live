@@ -48,7 +48,6 @@ fun ZegoLocalPreviewSurface(
 
     AndroidView(
         factory = { textureView },
-        update = { onBindView(it) },
         modifier = modifier.testTag("zego_local_video_surface")
     )
 }
@@ -74,7 +73,6 @@ fun ZegoRemoteVideoSurface(
 
     AndroidView(
         factory = { textureView },
-        update = { onBindRemoteView(streamId, it) },
         modifier = modifier.testTag("zego_remote_video_surface_$streamId")
     )
 }

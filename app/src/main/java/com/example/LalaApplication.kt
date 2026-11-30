@@ -78,7 +78,7 @@ class LalaApplication : Application(), ImageLoaderFactory {
             }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.18) // Safe 18% RAM ceiling prevents OOM with live video + GIFs
+                    .maxSizePercent(0.15) // Safe 15% RAM ceiling prevents LMK kills when Photo Picker or Camera launches
                     .build()
             }
             .diskCache {
@@ -97,7 +97,7 @@ class LalaApplication : Application(), ImageLoaderFactory {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             runCatching {
                 Coil.imageLoader(this).memoryCache?.trimMemory(level)
             }

@@ -512,7 +512,8 @@ class SocialEconomyRepository(context: Context) {
         senderName: String,
         text: String,
         msgType: String,
-        mediaUri: String? = null
+        mediaUri: String? = null,
+        audioDurationSec: Int = 0
     ): Result<Unit> {
         val myUid = uid()
         val msgId = "dm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -525,14 +526,15 @@ class SocialEconomyRepository(context: Context) {
                 "text" to text.trim().take(1000).ifEmpty { "[$msgType]" },
                 "msgType" to msgType,
                 "mediaUri" to mediaUri?.take(2000),
-                "deliveryStatus" to "delivered",
+                "audioDurationSec" to if (audioDurationSec > 0) audioDurationSec.coerceAtMost(600) else null,
+                "deliveryStatus" to "sent",
                 "createdAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
             db.collection("conversations").document(convId).collection("messages").document(msgId).set(payload).await()
             val preview = when (msgType) {
-                "image" -> "📷 Photo"
-                "video" -> "🎬 Video"
-                "voice" -> "🎤 Voice note"
+                "image" -> "Photo"
+                "video" -> "Video"
+                "voice" -> if (audioDurationSec > 0) "Voice message (${audioDurationSec}s)" else "Voice message"
                 "sticker" -> text.take(60)
                 else -> text.take(120)
             }
@@ -541,7 +543,7 @@ class SocialEconomyRepository(context: Context) {
                     "lastMessage" to preview,
                     "lastSenderUid" to myUid,
                     "lastReadBy" to listOf(myUid),
-                    "typingUids" to emptyList<String>(),
+                    "typingUids" to FieldValue.arrayRemove(myUid),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -553,21 +555,47 @@ class SocialEconomyRepository(context: Context) {
         return safeCall(OperationType.UPDATE, "conversations/$convId") {
             db.collection("conversations").document(convId).update(
                 mapOf(
-                    "typingUids" to if (isTyping) listOf(myUid) else emptyList<String>(),
+                    "typingUids" to if (isTyping) FieldValue.arrayUnion(myUid) else FieldValue.arrayRemove(myUid),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
         }
     }
 
-    suspend fun markConversationRead(convId: String, participantUids: List<String>): Result<Unit> {
+    suspend fun markMessagesDelivered(convId: String, messageIds: List<String>): Result<Unit> {
+        val cleanIds = messageIds.distinct().take(40)
+        if (convId.isBlank() || cleanIds.isEmpty()) return Result.success(Unit)
+        return safeCall(OperationType.UPDATE, "conversations/$convId/messages") {
+            val batch = db.batch()
+            val col = db.collection("conversations").document(convId).collection("messages")
+            cleanIds.forEach { msgId ->
+                batch.update(col.document(msgId), mapOf("deliveryStatus" to "delivered"))
+            }
+            batch.commit().await()
+        }
+    }
+
+    suspend fun markConversationRead(
+        convId: String,
+        participantUids: List<String>,
+        unreadMessageIds: List<String> = emptyList()
+    ): Result<Unit> {
+        val myUid = uid()
         return safeCall(OperationType.UPDATE, "conversations/$convId") {
-            db.collection("conversations").document(convId).update(
+            val batch = db.batch()
+            val convRef = db.collection("conversations").document(convId)
+            batch.update(
+                convRef,
                 mapOf(
-                    "lastReadBy" to participantUids,
+                    "lastReadBy" to FieldValue.arrayUnion(myUid),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            val col = convRef.collection("messages")
+            unreadMessageIds.distinct().take(40).forEach { msgId ->
+                batch.update(col.document(msgId), mapOf("deliveryStatus" to "read"))
+            }
+            batch.commit().await()
         }
     }
 

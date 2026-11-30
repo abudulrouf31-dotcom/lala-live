@@ -1003,9 +1003,22 @@ class FaceVerificationRepository(
         bitmap: Bitmap,
         linkedField: String
     ): String {
-        val baos = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
-        val bytes = baos.toByteArray()
+        val bytes = try {
+            val safeBmp = com.example.core.SafeBitmapLoader.ensureSoftwareBitmap(bitmap)
+            val baos = ByteArrayOutputStream()
+            try {
+                safeBmp.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                baos.toByteArray()
+            } finally {
+                if (safeBmp !== bitmap) {
+                    safeBmp.recycle()
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Verification bitmap compression failed safely: ${t.message}", t)
+            return ""
+        }
+        if (bytes.isEmpty()) return ""
         val uploadRes = mediaRepository.uploadRawImageBytes(
             rawBytes = bytes,
             mimeType = "image/jpeg",

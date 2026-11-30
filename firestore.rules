@@ -551,6 +551,19 @@ service cloud.firestore {
         isValidTimestamp(data.createdAt);
     }
 
+    function isValidFcmToken(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
+        data.token is string && data.token.size() >= 20 && data.token.size() <= 512 &&
+        data.platform in ['android', 'ios', 'web'] &&
+        optStr(data, 'appVersion', 32) &&
+        (!('sdkInt' in data) || (data.sdkInt is int && data.sdkInt >= 21 && data.sdkInt <= 100)) &&
+        optBool(data, 'notificationsEnabled') &&
+        optBool(data, 'active') &&
+        isValidTimestamp(data.updatedAt) &&
+        (!('createdAt' in data) || isValidTimestamp(data.createdAt));
+    }
+
     function isValidSupportDraft(data) {
       return data.userId is string && data.userId.size() <= 128 &&
         data.category is string && data.category.size() <= 60 &&
@@ -680,6 +693,7 @@ service cloud.firestore {
         data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
         data.msgType in ['text', 'voice', 'image', 'video', 'sticker'] &&
         (!('mediaUri' in data) || (data.mediaUri is string && data.mediaUri.size() <= 2000)) &&
+        (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 600)) &&
         (!('deliveryStatus' in data) || (data.deliveryStatus in ['sent', 'delivered', 'read'])) &&
         isValidTimestamp(data.createdAt);
     }
@@ -747,8 +761,8 @@ service cloud.firestore {
     function isValidWithdrawalRequest(d) {
       return s(d.userId, 1, 128) && s(d.userName, 1, 60) &&
         d.amountPoints is int && d.amountPoints > 0 &&
-        s(d.payoutMethod, 1, 60) && s(d.accountHint, 1, 80) &&
-        d.status in ['pending', 'approved', 'paid', 'rejected'] &&
+        s(d.payoutMethod, 1, 60) && s(d.accountHint, 1, 120) &&
+        d.status in ['pending', 'under_review', 'approved', 'processing', 'paid', 'rejected'] &&
         optStr(d, 'approvedByUid', 128) &&
         isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
@@ -1173,6 +1187,19 @@ service cloud.firestore {
           isValidSupportDraft(incoming());
         allow delete: if isValidId(userId) && isValidId(draftId) && isOwner(userId) && isNotBanned();
       }
+
+      match /fcmTokens/{deviceId} {
+        allow read: if isOwner(userId) || isCeo();
+        allow create, update: if isValidId(userId) && isValidId(deviceId) &&
+          isNotBanned() &&
+          isOwner(userId) &&
+          incoming().userId == userId &&
+          incoming().deviceId == deviceId &&
+          incoming().keys().hasAll(['userId', 'deviceId', 'token', 'platform', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'deviceId', 'token', 'platform', 'appVersion', 'sdkInt', 'notificationsEnabled', 'active', 'updatedAt', 'createdAt']) &&
+          isValidFcmToken(incoming());
+        allow delete: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isCeo());
+      }
     }
 
     // 2. Live Rooms & Voice/Video Parties
@@ -1392,7 +1419,7 @@ service cloud.firestore {
           incoming().senderUid == request.auth.uid &&
           (request.auth.uid in incoming().participantUids) &&
           incoming().keys().hasAll(['convId', 'participantUids', 'senderUid', 'senderName', 'text', 'msgType', 'createdAt']) &&
-          incoming().keys().hasOnly(['convId', 'participantUids', 'senderUid', 'senderName', 'text', 'msgType', 'mediaUri', 'deliveryStatus', 'createdAt']) &&
+          incoming().keys().hasOnly(['convId', 'participantUids', 'senderUid', 'senderName', 'text', 'msgType', 'mediaUri', 'audioDurationSec', 'deliveryStatus', 'createdAt']) &&
           isValidDirectMessage(incoming()) &&
           exists(/databases/$(database)/documents/conversations/$(convId));
         allow update: if isValidId(convId) && isValidId(msgId) &&
@@ -1527,7 +1554,7 @@ service cloud.firestore {
       }
     }
 
-    // 8. Withdrawal Requests
+    // 8. Withdrawal Requests (6-Status Policy Lifecycle)
     match /withdrawalRequests/{requestId} {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || hasPerm2('permWithdrawalManagement', 'permReports'));
       allow create: if isValidId(requestId) &&
@@ -1535,16 +1562,23 @@ service cloud.firestore {
         incoming().userId == request.auth.uid &&
         incoming().status == 'pending' &&
         incoming().keys().hasAll(['userId', 'userName', 'amountPoints', 'payoutMethod', 'accountHint', 'status', 'createdAt', 'updatedAt']) &&
-        incoming().keys().hasOnly(['userId', 'userName', 'amountPoints', 'payoutMethod', 'accountHint', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'id', 'userId', 'userName', 'amountPoints', 'withdrawalPoints',
+          'grossUsd', 'feeUsd', 'taxUsd', 'netUsd', 'currencyCode', 'netLocalAmount',
+          'methodId', 'payoutMethod', 'accountHint', 'policyVersion',
+          'status', 'createdAt', 'updatedAt', 'createdAtMillis'
+        ]) &&
         isValidWithdrawalRequest(incoming());
       allow update: if isValidId(requestId) &&
         hasPerm('permWithdrawalManagement') &&
         existing().status != 'paid' &&
+        existing().status != 'rejected' &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
-        incoming().status in ['pending', 'approved', 'paid', 'rejected'] &&
-        isValidTimestamp(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'approvedByUid', 'updatedAt']);
+        incoming().status in ['pending', 'under_review', 'approved', 'processing', 'paid', 'rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'approvedByUid', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'updatedAt', 'updatedAtMillis'
+        ]);
       allow delete: if isValidId(requestId) && isCeo();
     }
 
@@ -2935,6 +2969,102 @@ service cloud.firestore {
             incoming().actorRole in ['user', 'system'] &&
             incoming().action in ['scan_verified', 'duplicate_rejected', 'replacement_requested', 'exception_requested', 'spoof_rejected'])
         );
+      allow update, delete: if false;
+    }
+
+    // 72–83. LALA LIVE Platform Policy System (Zero-Trust, Compact Bytecode)
+    function isOwnerOrCeo(uid) {
+      return isSignedIn() && (uid == request.auth.uid || isCeo());
+    }
+
+    match /platform_policy_configs/{configId} {
+      allow read: if isSignedIn();
+      allow create, update: if isCeo() &&
+        incoming().version is int && incoming().version >= 1 &&
+        incoming().status in ['draft', 'approved', 'active'] &&
+        incoming().agentLevels is list && incoming().agentLevels.size() == 5 &&
+        incoming().giftDistribution is map;
+      allow delete: if false;
+    }
+
+    match /policy_audit_logs/{logId} {
+      allow read: if isCeo() || hasPerm('permReports');
+      allow create: if isCeo() && incoming().policyVersion is int && incoming().policyVersion >= 1;
+      allow update, delete: if false;
+    }
+
+    match /exchange_transactions/{txId} {
+      allow read: if isOwnerOrCeo(resource.data.userId) || hasPerm('permReports');
+      allow create: if isNotBanned() &&
+        incoming().userId == request.auth.uid &&
+        incoming().gemsSpent is int && incoming().gemsSpent > 0 &&
+        incoming().coinsCredited is int && incoming().coinsCredited > 0 &&
+        incoming().coinsCredited <= incoming().gemsSpent &&
+        incoming().targetWalletType in ['user_coins', 'agency_tradable_coins'] &&
+        incoming().status == 'completed';
+      allow update, delete: if false;
+    }
+
+    match /withdrawal_point_ledger/{entryId} {
+      allow read: if isOwnerOrCeo(resource.data.userId) || hasPerm('permReports');
+      allow create: if isNotBanned() && (incoming().userId == request.auth.uid || isCeo());
+      allow update, delete: if false;
+    }
+
+    match /task_progress/{docId} {
+      allow read: if isOwnerOrCeo(resource.data.userId);
+      allow create, update: if isNotBanned() && (incoming().userId == request.auth.uid || isCeo());
+      allow delete: if false;
+    }
+
+    match /task_claims/{claimId} {
+      allow read: if isOwnerOrCeo(resource.data.userId) || hasPerm('permReports');
+      allow create: if isNotBanned() &&
+        incoming().userId == request.auth.uid &&
+        incoming().rewardAmount is int && incoming().rewardAmount >= 0 &&
+        incoming().rewardCurrency in ['COINS', 'GEMS', 'POINTS'] &&
+        incoming().status == 'claimed';
+      allow update, delete: if false;
+    }
+
+    match /golden_host_applications/{appId} {
+      allow read: if isOwnerOrCeo(resource.data.hostUid) || resource.data.agencyUid == request.auth.uid || hasPerm('permHostManagement');
+      allow create: if isNotBanned() && incoming().hostUid == request.auth.uid && incoming().status == 'pending';
+      allow update: if (isCeo() || hasPerm('permHostManagement')) && incoming().status in ['pending', 'approved', 'rejected'];
+      allow delete: if false;
+    }
+
+    match /referrals/{referralId} {
+      allow read: if isSignedIn() && (resource.data.inviterUid == request.auth.uid || resource.data.inviteeUid == request.auth.uid || isCeo());
+      allow create: if isNotBanned() && incoming().inviteeUid == request.auth.uid && incoming().inviterUid is string && incoming().inviterUid != incoming().inviteeUid;
+      allow update: if isCeo();
+      allow delete: if false;
+    }
+
+    match /referral_rewards/{rewardId} {
+      allow read: if isSignedIn() && (resource.data.inviterUid == request.auth.uid || resource.data.inviteeUid == request.auth.uid || isCeo());
+      allow create: if isCeo();
+      allow update, delete: if false;
+    }
+
+    match /host_violations/{violationId} {
+      allow read: if isSignedIn() && (resource.data.hostUid == request.auth.uid || resource.data.agencyUid == request.auth.uid || isCeo() || hasPerm('permHostManagement'));
+      allow create: if (isCeo() || hasPerm('permHostManagement')) && incoming().severity in ['warning', 'minor', 'major', 'ban'];
+      allow update, delete: if false;
+    }
+
+    match /bd_contracts/{uid} {
+      allow read: if isOwnerOrCeo(uid);
+      allow create, update: if isCeo();
+      allow delete: if false;
+    }
+
+    match /leaderboard_claims/{claimId} {
+      allow read: if isOwnerOrCeo(resource.data.userId) || hasPerm('permReports');
+      allow create: if isNotBanned() &&
+        incoming().userId == request.auth.uid &&
+        incoming().rewardGems is int && incoming().rewardGems > 0 && incoming().rewardGems <= 5000000 &&
+        incoming().status == 'claimed';
       allow update, delete: if false;
     }
   }

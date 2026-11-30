@@ -43,6 +43,16 @@ service firebase.storage {
         );
     }
 
+    function isValidChatMediaUpload(maxImageBytes, maxVideoBytes, maxAudioBytes) {
+      return isValidMediaUpload(maxImageBytes, maxVideoBytes) || (
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= maxAudioBytes &&
+        request.resource.contentType != null &&
+        request.resource.contentType.matches('^audio/(mp4|m4a|x-m4a|aac|mpeg|ogg|webm|3gpp)$')
+      );
+    }
+
     // 1. User Avatars: users/{userId}/avatars/{fileName}
     match /users/{userId}/avatars/{fileName} {
       allow read: if isSignedIn();
@@ -78,10 +88,10 @@ service firebase.storage {
       allow delete: if isOwner(userId) || isCeo();
     }
 
-    // 6. Chat Media (scoped by sender UID inside conversation): chats/{convId}/{senderUid}/{fileName}
+    // 6. Chat Media (Images, Videos & Voice Notes scoped by sender UID): chats/{convId}/{senderUid}/{fileName}
     match /chats/{convId}/{senderUid}/{fileName} {
       allow read: if isSignedIn();
-      allow create, update: if (isOwner(senderUid) || isCeo()) && isValidMediaUpload(5 * 1024 * 1024, 25 * 1024 * 1024);
+      allow create, update: if (isOwner(senderUid) || isCeo()) && isValidChatMediaUpload(5 * 1024 * 1024, 25 * 1024 * 1024, 10 * 1024 * 1024);
       allow delete: if isOwner(senderUid) || isCeo();
     }
 

@@ -27,6 +27,11 @@ import com.example.live.LiveSessionForegroundService
 import com.example.live.music.LiveMusicPlayerController
 import com.example.live.music.LiveMusicTrack
 import com.example.live.music.LiveMusicUiState
+import com.example.live.network.ConnectivityUiState
+import com.example.live.network.LiveReconnectCoordinator
+import com.example.live.network.SmartConnectivityMonitor
+import com.example.live.zego.ZegoBeautySettings
+import com.example.live.zego.ZegoConnectionState
 import com.example.live.zego.ZegoExpressManager
 import com.example.live.zego.ZegoSeatAudioSyncPlanner
 import com.example.live.zego.ZegoSeatSyncCommand
@@ -69,11 +74,19 @@ class MainViewModel(
     private val mediaMigrationManager = MediaMigrationManager(application, mediaRepo)
     private val schemaInitializer = FirestoreSchemaInitializer(application)
     private val prefsStore = PreferencesStore(application)
-    private val zegoManager = ZegoExpressManager(application)
+    private val reconnectCoordinator = LiveReconnectCoordinator()
+    private val zegoManager = ZegoExpressManager(application, reconnectCoordinator = reconnectCoordinator)
     private val musicController = LiveMusicPlayerController(application, zegoManager)
+    private val connectivityMonitor = SmartConnectivityMonitor(
+        context = application,
+        onConnectionRestored = { onInternetRestored() },
+        onConnectionLost = { onInternetLost() }
+    )
 
     val zegoState: StateFlow<ZegoSessionUiState> = zegoManager.state
     val musicState: StateFlow<LiveMusicUiState> = musicController.state
+    val connectivityState: StateFlow<ConnectivityUiState> = connectivityMonitor.state
+    private var initialPrefsSyncedToZego = false
 
     private var hostHeartbeatJob: Job? = null
     private var activeHostSessionStartMillis: Long = 0L
@@ -292,9 +305,41 @@ class MainViewModel(
             }
             syncZegoWithCurrentSeats()
         }
+        connectivityMonitor.start()
+        sessionJobs += collectSafe("preferencesZegoSync", prefsStore.preferencesFlow) { prefs ->
+            if (!initialPrefsSyncedToZego) {
+                initialPrefsSyncedToZego = true
+                zegoManager.updateBeautySettings(prefs.beautySettings)
+                zegoManager.setVideoQualityPreset(prefs.preferredVideoQuality)
+                zegoManager.setAutoQualityEnabled(prefs.autoStreamQuality)
+            }
+        }
         sessionJobs += collectSafe("zegoState", zegoManager.state) { zState ->
             if (zState.isConfigured && zState.activeRoomId != null) {
                 _networkQuality.value = zState.networkQuality
+                val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room
+                if (activeRoom != null && activeRoom.id == zState.activeRoomId) {
+                    val statusHint = when (zState.connectionState) {
+                        ZegoConnectionState.RECONNECTING -> "Reconnecting live session..."
+                        ZegoConnectionState.ERROR -> "Connection interrupted — retrying..."
+                        else -> ""
+                    }
+                    if (zState.connectionState == ZegoConnectionState.CONNECTED) {
+                        connectivityMonitor.setReconnectingLiveSession(false)
+                    }
+                    if (statusHint.isNotBlank()) {
+                        LiveSessionForegroundService.startOrUpdate(
+                            context = getApplication(),
+                            roomTitle = activeRoom.title,
+                            hostName = activeRoom.hostName,
+                            isHost = activeRoom.hostUid == uid,
+                            isParty = activeRoom.roomType == "voice_party",
+                            cameraOn = zState.cameraEnabled && (activeRoom.roomType == "video" || activeRoom.videoParty),
+                            micMuted = zState.micMuted,
+                            statusText = statusHint
+                        )
+                    }
+                }
             }
         }
         sessionJobs += collectSafe("levelConfig", levelVipRepo.observeLevelConfig()) { _levelConfig.value = it }
@@ -319,12 +364,27 @@ class MainViewModel(
         sessionJobs += collectSafe("supportDraft", repo.observeSupportDraft(uid)) { _supportDraft.value = it }
         sessionJobs += collectSafe("myTickets", repo.observeMySupportTickets(uid)) { _mySupportTickets.value = it }
         sessionJobs += collectSafe("myWithdrawals", repo.observeWithdrawalRequests(uid, allForCeo = false)) { _myWithdrawals.value = it }
-        sessionJobs += collectSafe("reports", repo.observeSafetyReports(uid, allForCeo = isCeo)) { _safetyReports.value = it }
-
-        if (isCeo) {
-            sessionJobs += collectSafe("ceoTickets", repo.observeAllSupportTicketsForCeo()) { _ceoSupportTickets.value = it }
-            sessionJobs += collectSafe("ceoWithdrawals", repo.observeWithdrawalRequests(uid, allForCeo = true)) { _ceoWithdrawals.value = it }
+        if (!isCeo) {
+            sessionJobs += collectSafe("reports", repo.observeSafetyReports(uid, allForCeo = false)) { _safetyReports.value = it }
         }
+    }
+
+    private val ceoControlJobs = mutableListOf<Job>()
+    private var ceoControlStarted = false
+
+    /** Starts CEO Support Desk / Withdrawals / Reports Firestore streams lazily only when CEO opens Control Room. */
+    fun ensureCeoControlStreamsStarted() {
+        if (!isCeo || ceoControlStarted) return
+        ceoControlStarted = true
+        ceoControlJobs += collectSafe("ceoTickets", repo.observeAllSupportTicketsForCeo()) { _ceoSupportTickets.value = it }
+        ceoControlJobs += collectSafe("ceoWithdrawals", repo.observeWithdrawalRequests(uid, allForCeo = true)) { _ceoWithdrawals.value = it }
+        ceoControlJobs += collectSafe("ceoReports", repo.observeSafetyReports(uid, allForCeo = true)) { _safetyReports.value = it }
+    }
+
+    fun pauseCeoControlStreams() {
+        ceoControlStarted = false
+        ceoControlJobs.forEach { it.cancel() }
+        ceoControlJobs.clear()
     }
 
     /**
@@ -337,15 +397,18 @@ class MainViewModel(
         if (stopProfileListener) {
             profileJob?.cancel()
             profileJob = null
+            runCatching { connectivityMonitor.stop() }
         }
         sessionJobs.forEach { it.cancel() }
         sessionJobs.clear()
+        pauseCeoControlStreams()
         roomDetailJob?.cancel(); roomDetailJob = null
         postCommentJob?.cancel(); postCommentJob = null
         dmJob?.cancel(); dmJob = null
         ticketMsgJob?.cancel(); ticketMsgJob = null
         seatHeartbeatJob?.cancel(); seatHeartbeatJob = null
         stopHostHeartbeatLoop()
+        reconnectCoordinator.markExplicitExit()
         _minimizedLiveSession.value = null
         runCatching { LiveSessionForegroundService.stop(getApplication()) }
         runCatching { musicController.release() }
@@ -651,112 +714,132 @@ class MainViewModel(
         onCreated: (LiveRoom) -> Unit
     ) {
         val profile = _userProfile.value ?: return notify("Profile loading, please wait...")
+        val readiness = GoLiveReadinessGate.evaluate(profile = profile, selectedCoverUri = coverUri)
+        if (!readiness.canGoLive) {
+            notify(readiness.blockingMessage ?: "Complete Face Verification, Profile Photo, and Live Cover Photo before going live.")
+            return
+        }
+        if (!connectivityMonitor.state.value.isConnected) {
+            notify("No internet connection — reconnect before going live.")
+            return
+        }
+        if (!reconnectCoordinator.tryAcquireRoomLaunchLock()) {
+            notify("Starting your live room, please wait...")
+            return
+        }
         val requestedType = if (roomType == "voice_party") "voice_party" else "video"
         viewModelScope.launch {
-            // Duplicate live room prevention: resume existing fresh room ONLY if it matches the requested roomType (VIDEO vs AUDIO Party)
-            if (!forceNewRoom) {
-                val freshHostRooms = _myHostRooms.value.filter {
-                    it.roomType == requestedType && LiveRoomLifecycleEngine.isRoomActiveAndFresh(it)
-                }
-                val matchingMini = _minimizedLiveSession.value?.takeIf {
-                    it.room.roomType == requestedType && LiveRoomLifecycleEngine.isRoomActiveAndFresh(it.room)
-                }
-                val localResolution = SeatExclusivityCoordinator.resolveHostStartAction(
-                    hostUid = uid,
-                    minimizedSession = matchingMini,
-                    existingHostRooms = freshHostRooms
-                )
-                if (localResolution is HostStartResolution.ResumeExistingLive) {
-                    val refreshed = localResolution.room.copy(lastHeartbeatMillis = System.currentTimeMillis())
-                    _minimizedLiveSession.value = null
-                    activeObservedRoom = refreshed
-                    upsertLocalActiveRoom(refreshed)
-                    observeRoomDetails(refreshed.id)
-                    joinZegoForRoom(refreshed, asHost = true)
-                    startHostHeartbeatLoop(refreshed)
-                    repo.sendLiveRoomHeartbeat(refreshed.id, refreshed.durationSeconds)
-                    notify("Resumed your active live session")
-                    onCreated(refreshed)
-                    return@launch
-                }
-                val serverActive = repo.findActiveLiveRoomForHost(uid).getOrNull()
-                if (serverActive != null && serverActive.roomType == requestedType) {
-                    val refreshed = serverActive.copy(lastHeartbeatMillis = System.currentTimeMillis())
-                    _minimizedLiveSession.value = null
-                    activeObservedRoom = refreshed
-                    upsertLocalActiveRoom(refreshed)
-                    observeRoomDetails(refreshed.id)
-                    joinZegoForRoom(refreshed, asHost = true)
-                    startHostHeartbeatLoop(refreshed)
-                    repo.sendLiveRoomHeartbeat(refreshed.id, refreshed.durationSeconds)
-                    notify("Resumed your active live session")
-                    onCreated(refreshed)
-                    return@launch
-                }
-            } else {
-                _myHostRooms.value.filter { it.status == "live" }.forEach { oldRoom ->
-                    seatLockRepo.cleanupAllRoomSeatsOnClose(oldRoom.id)
-                }
-            }
-
-            repo.createLiveRoom(
-                profile = profile,
-                title = title,
-                description = description,
-                category = category,
-                language = language,
-                roomType = requestedType,
-                seatCount = seatCount,
-                privateRoom = privateRoom,
-                coverUri = coverUri,
-                coverMode = coverMode,
-                allowAudienceGifts = allowAudienceGifts,
-                invisibleSpectators = invisibleSpectators,
-                micApprovalRequired = micApprovalRequired,
-                micRequestScope = micRequestScope,
-                roomIntro = roomIntro,
-                roomPassword = roomPassword,
-                videoParty = videoParty,
-                roomTheme = roomTheme
-            )
-                .onSuccess { room ->
-                    _minimizedLiveSession.value = null
-                    activeObservedRoom = room
-                    // Immediately reflect room in discovery feeds + pre-seed party seats so UI opens on frame 1
-                    upsertLocalActiveRoom(room)
-                    if (room.roomType == "voice_party" && room.seatCount > 0) {
-                        val nowMs = System.currentTimeMillis()
-                        _activeRoomSeats.value = (1..room.seatCount).map { idx ->
-                            LiveRoomSeat(
-                                id = "seat_$idx",
-                                roomId = room.id,
-                                hostUid = uid,
-                                seatNumber = idx,
-                                occupantUid = if (idx == 1) uid else null,
-                                occupantName = if (idx == 1) profile.displayName else null,
-                                occupantLevel = if (idx == 1) profile.userLevel.coerceIn(1, 100) else 1,
-                                occupantVipTier = if (idx == 1) profile.vipTier.coerceIn(0, 10) else 0,
-                                avatarUri = if (idx == 1) profile.avatarUri else null,
-                                videoEnabled = idx == 1 && room.videoParty,
-                                lastHeartbeatMillis = if (idx == 1) nowMs else 0L
-                            )
-                        }
+            try {
+                // Duplicate live room prevention: resume existing fresh room ONLY if it matches the requested roomType (VIDEO vs AUDIO Party)
+                if (!forceNewRoom) {
+                    val freshHostRooms = _myHostRooms.value.filter {
+                        it.roomType == requestedType && LiveRoomLifecycleEngine.isRoomActiveAndFresh(it)
                     }
-                    observeRoomDetails(room.id)
-                    joinZegoForRoom(room, asHost = true)
-                    startHostHeartbeatLoop(room)
-                    LiveSessionForegroundService.startOrUpdate(
-                        context = getApplication(),
-                        roomTitle = room.title,
-                        hostName = room.hostName,
-                        isHost = true,
-                        isParty = room.roomType == "voice_party",
-                        cameraOn = room.roomType == "video" || room.videoParty,
-                        micMuted = false
+                    val matchingMini = _minimizedLiveSession.value?.takeIf {
+                        it.room.roomType == requestedType && LiveRoomLifecycleEngine.isRoomActiveAndFresh(it.room)
+                    }
+                    val localResolution = SeatExclusivityCoordinator.resolveHostStartAction(
+                        hostUid = uid,
+                        minimizedSession = matchingMini,
+                        existingHostRooms = freshHostRooms
                     )
-                    onCreated(room)
+                    if (localResolution is HostStartResolution.ResumeExistingLive) {
+                        val refreshed = localResolution.room.copy(lastHeartbeatMillis = System.currentTimeMillis())
+                        _minimizedLiveSession.value = null
+                        activeObservedRoom = refreshed
+                        reconnectCoordinator.markSessionActive(refreshed.id)
+                        upsertLocalActiveRoom(refreshed)
+                        observeRoomDetails(refreshed.id)
+                        joinZegoForRoom(refreshed, asHost = true)
+                        startHostHeartbeatLoop(refreshed)
+                        repo.sendLiveRoomHeartbeat(refreshed.id, refreshed.durationSeconds)
+                        notify("Resumed your active live session")
+                        onCreated(refreshed)
+                        return@launch
+                    }
+                    val serverActive = repo.findActiveLiveRoomForHost(uid).getOrNull()
+                    if (serverActive != null && serverActive.roomType == requestedType) {
+                        val refreshed = serverActive.copy(lastHeartbeatMillis = System.currentTimeMillis())
+                        _minimizedLiveSession.value = null
+                        activeObservedRoom = refreshed
+                        reconnectCoordinator.markSessionActive(refreshed.id)
+                        upsertLocalActiveRoom(refreshed)
+                        observeRoomDetails(refreshed.id)
+                        joinZegoForRoom(refreshed, asHost = true)
+                        startHostHeartbeatLoop(refreshed)
+                        repo.sendLiveRoomHeartbeat(refreshed.id, refreshed.durationSeconds)
+                        notify("Resumed your active live session")
+                        onCreated(refreshed)
+                        return@launch
+                    }
+                } else {
+                    _myHostRooms.value.filter { it.status == "live" }.forEach { oldRoom ->
+                        seatLockRepo.cleanupAllRoomSeatsOnClose(oldRoom.id)
+                    }
                 }
-                .onFailure { notify("Could not launch room: ${it.localizedMessage}") }
+
+                repo.createLiveRoom(
+                    profile = profile,
+                    title = title,
+                    description = description,
+                    category = category,
+                    language = language,
+                    roomType = requestedType,
+                    seatCount = seatCount,
+                    privateRoom = privateRoom,
+                    coverUri = coverUri,
+                    coverMode = coverMode,
+                    allowAudienceGifts = allowAudienceGifts,
+                    invisibleSpectators = invisibleSpectators,
+                    micApprovalRequired = micApprovalRequired,
+                    micRequestScope = micRequestScope,
+                    roomIntro = roomIntro,
+                    roomPassword = roomPassword,
+                    videoParty = videoParty,
+                    roomTheme = roomTheme
+                )
+                    .onSuccess { room ->
+                        _minimizedLiveSession.value = null
+                        activeObservedRoom = room
+                        reconnectCoordinator.markSessionActive(room.id)
+                        // Immediately reflect room in discovery feeds + pre-seed party seats so UI opens on frame 1
+                        upsertLocalActiveRoom(room)
+                        if (room.roomType == "voice_party" && room.seatCount > 0) {
+                            val nowMs = System.currentTimeMillis()
+                            _activeRoomSeats.value = (1..room.seatCount).map { idx ->
+                                LiveRoomSeat(
+                                    id = "seat_$idx",
+                                    roomId = room.id,
+                                    hostUid = uid,
+                                    seatNumber = idx,
+                                    occupantUid = if (idx == 1) uid else null,
+                                    occupantName = if (idx == 1) profile.displayName else null,
+                                    occupantLevel = if (idx == 1) profile.userLevel.coerceIn(1, 100) else 1,
+                                    occupantVipTier = if (idx == 1) profile.vipTier.coerceIn(0, 10) else 0,
+                                    avatarUri = if (idx == 1) profile.avatarUri else null,
+                                    videoEnabled = idx == 1 && room.videoParty,
+                                    lastHeartbeatMillis = if (idx == 1) nowMs else 0L
+                                )
+                            }
+                        }
+                        observeRoomDetails(room.id)
+                        joinZegoForRoom(room, asHost = true)
+                        startHostHeartbeatLoop(room)
+                        LiveSessionForegroundService.startOrUpdate(
+                            context = getApplication(),
+                            roomTitle = room.title,
+                            hostName = room.hostName,
+                            isHost = true,
+                            isParty = room.roomType == "voice_party",
+                            cameraOn = room.roomType == "video" || room.videoParty,
+                            micMuted = false
+                        )
+                        onCreated(room)
+                    }
+                    .onFailure { notify("Could not launch room: ${it.localizedMessage}") }
+            } finally {
+                reconnectCoordinator.releaseRoomLaunchLock()
+            }
         }
     }
 
@@ -824,6 +907,8 @@ class MainViewModel(
 
     fun bindZegoLocalPreview(view: TextureView) = zegoManager.bindLocalPreview(view)
     fun unbindZegoLocalPreview(view: TextureView) = zegoManager.unbindLocalPreview(view)
+    fun bindZegoPreLivePreview(view: TextureView, useFront: Boolean) = zegoManager.bindPreLivePreview(view, useFront)
+    fun stopZegoPreLivePreview(view: TextureView? = null) = zegoManager.stopPreLivePreview(view)
     fun bindZegoRemoteVideo(streamId: String, view: TextureView) = zegoManager.bindRemoteStreamView(streamId, view)
     fun unbindZegoRemoteVideo(streamId: String, view: TextureView) = zegoManager.unbindRemoteStreamView(streamId, view)
     fun setZegoCameraEnabled(enabled: Boolean) = zegoManager.setCameraEnabled(enabled)
@@ -833,6 +918,125 @@ class MainViewModel(
     fun setZegoRoomPlayVolume(percent: Int) = zegoManager.setRoomPlayVolume(percent)
     fun setZegoAudioEnhancements(ans: Boolean, aec: Boolean, agc: Boolean) =
         zegoManager.setAudioEnhancements(ans, aec, agc)
+
+    /** Applies real ZEGOCLOUD GPU beauty settings immediately and saves them persistently to DataStore. */
+    fun updateBeautySettings(settings: ZegoBeautySettings) {
+        val clamped = settings.clamped()
+        zegoManager.updateBeautySettings(clamped)
+        viewModelScope.launch {
+            runCatching { prefsStore.saveBeautySettings(clamped) }
+        }
+    }
+
+    /** Toggles automatic network-adaptive video quality optimization and persists user preference. */
+    fun setAutoStreamQuality(enabled: Boolean) {
+        zegoManager.setAutoQualityEnabled(enabled)
+        viewModelScope.launch {
+            runCatching { prefsStore.setAutoStreamQuality(enabled) }
+        }
+        notify(if (enabled) "Auto quality optimization enabled" else "Manual video quality lock enabled")
+    }
+
+    fun clearConnectivityRestoredNotice() = connectivityMonitor.clearRestoredNotice()
+
+    fun retryConnectionNow() {
+        val online = connectivityMonitor.refreshNow()
+        if (online) {
+            recoverActiveLiveSessionOnReconnect(userInitiated = true)
+        } else {
+            notify("Still offline — check Wi-Fi or mobile data")
+        }
+    }
+
+    /**
+     * Called from MainActivity.onStart() when returning from app switch, lock screen, or PiP.
+     * Restores camera preview & refreshes heartbeats cleanly without restarting the room.
+     */
+    fun onAppResumedToForeground() {
+        val online = connectivityMonitor.refreshNow()
+        zegoManager.ensurePreviewActiveOnResume()
+        val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room
+        if (online && activeRoom != null) {
+            viewModelScope.launch {
+                if (activeRoom.hostUid == uid) {
+                    val elapsed = if (activeHostSessionStartMillis > 0L) {
+                        ((System.currentTimeMillis() - activeHostSessionStartMillis) / 1000L).toInt().coerceAtLeast(1)
+                    } else {
+                        activeRoom.durationSeconds
+                    }
+                    repo.sendLiveRoomHeartbeat(activeRoom.id, elapsed)
+                }
+                _activeSeatLock.value?.takeIf { it.roomId == activeRoom.id }?.let { lock ->
+                    seatLockRepo.sendSeatHeartbeat(lock.roomId, lock.seatId, backgrounded = _minimizedLiveSession.value != null)
+                }
+            }
+            val zState = zegoManager.state.value
+            if (zState.isConfigured && zState.activeRoomId == activeRoom.id &&
+                (zState.connectionState == ZegoConnectionState.ERROR || zState.connectionState == ZegoConnectionState.DISCONNECTED)
+            ) {
+                recoverActiveLiveSessionOnReconnect(userInitiated = false)
+            }
+        }
+    }
+
+    private fun onInternetLost() {
+        _networkQuality.value = NetworkQualityLevel.RECONNECTING
+        val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room
+        if (activeRoom != null) {
+            LiveSessionForegroundService.startOrUpdate(
+                context = getApplication(),
+                roomTitle = activeRoom.title,
+                hostName = activeRoom.hostName,
+                isHost = activeRoom.hostUid == uid,
+                isParty = activeRoom.roomType == "voice_party",
+                cameraOn = zegoManager.state.value.cameraEnabled && (activeRoom.roomType == "video" || activeRoom.videoParty),
+                micMuted = zegoManager.state.value.micMuted,
+                statusText = "No internet — waiting to reconnect"
+            )
+        }
+    }
+
+    private fun onInternetRestored() {
+        recoverActiveLiveSessionOnReconnect(userInitiated = false)
+    }
+
+    private fun recoverActiveLiveSessionOnReconnect(userInitiated: Boolean) {
+        val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room ?: return
+        connectivityMonitor.setReconnectingLiveSession(true)
+        viewModelScope.launch {
+            // Re-sync existing room listeners & heartbeats without EVER creating a duplicate room
+            observeRoomDetails(activeRoom.id)
+            if (activeRoom.hostUid == uid) {
+                val elapsed = if (activeHostSessionStartMillis > 0L) {
+                    ((System.currentTimeMillis() - activeHostSessionStartMillis) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    activeRoom.durationSeconds
+                }
+                repo.sendLiveRoomHeartbeat(activeRoom.id, elapsed)
+            }
+            _activeSeatLock.value?.takeIf { it.roomId == activeRoom.id }?.let { lock ->
+                seatLockRepo.sendSeatHeartbeat(lock.roomId, lock.seatId, backgrounded = _minimizedLiveSession.value != null)
+            }
+            if (zegoManager.config.isConfigured) {
+                zegoManager.reconnectCurrentSession(resetRetryBudget = true)
+            } else {
+                connectivityMonitor.setReconnectingLiveSession(false)
+            }
+            LiveSessionForegroundService.startOrUpdate(
+                context = getApplication(),
+                roomTitle = activeRoom.title,
+                hostName = activeRoom.hostName,
+                isHost = activeRoom.hostUid == uid,
+                isParty = activeRoom.roomType == "voice_party",
+                cameraOn = zegoManager.state.value.cameraEnabled && (activeRoom.roomType == "video" || activeRoom.videoParty),
+                micMuted = zegoManager.state.value.micMuted,
+                statusText = if (userInitiated) "Restoring live session..." else "Reconnecting live session..."
+            )
+            delay(4_500L)
+            connectivityMonitor.setReconnectingLiveSession(false)
+        }
+    }
+
     fun setZegoVoiceReverbPreset(room: LiveRoom?, preset: String) {
         zegoManager.setVoiceReverbPreset(preset)
         if (room != null && room.hostUid == uid) {
@@ -843,6 +1047,9 @@ class MainViewModel(
     }
     fun setZegoVideoQualityPreset(room: LiveRoom?, preset: String) {
         zegoManager.setVideoQualityPreset(preset)
+        viewModelScope.launch {
+            runCatching { prefsStore.setPreferredVideoQuality(preset) }
+        }
         if (room != null && room.hostUid == uid) {
             updateRoomSettings(room, mapOf("streamQuality" to preset), "Live quality: $preset")
         } else {
@@ -1044,7 +1251,17 @@ class MainViewModel(
             if (prev != null) viewModelScope.launch { repo.adjustRoomViewerCount(prev, -1) }
         }
         observeRoomDetails(room.id)
+        reconnectCoordinator.markSessionActive(room.id)
         joinZegoForRoom(room, asHost = room.hostUid == uid)
+        LiveSessionForegroundService.startOrUpdate(
+            context = getApplication(),
+            roomTitle = room.title,
+            hostName = room.hostName,
+            isHost = room.hostUid == uid,
+            isParty = room.roomType == "voice_party",
+            cameraOn = room.hostUid == uid && (room.roomType == "video" || room.videoParty),
+            micMuted = false
+        )
         if (room.hostUid == uid) {
             startHostHeartbeatLoop(room)
         }

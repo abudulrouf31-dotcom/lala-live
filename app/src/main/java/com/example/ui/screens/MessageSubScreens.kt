@@ -126,16 +126,20 @@ internal fun AnnouncementBannerArt(
     modifier: Modifier = Modifier
 ) {
     val img = announcement.imageUrl?.trim().orEmpty()
-    val decodedBitmap: ImageBitmap? = remember(img) {
-        if (img.startsWith("data:image")) {
-            runCatching {
-                val base64Part = img.substringAfter("base64,", "")
-                if (base64Part.isBlank()) null
-                else {
-                    val bytes = Base64.decode(base64Part, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }
-            }.getOrNull()
+    val decodedBitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, key1 = img) {
+        value = if (img.startsWith("data:image")) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val base64Part = img.substringAfter("base64,", "")
+                    if (base64Part.isBlank()) null
+                    else {
+                        val bytes = Base64.decode(base64Part, Base64.DEFAULT)
+                        com.example.core.SafeBitmapLoader
+                            .decodeSoftwareBitmapFromBytes(bytes, maxEdgePx = 760)
+                            ?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
         } else null
     }
 
@@ -145,10 +149,11 @@ internal fun AnnouncementBannerArt(
             .height(148.dp)
             .clip(RoundedCornerShape(10.dp))
     ) {
+        val bannerBitmap = decodedBitmap
         when {
-            decodedBitmap != null -> {
+            bannerBitmap != null -> {
                 Image(
-                    bitmap = decodedBitmap,
+                    bitmap = bannerBitmap,
                     contentDescription = announcement.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

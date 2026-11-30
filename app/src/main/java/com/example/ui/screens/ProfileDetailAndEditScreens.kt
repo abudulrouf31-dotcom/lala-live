@@ -896,28 +896,67 @@ fun UserProfileDetailScreen(
 
                             0 -> {
                                 // Moments Tab
+                                var profilePlayingVideo by remember { mutableStateOf<Pair<String, String>?>(null) }
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text("My Square Moments (${myPosts.size})", color = ProfileInkDark, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                     if (myPosts.isEmpty()) {
-                                        Text("No Square posts shared yet. Share photos or updates from the Square tab!", color = ProfileInkMuted, fontSize = 13.sp)
+                                        Text("No Square posts shared yet. Share photos or videos from the Moments tab!", color = ProfileInkMuted, fontSize = 13.sp)
                                     } else {
-                                        myPosts.take(5).forEach { post ->
+                                        myPosts.take(10).forEach { post ->
+                                            val validMedia = remember(post.mediaUris) { post.mediaUris.filter { it.isNotBlank() } }
+                                            val isVideo = post.mediaType == "video" || post.mediaType == "reel"
                                             Surface(
                                                 shape = RoundedCornerShape(12.dp),
                                                 color = ProfileSoftBg,
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Column(modifier = Modifier.padding(12.dp)) {
-                                                    Text(post.content, color = ProfileInkDark, fontSize = 13.sp)
-                                                    Spacer(Modifier.height(4.dp))
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    if (post.content.isNotBlank()) {
+                                                        Text(post.content, color = ProfileInkDark, fontSize = 13.sp)
+                                                    }
+                                                    val firstMedia = validMedia.firstOrNull()
+                                                    if (!firstMedia.isNullOrBlank()) {
+                                                        if (isVideo) {
+                                                            com.example.ui.components.LalaVideoThumbnailCard(
+                                                                videoSource = firstMedia,
+                                                                badgeLabel = if (post.mediaType == "reel") "REEL" else "VIDEO",
+                                                                onPlayClick = {
+                                                                    profilePlayingVideo = firstMedia to post.content.take(40).ifBlank { "My Video" }
+                                                                },
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(180.dp)
+                                                            )
+                                                        } else {
+                                                            com.example.ui.components.LalaAsyncImage(
+                                                                model = firstMedia,
+                                                                contentDescription = "Moment photo",
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(160.dp)
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                            )
+                                                        }
+                                                    }
                                                     Text("${post.likesCount} likes • ${post.commentsCount} comments", color = ProfileInkMuted, fontSize = 11.sp)
                                                 }
                                             }
                                         }
                                     }
+                                }
+                                profilePlayingVideo?.let { (vUrl, vTitle) ->
+                                    com.example.ui.components.LalaFullScreenVideoDialog(
+                                        videoUrl = vUrl,
+                                        title = vTitle,
+                                        onDismiss = { profilePlayingVideo = null }
+                                    )
                                 }
                             }
 

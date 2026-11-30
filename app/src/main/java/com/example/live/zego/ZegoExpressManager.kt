@@ -5,22 +5,34 @@ import android.util.Log
 import android.view.TextureView
 import com.example.BuildConfig
 import com.example.data.live.NetworkQualityLevel
+import com.example.live.network.LiveReconnectCoordinator
+import com.example.live.network.LiveStreamQualityOptimizer
+import com.example.live.network.LiveStreamTelemetry
+import com.example.live.network.VideoQualityLadder
 import im.zego.zegoexpress.ZegoExpressEngine
 import im.zego.zegoexpress.ZegoMediaPlayer
 import im.zego.zegoexpress.callback.IZegoEventHandler
 import im.zego.zegoexpress.constants.ZegoAudioConfigPreset
+import im.zego.zegoexpress.constants.ZegoLowlightEnhancementMode
+import im.zego.zegoexpress.constants.ZegoNetworkMode
 import im.zego.zegoexpress.constants.ZegoPlayerState
+import im.zego.zegoexpress.constants.ZegoPublishChannel
 import im.zego.zegoexpress.constants.ZegoPublisherState
 import im.zego.zegoexpress.constants.ZegoReverbPreset
 import im.zego.zegoexpress.constants.ZegoRoomStateChangedReason
 import im.zego.zegoexpress.constants.ZegoScenario
 import im.zego.zegoexpress.constants.ZegoStreamQualityLevel
+import im.zego.zegoexpress.constants.ZegoTrafficControlMinVideoBitrateMode
+import im.zego.zegoexpress.constants.ZegoTrafficControlProperty
 import im.zego.zegoexpress.constants.ZegoUpdateType
 import im.zego.zegoexpress.constants.ZegoVideoConfigPreset
 import im.zego.zegoexpress.constants.ZegoViewMode
 import im.zego.zegoexpress.entity.ZegoAudioConfig
 import im.zego.zegoexpress.entity.ZegoCanvas
+import im.zego.zegoexpress.entity.ZegoEffectsBeautyParam
 import im.zego.zegoexpress.entity.ZegoEngineProfile
+import im.zego.zegoexpress.entity.ZegoPlayStreamQuality
+import im.zego.zegoexpress.entity.ZegoPublishStreamQuality
 import im.zego.zegoexpress.entity.ZegoRoomConfig
 import im.zego.zegoexpress.entity.ZegoStream
 import im.zego.zegoexpress.entity.ZegoUser
@@ -29,6 +41,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,33 +56,54 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Key guarantees:
  * - Token04-only authentication (`appSign = ""`); AppSign / ServerSecret NEVER touch Android.
- * - Automatic token renewal on `onRoomTokenWillExpire` without dropping audio/video.
- * - Supports live video broadcast, multi-seat audio party rooms, and video party seats.
- * - Survives in-app MiniLivePlayerOverlay and Android PiP transitions without disconnecting.
- * - Rebinds `TextureView` (`ZegoCanvas`) seamlessly when restoring from minimized or PiP mode.
+ * - Real built-in ZEGOCLOUD GPU Beauty Studio (`startEffectsEnv`, `enableEffectsBeauty`,
+ *   `setEffectsBeautyParam`, `setLowlightEnhancement`) for BOTH pre-live preview and live broadcast.
+ * - Hardware encoder/decoder + adaptive traffic control + upload/download telemetry + hysteresis quality optimizer.
+ * - Bounded exponential auto-reconnect & seamless recovery without creating duplicate live rooms.
+ * - Survives in-app MiniLivePlayerOverlay, app switching, screen lock, and Android PiP transitions.
+ * - Idempotent TextureView binding to avoid redundant camera restarts and battery drain on recomposition.
  */
 class ZegoExpressManager(
     private val application: Application,
     val config: ZegoClientConfig = ZegoClientConfig.fromStrings(
         appIdRaw = BuildConfig.ZEGO_APP_ID,
         tokenServerUrlRaw = BuildConfig.ZEGO_TOKEN_SERVER_URL
-    )
+    ),
+    private val reconnectCoordinator: LiveReconnectCoordinator = LiveReconnectCoordinator()
 ) {
     companion object {
         private const val TAG = "ZegoExpressManager"
     }
 
+    private data class ActiveSessionSpec(
+        val roomId: String,
+        val uid: String,
+        val displayName: String,
+        val role: ZegoStreamRole,
+        val isVideoRoom: Boolean,
+        val cameraEnabled: Boolean,
+        val useFrontCamera: Boolean,
+        val micMuted: Boolean
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val tokenClient = ZegoTokenClient(config)
+    private val qualityOptimizer = LiveStreamQualityOptimizer()
 
     private var engine: ZegoExpressEngine? = null
     private var mediaPlayer: ZegoMediaPlayer? = null
     private var activeJoinJob: Job? = null
-    private var localPreviewViewRef: WeakReference<TextureView>? = null
-    private val remoteVideoViews = ConcurrentHashMap<String, WeakReference<TextureView>>()
+    private var reconnectJob: Job? = null
 
+    private var localPreviewViewRef: WeakReference<TextureView>? = null
+    private var isLocalPreviewStreaming: Boolean = false
+    private val remoteVideoViews = ConcurrentHashMap<String, WeakReference<TextureView>>()
+    private val activeRemoteBoundViews = ConcurrentHashMap<String, WeakReference<TextureView>>()
+
+    private var effectsEnvInitialized: Boolean = false
     private var currentUid: String? = null
     private var currentDisplayName: String = "Creator"
+    private var lastSessionSpec: ActiveSessionSpec? = null
 
     private val _state = MutableStateFlow(
         ZegoSessionUiState(
@@ -97,13 +131,17 @@ class ZegoExpressManager(
                     _state.update { it.copy(connectionState = ZegoConnectionState.CONNECTING, lastError = null) }
                 }
                 ZegoRoomStateChangedReason.LOGINED -> {
+                    reconnectJob?.cancel()
+                    reconnectCoordinator.markSessionConnected()
                     _state.update {
                         it.copy(
                             connectionState = ZegoConnectionState.CONNECTED,
                             networkQuality = NetworkQualityLevel.EXCELLENT,
+                            autoReconnectAttempt = 0,
                             lastError = null
                         )
                     }
+                    applyBeautySettingsInternal(_state.value.beautySettings)
                 }
                 ZegoRoomStateChangedReason.RECONNECTING -> {
                     _state.update {
@@ -114,13 +152,17 @@ class ZegoExpressManager(
                     }
                 }
                 ZegoRoomStateChangedReason.RECONNECTED -> {
+                    reconnectJob?.cancel()
+                    reconnectCoordinator.markSessionConnected()
                     _state.update {
                         it.copy(
                             connectionState = ZegoConnectionState.CONNECTED,
                             networkQuality = NetworkQualityLevel.GOOD,
+                            autoReconnectAttempt = 0,
                             lastError = null
                         )
                     }
+                    rebindActiveSurfacesAfterReconnect()
                 }
                 ZegoRoomStateChangedReason.LOGIN_FAILED,
                 ZegoRoomStateChangedReason.RECONNECT_FAILED -> {
@@ -128,15 +170,19 @@ class ZegoExpressManager(
                         it.copy(
                             connectionState = ZegoConnectionState.ERROR,
                             networkQuality = NetworkQualityLevel.RECONNECTING,
-                            lastError = "RTC connection failed (code $errorCode)"
+                            lastError = "RTC connection interrupted (code $errorCode)"
                         )
                     }
+                    scheduleAutoReconnect(resetBudget = false)
                 }
                 ZegoRoomStateChangedReason.KICK_OUT -> {
+                    reconnectJob?.cancel()
+                    reconnectCoordinator.markExplicitExit()
                     _state.update {
                         it.copy(
                             connectionState = ZegoConnectionState.DISCONNECTED,
                             isPublishing = false,
+                            autoReconnectAttempt = 0,
                             lastError = "Disconnected from RTC room (code $errorCode)"
                         )
                     }
@@ -192,9 +238,8 @@ class ZegoExpressManager(
                         if (ownerId == currentUid) return@mapNotNull null
                         val ownerName = zStream.user?.userName?.takeIf { it.isNotBlank() } ?: "Speaker"
 
-                        // Automatically start playing remote audio/video stream!
                         val boundView = remoteVideoViews[sid]?.get()
-                        startPlayingInternal(sid, boundView)
+                        startPlayingInternal(sid, boundView, forceRebind = true)
 
                         ZegoRemoteStreamInfo(
                             streamId = sid,
@@ -215,6 +260,7 @@ class ZegoExpressManager(
                     removedIds.forEach { sid ->
                         runCatching { engine?.stopPlayingStream(sid) }
                         remoteVideoViews.remove(sid)
+                        activeRemoteBoundViews.remove(sid)
                     }
                     _state.update { current ->
                         current.copy(
@@ -239,6 +285,9 @@ class ZegoExpressManager(
                     lastError = if (errorCode != 0) "Publish issue (code $errorCode)" else current.lastError
                 )
             }
+            if (errorCode != 0 && state == ZegoPublisherState.NO_PUBLISH && _state.value.role.canPublish) {
+                scheduleAutoReconnect(resetBudget = false)
+            }
         }
 
         override fun onPlayerStateUpdate(
@@ -258,6 +307,103 @@ class ZegoExpressManager(
             }
         }
 
+        override fun onPublisherQualityUpdate(streamID: String?, quality: ZegoPublishStreamQuality?) {
+            val q = quality ?: return
+            val mappedLevel = mapQuality(q.level)
+            val lossPct = (q.packetLostRate * 100.0).coerceIn(0.0, 100.0)
+            val now = System.currentTimeMillis()
+            val cur = _state.value
+
+            val decision = if (cur.isVideoRoom && cur.cameraEnabled && cur.isPublishing) {
+                qualityOptimizer.evaluate(
+                    autoEnabled = cur.telemetry.autoQualityEnabled,
+                    currentPreset = cur.telemetry.effectiveVideoPreset,
+                    userTargetPreset = cur.telemetry.userTargetPreset,
+                    qualityLevel = mappedLevel,
+                    rttMs = q.rtt,
+                    packetLossPct = lossPct,
+                    sendFps = q.videoSendFPS
+                )
+            } else {
+                null
+            }
+
+            if (decision != null && decision.changed) {
+                applyVideoConfigPresetInternal(decision.nextPreset)
+            }
+
+            _state.update { state ->
+                val nextEffective = decision?.nextPreset ?: state.telemetry.effectiveVideoPreset
+                val nextNotice = when {
+                    decision?.reason != null -> decision.reason
+                    mappedLevel == NetworkQualityLevel.EXCELLENT && nextEffective == state.telemetry.userTargetPreset -> null
+                    else -> state.telemetry.adaptiveNotice
+                }
+                state.copy(
+                    networkQuality = mappedLevel,
+                    videoQualityPreset = nextEffective,
+                    telemetry = state.telemetry.copy(
+                        uploadKbps = q.videoKBPS.coerceAtLeast(0.0),
+                        uploadFps = q.videoSendFPS.coerceAtLeast(0.0),
+                        uploadRttMs = q.rtt.coerceAtLeast(0),
+                        uploadPacketLossPct = lossPct,
+                        isHardwareEncode = q.isHardwareEncode,
+                        upstreamQuality = mappedLevel,
+                        effectiveVideoPreset = nextEffective,
+                        adaptiveNotice = nextNotice,
+                        lastUpdatedMillis = now
+                    )
+                )
+            }
+        }
+
+        override fun onPlayerQualityUpdate(streamID: String?, quality: ZegoPlayStreamQuality?) {
+            val q = quality ?: return
+            val mappedLevel = mapQuality(q.level)
+            val lossPct = (q.packetLostRate * 100.0).coerceIn(0.0, 100.0)
+            val now = System.currentTimeMillis()
+
+            _state.update { state ->
+                val effectiveNet = if (state.isPublishing) state.networkQuality else mappedLevel
+                val playerNotice = when {
+                    !state.isPublishing && (q.videoBreakRate >= 3.0 || lossPct >= 6.0 || q.delay >= 650) ->
+                        "Weak connection — buffering protection active"
+                    !state.isPublishing && mappedLevel == NetworkQualityLevel.EXCELLENT -> null
+                    else -> state.telemetry.adaptiveNotice
+                }
+                state.copy(
+                    networkQuality = effectiveNet,
+                    telemetry = state.telemetry.copy(
+                        downloadKbps = q.videoKBPS.coerceAtLeast(0.0),
+                        downloadFps = q.videoRenderFPS.coerceAtLeast(0.0),
+                        downloadDelayMs = q.delay.coerceAtLeast(0),
+                        downloadPacketLossPct = lossPct,
+                        videoBreakRate = q.videoBreakRate.coerceAtLeast(0.0),
+                        isHardwareDecode = q.isHardwareDecode,
+                        downstreamQuality = mappedLevel,
+                        adaptiveNotice = playerNotice,
+                        lastUpdatedMillis = now
+                    )
+                )
+            }
+        }
+
+        override fun onNetworkModeChanged(mode: ZegoNetworkMode?) {
+            Log.d(TAG, "onNetworkModeChanged mode=$mode")
+            if (mode == ZegoNetworkMode.OFFLINE) {
+                _state.update {
+                    it.copy(
+                        networkQuality = NetworkQualityLevel.RECONNECTING,
+                        telemetry = it.telemetry.copy(adaptiveNotice = "Network offline — waiting to reconnect")
+                    )
+                }
+            } else if (mode != null && _state.value.activeRoomId != null &&
+                _state.value.connectionState == ZegoConnectionState.ERROR
+            ) {
+                reconnectCurrentSession(resetRetryBudget = true)
+            }
+        }
+
         override fun onNetworkQuality(
             userID: String?,
             upstreamQuality: ZegoStreamQualityLevel?,
@@ -265,10 +411,18 @@ class ZegoExpressManager(
         ) {
             // Empty userID represents the local user's network quality in Zego Express SDK
             if (!userID.isNullOrEmpty() && userID != currentUid) return
-            val mapped = mapQuality(
-                if (_state.value.isPublishing) upstreamQuality else downstreamQuality
-            )
-            _state.update { it.copy(networkQuality = mapped) }
+            val up = mapQuality(upstreamQuality)
+            val down = mapQuality(downstreamQuality)
+            val mapped = if (_state.value.isPublishing) up else down
+            _state.update { cur ->
+                cur.copy(
+                    networkQuality = mapped,
+                    telemetry = cur.telemetry.copy(
+                        upstreamQuality = up,
+                        downstreamQuality = down
+                    )
+                )
+            }
         }
 
         override fun onCapturedSoundLevelUpdate(soundLevel: Float) {
@@ -318,12 +472,46 @@ class ZegoExpressManager(
                 engine = created
                 created.setAudioRouteToSpeaker(true)
                 val cur = _state.value
+
+                // 1. Hardware acceleration & CPU/battery optimization
+                runCatching { created.enableHardwareEncoder(true) }
+                runCatching { created.enableHardwareDecoder(true) }
+
+                // 2. Real-time adaptive traffic control to prevent video freeze & buffering on weak links
+                runCatching {
+                    val trafficMask = ZegoTrafficControlProperty.BASIC.value() or
+                        ZegoTrafficControlProperty.ADAPTIVE_FPS.value() or
+                        ZegoTrafficControlProperty.ADAPTIVE_RESOLUTION.value() or
+                        ZegoTrafficControlProperty.ADAPTIVE_AUDIO_BITRATE.value()
+                    created.enableTrafficControl(true, trafficMask)
+                    created.setMinVideoBitrateForTrafficControl(
+                        180,
+                        ZegoTrafficControlMinVideoBitrateMode.ULTRA_LOW_FPS
+                    )
+                    created.setMinVideoFpsForTrafficControl(10, ZegoPublishChannel.MAIN)
+                    created.setMinVideoResolutionForTrafficControl(360, 640, ZegoPublishChannel.MAIN)
+                    created.enableCameraAdaptiveFPS(true, 15, 24, ZegoPublishChannel.MAIN)
+                }
+
+                // 3. Audio clarity defaults
                 created.enableANS(cur.ansEnabled)
                 created.enableAEC(cur.aecEnabled)
                 created.enableAGC(cur.agcEnabled)
                 created.setCaptureVolume(cur.micCaptureVolume.coerceIn(0, 200))
                 created.setAudioConfig(ZegoAudioConfig(mapAudioPreset(cur.audioQualityPreset)))
-                created.setVideoConfig(ZegoVideoConfig(mapVideoPreset(cur.videoQualityPreset)))
+                created.setVideoConfig(buildVideoConfig(cur.telemetry.effectiveVideoPreset))
+
+                // 4. Initialize ZEGOCLOUD GPU Beauty Studio environment BEFORE preview/publish
+                runCatching {
+                    created.startEffectsEnv()
+                    effectsEnvInitialized = true
+                    _state.update { it.copy(effectsEnvReady = true) }
+                }.onFailure { beautyErr ->
+                    effectsEnvInitialized = false
+                    Log.w(TAG, "startEffectsEnv failed: ${beautyErr.message}")
+                    _state.update { it.copy(effectsEnvReady = false) }
+                }
+                applyBeautySettingsInternal(cur.beautySettings)
             }
         }.onFailure { err ->
             Log.e(TAG, "Failed to initialize ZegoExpressEngine: ${err.message}", err)
@@ -334,6 +522,92 @@ class ZegoExpressManager(
                 )
             }
         }.getOrNull()
+    }
+
+    /**
+     * Real-time ZEGOCLOUD GPU Beauty filter application.
+     * Works seamlessly BOTH during pre-live camera preview AND while actively broadcasting!
+     */
+    fun updateBeautySettings(settings: ZegoBeautySettings) {
+        val clamped = settings.clamped()
+        _state.update { it.copy(beautySettings = clamped) }
+        applyBeautySettingsInternal(clamped)
+    }
+
+    private fun applyBeautySettingsInternal(settings: ZegoBeautySettings) {
+        val zego = engine ?: return
+        val clamped = settings.clamped()
+        val effective = clamped.toEffectiveParams()
+        runCatching {
+            if (!effectsEnvInitialized) {
+                zego.startEffectsEnv()
+                effectsEnvInitialized = true
+                _state.update { it.copy(effectsEnvReady = true) }
+            }
+            zego.enableEffectsBeauty(effective.active)
+            val param = ZegoEffectsBeautyParam().apply {
+                smoothIntensity = effective.smoothIntensity
+                whitenIntensity = effective.whitenIntensity
+                rosyIntensity = effective.rosyIntensity
+                sharpenIntensity = effective.sharpenIntensity
+            }
+            zego.setEffectsBeautyParam(param)
+            val lowLightMode = if (clamped.lowLightAuto) {
+                ZegoLowlightEnhancementMode.AUTO
+            } else {
+                ZegoLowlightEnhancementMode.OFF
+            }
+            zego.setLowlightEnhancement(lowLightMode, ZegoPublishChannel.MAIN)
+        }.onFailure { err ->
+            Log.w(TAG, "applyBeautySettingsInternal failed: ${err.message}")
+        }
+    }
+
+    /**
+     * Starts real-time ZEGOCLOUD camera preview WITH live GPU beauty filters on the Go Live setup
+     * screen before logging into any room.
+     */
+    fun bindPreLivePreview(textureView: TextureView, useFrontCamera: Boolean = _state.value.useFrontCamera) {
+        if (!config.isConfigured) return
+        val zego = ensureEngine() ?: return
+        val sameViewAlreadyStreaming = isLocalPreviewStreaming && localPreviewViewRef?.get() === textureView
+        localPreviewViewRef = WeakReference(textureView)
+        _state.update { it.copy(useFrontCamera = useFrontCamera, isPreLivePreviewActive = true) }
+        applyBeautySettingsInternal(_state.value.beautySettings)
+        if (sameViewAlreadyStreaming) {
+            runCatching { zego.useFrontCamera(useFrontCamera) }
+            return
+        }
+        runCatching {
+            zego.useFrontCamera(useFrontCamera)
+            zego.enableCamera(true)
+            val canvas = ZegoCanvas(textureView).apply { viewMode = ZegoViewMode.ASPECT_FILL }
+            zego.startPreview(canvas)
+            isLocalPreviewStreaming = true
+        }.onFailure { err ->
+            Log.w(TAG, "bindPreLivePreview failed: ${err.message}")
+        }
+    }
+
+    /**
+     * Stops pre-live camera preview cleanly when leaving Go Live setup WITHOUT starting a room.
+     * If a room is already active, keeps preview/broadcast uninterrupted.
+     */
+    fun stopPreLivePreview(textureView: TextureView? = null) {
+        if (textureView != null && localPreviewViewRef?.get() !== textureView) {
+            return
+        }
+        _state.update { it.copy(isPreLivePreviewActive = false) }
+        if (_state.value.activeRoomId != null) {
+            // Live room is active — never stop preview/broadcast during transition!
+            return
+        }
+        localPreviewViewRef = null
+        isLocalPreviewStreaming = false
+        runCatching {
+            engine?.stopPreview()
+            engine?.enableCamera(false)
+        }
     }
 
     /**
@@ -349,10 +623,21 @@ class ZegoExpressManager(
         isVideoRoom: Boolean,
         cameraEnabled: Boolean = isVideoRoom,
         useFrontCamera: Boolean = true,
-        micMuted: Boolean = false
+        micMuted: Boolean = false,
+        forceReconnect: Boolean = false
     ) {
         currentUid = uid
         currentDisplayName = displayName.ifBlank { "Creator" }
+        lastSessionSpec = ActiveSessionSpec(
+            roomId = roomId,
+            uid = uid,
+            displayName = currentDisplayName,
+            role = role,
+            isVideoRoom = isVideoRoom,
+            cameraEnabled = cameraEnabled,
+            useFrontCamera = useFrontCamera,
+            micMuted = micMuted
+        )
 
         if (!config.isConfigured) {
             _state.update {
@@ -373,7 +658,8 @@ class ZegoExpressManager(
 
         // Preserve unbroken connection when restoring the exact same minimized/PiP room!
         val current = _state.value
-        if (current.activeRoomId == roomId &&
+        if (!forceReconnect &&
+            current.activeRoomId == roomId &&
             (current.connectionState == ZegoConnectionState.CONNECTED ||
                 current.connectionState == ZegoConnectionState.CONNECTING ||
                 current.connectionState == ZegoConnectionState.RECONNECTING)
@@ -381,9 +667,11 @@ class ZegoExpressManager(
             return
         }
 
+        reconnectCoordinator.markSessionActive(roomId)
+        reconnectJob?.cancel()
         activeJoinJob?.cancel()
-        if (current.activeRoomId != null && current.activeRoomId != roomId) {
-            leaveRoomInternal(resetEngine = false)
+        if (current.activeRoomId != null && (current.activeRoomId != roomId || forceReconnect)) {
+            logoutOnlyPreservingViews(current.activeRoomId)
         }
 
         val targetStreamId = if (role.canPublish) {
@@ -396,7 +684,7 @@ class ZegoExpressManager(
             it.copy(
                 isConfigured = true,
                 configurationNotice = null,
-                connectionState = ZegoConnectionState.FETCHING_TOKEN,
+                connectionState = if (forceReconnect) ZegoConnectionState.RECONNECTING else ZegoConnectionState.FETCHING_TOKEN,
                 activeRoomId = roomId,
                 role = role,
                 isVideoRoom = isVideoRoom,
@@ -404,7 +692,8 @@ class ZegoExpressManager(
                 cameraEnabled = cameraEnabled,
                 useFrontCamera = useFrontCamera,
                 micMuted = micMuted,
-                remoteStreams = emptyList(),
+                isPreLivePreviewActive = false,
+                remoteStreams = if (forceReconnect) it.remoteStreams else emptyList(),
                 lastError = null
             )
         }
@@ -426,6 +715,7 @@ class ZegoExpressManager(
                             lastError = err.message ?: "Unable to fetch live streaming token"
                         )
                     }
+                    scheduleAutoReconnect(resetBudget = false)
                 }
                 .onSuccess { issued ->
                     _state.update { it.copy(connectionState = ZegoConnectionState.CONNECTING) }
@@ -443,15 +733,19 @@ class ZegoExpressManager(
                                     lastError = "Room login failed (code $errorCode)"
                                 )
                             }
+                            scheduleAutoReconnect(resetBudget = false)
                         } else {
+                            reconnectCoordinator.markSessionConnected()
                             _state.update {
                                 it.copy(
                                     connectionState = ZegoConnectionState.CONNECTED,
                                     networkQuality = NetworkQualityLevel.EXCELLENT,
+                                    autoReconnectAttempt = 0,
                                     lastError = null
                                 )
                             }
-                            runCatching { zego.startSoundLevelMonitor(180) }
+                            runCatching { zego.startSoundLevelMonitor(250) }
+                            applyBeautySettingsInternal(_state.value.beautySettings)
                             if (role.canPublish && issued.canPublish && targetStreamId != null) {
                                 startPublishingInternal(
                                     streamId = targetStreamId,
@@ -463,6 +757,109 @@ class ZegoExpressManager(
                         }
                     }
                 }
+        }
+    }
+
+    /**
+     * Triggers an immediate, safe session recovery into the existing live room when internet returns
+     * or the user taps Retry. Never creates a duplicate room.
+     */
+    fun reconnectCurrentSession(resetRetryBudget: Boolean = false) {
+        if (!config.isConfigured) return
+        val spec = lastSessionSpec ?: return
+        val cur = _state.value
+        if (cur.activeRoomId == null) return
+        if (cur.connectionState == ZegoConnectionState.CONNECTED && (!spec.role.canPublish || cur.isPublishing)) {
+            rebindActiveSurfacesAfterReconnect()
+            return
+        }
+        if (resetRetryBudget) {
+            reconnectCoordinator.markSessionActive(spec.roomId)
+        }
+        reconnectJob?.cancel()
+        joinRoom(
+            roomId = spec.roomId,
+            uid = spec.uid,
+            displayName = spec.displayName,
+            role = cur.role,
+            isVideoRoom = cur.isVideoRoom,
+            cameraEnabled = cur.cameraEnabled,
+            useFrontCamera = cur.useFrontCamera,
+            micMuted = cur.micMuted,
+            forceReconnect = true
+        )
+    }
+
+    /**
+     * Called when app returns from background or screen unlock. Ensures active camera preview and
+     * beauty parameters are cleanly bound without disrupting an ongoing stream.
+     */
+    fun ensurePreviewActiveOnResume() {
+        val zego = engine ?: return
+        val cur = _state.value
+        applyBeautySettingsInternal(cur.beautySettings)
+        val view = localPreviewViewRef?.get()
+        if (view != null && ((cur.activeRoomId != null && cur.role.canPublish && cur.cameraEnabled) || cur.isPreLivePreviewActive)) {
+            runCatching {
+                val canvas = ZegoCanvas(view).apply { viewMode = ZegoViewMode.ASPECT_FILL }
+                zego.enableCamera(true)
+                zego.startPreview(canvas)
+                isLocalPreviewStreaming = true
+            }
+        }
+        if (cur.activeRoomId != null && cur.connectionState == ZegoConnectionState.ERROR) {
+            reconnectCurrentSession(resetRetryBudget = true)
+        }
+    }
+
+    private fun scheduleAutoReconnect(resetBudget: Boolean) {
+        val spec = lastSessionSpec ?: return
+        val delayMs = reconnectCoordinator.nextReconnectDelayMs(resetBudgetOnNetworkReturn = resetBudget) ?: return
+        val attempt = reconnectCoordinator.currentAttempt()
+        reconnectJob?.cancel()
+        _state.update {
+            it.copy(
+                connectionState = ZegoConnectionState.RECONNECTING,
+                autoReconnectAttempt = attempt,
+                telemetry = it.telemetry.copy(adaptiveNotice = "Reconnecting live session (attempt $attempt)...")
+            )
+        }
+        reconnectJob = scope.launch {
+            delay(delayMs)
+            val cur = _state.value
+            if (cur.activeRoomId == spec.roomId && cur.connectionState != ZegoConnectionState.CONNECTED) {
+                joinRoom(
+                    roomId = spec.roomId,
+                    uid = spec.uid,
+                    displayName = spec.displayName,
+                    role = cur.role,
+                    isVideoRoom = cur.isVideoRoom,
+                    cameraEnabled = cur.cameraEnabled,
+                    useFrontCamera = cur.useFrontCamera,
+                    micMuted = cur.micMuted,
+                    forceReconnect = true
+                )
+            }
+        }
+    }
+
+    private fun rebindActiveSurfacesAfterReconnect() {
+        val zego = engine ?: return
+        val cur = _state.value
+        applyBeautySettingsInternal(cur.beautySettings)
+        if (cur.role.canPublish && cur.cameraEnabled) {
+            localPreviewViewRef?.get()?.let { view ->
+                runCatching {
+                    val canvas = ZegoCanvas(view).apply { viewMode = ZegoViewMode.ASPECT_FILL }
+                    zego.enableCamera(true)
+                    zego.startPreview(canvas)
+                    isLocalPreviewStreaming = true
+                }
+            }
+        }
+        cur.remoteStreams.forEach { remote ->
+            val view = remoteVideoViews[remote.streamId]?.get()
+            startPlayingInternal(remote.streamId, view, forceRebind = true)
         }
     }
 
@@ -488,6 +885,11 @@ class ZegoExpressManager(
                         return@onSuccess
                     }
                     runCatching { zego.renewToken(roomId, issued.token) }
+                    lastSessionSpec = lastSessionSpec?.copy(
+                        role = ZegoStreamRole.COHOST_SEATED,
+                        cameraEnabled = enableVideo,
+                        micMuted = micMuted
+                    )
                     _state.update {
                         it.copy(
                             role = ZegoStreamRole.COHOST_SEATED,
@@ -497,6 +899,7 @@ class ZegoExpressManager(
                             lastError = null
                         )
                     }
+                    applyBeautySettingsInternal(_state.value.beautySettings)
                     startPublishingInternal(
                         streamId = streamId,
                         enableVideo = enableVideo,
@@ -523,6 +926,11 @@ class ZegoExpressManager(
             engine?.enableCamera(false)
             engine?.muteMicrophone(true)
         }
+        isLocalPreviewStreaming = false
+        lastSessionSpec = lastSessionSpec?.copy(
+            role = ZegoStreamRole.AUDIENCE,
+            cameraEnabled = false
+        )
         _state.update {
             it.copy(
                 role = ZegoStreamRole.AUDIENCE,
@@ -534,16 +942,21 @@ class ZegoExpressManager(
     }
 
     fun bindLocalPreview(textureView: TextureView) {
+        val sameViewAlreadyBound = isLocalPreviewStreaming && localPreviewViewRef?.get() === textureView
         localPreviewViewRef = WeakReference(textureView)
+        if (sameViewAlreadyBound) return
+
         val zego = engine ?: return
         val cur = _state.value
         if (cur.isConfigured && cur.role.canPublish && cur.cameraEnabled) {
             runCatching {
+                applyBeautySettingsInternal(cur.beautySettings)
                 val canvas = ZegoCanvas(textureView).apply {
                     viewMode = ZegoViewMode.ASPECT_FILL
                 }
                 zego.enableCamera(true)
                 zego.startPreview(canvas)
+                isLocalPreviewStreaming = true
             }
         }
     }
@@ -551,6 +964,7 @@ class ZegoExpressManager(
     fun unbindLocalPreview(textureView: TextureView) {
         if (localPreviewViewRef?.get() === textureView) {
             localPreviewViewRef = null
+            isLocalPreviewStreaming = false
             // Note: DO NOT stopPublishingStream() here! Unbinding the surface on minimize/PiP
             // keeps the audio/video broadcast alive until explicitly ended.
             runCatching { engine?.stopPreview() }
@@ -559,42 +973,52 @@ class ZegoExpressManager(
 
     fun bindRemoteStreamView(streamId: String, textureView: TextureView) {
         remoteVideoViews[streamId] = WeakReference(textureView)
-        startPlayingInternal(streamId, textureView)
+        if (activeRemoteBoundViews[streamId]?.get() === textureView) {
+            return
+        }
+        startPlayingInternal(streamId, textureView, forceRebind = false)
     }
 
     fun unbindRemoteStreamView(streamId: String, textureView: TextureView) {
         val currentRef = remoteVideoViews[streamId]?.get()
         if (currentRef === textureView) {
             remoteVideoViews.remove(streamId)
+            activeRemoteBoundViews.remove(streamId)
             // Keep audio playing in background/minimized mode by re-attaching with null canvas!
             if (_state.value.remoteStreams.any { it.streamId == streamId }) {
-                startPlayingInternal(streamId, null)
+                startPlayingInternal(streamId, null, forceRebind = true)
             }
         }
     }
 
     fun setCameraEnabled(enabled: Boolean) {
+        lastSessionSpec = lastSessionSpec?.copy(cameraEnabled = enabled)
         _state.update { it.copy(cameraEnabled = enabled) }
         val zego = engine ?: return
         runCatching {
             zego.enableCamera(enabled)
             if (enabled) {
+                applyBeautySettingsInternal(_state.value.beautySettings)
                 localPreviewViewRef?.get()?.let { view ->
                     val canvas = ZegoCanvas(view).apply { viewMode = ZegoViewMode.ASPECT_FILL }
                     zego.startPreview(canvas)
+                    isLocalPreviewStreaming = true
                 }
             } else {
                 zego.stopPreview()
+                isLocalPreviewStreaming = false
             }
         }
     }
 
     fun switchCamera(useFront: Boolean) {
+        lastSessionSpec = lastSessionSpec?.copy(useFrontCamera = useFront)
         _state.update { it.copy(useFrontCamera = useFront) }
         runCatching { engine?.useFrontCamera(useFront) }
     }
 
     fun setMicMuted(muted: Boolean) {
+        lastSessionSpec = lastSessionSpec?.copy(micMuted = muted)
         _state.update { it.copy(micMuted = muted) }
         runCatching { engine?.muteMicrophone(muted) }
     }
@@ -644,10 +1068,43 @@ class ZegoExpressManager(
         runCatching { engine?.setReverbPreset(mapped) }
     }
 
-    /** Changes live broadcast video resolution preset ("SD 360p", "HD 720p", "Full HD 1080p"). */
+    /** Enables or disables automatic adaptive video quality optimization based on network conditions. */
+    fun setAutoQualityEnabled(enabled: Boolean) {
+        qualityOptimizer.reset()
+        val target = _state.value.telemetry.userTargetPreset
+        _state.update { cur ->
+            cur.copy(
+                videoQualityPreset = if (!enabled) target else cur.videoQualityPreset,
+                telemetry = cur.telemetry.copy(
+                    autoQualityEnabled = enabled,
+                    effectiveVideoPreset = if (!enabled) target else cur.telemetry.effectiveVideoPreset,
+                    adaptiveNotice = if (enabled) "Auto quality optimization enabled" else null
+                )
+            )
+        }
+        if (!enabled) {
+            applyVideoConfigPresetInternal(target)
+        }
+    }
+
+    /** Changes live broadcast video resolution preset ("SD 360p", "SD 540p", "HD 720p", "Full HD 1080p"). */
     fun setVideoQualityPreset(preset: String) {
-        _state.update { it.copy(videoQualityPreset = preset) }
-        runCatching { engine?.setVideoConfig(ZegoVideoConfig(mapVideoPreset(preset))) }
+        qualityOptimizer.reset()
+        _state.update { cur ->
+            cur.copy(
+                videoQualityPreset = preset,
+                telemetry = cur.telemetry.copy(
+                    userTargetPreset = preset,
+                    effectiveVideoPreset = preset,
+                    adaptiveNotice = null
+                )
+            )
+        }
+        applyVideoConfigPresetInternal(preset)
+    }
+
+    private fun applyVideoConfigPresetInternal(preset: String) {
+        runCatching { engine?.setVideoConfig(buildVideoConfig(preset)) }
     }
 
     /** Changes live broadcast audio clarity preset ("Standard", "HD Voice", "Hi-Fi Studio"). */
@@ -656,10 +1113,26 @@ class ZegoExpressManager(
         runCatching { engine?.setAudioConfig(ZegoAudioConfig(mapAudioPreset(preset))) }
     }
 
-    private fun mapVideoPreset(preset: String): ZegoVideoConfigPreset = when (preset) {
-        "SD 360p" -> ZegoVideoConfigPreset.PRESET_360P
-        "Full HD 1080p" -> ZegoVideoConfigPreset.PRESET_1080P
-        else -> ZegoVideoConfigPreset.PRESET_720P
+    private fun buildVideoConfig(preset: String): ZegoVideoConfig {
+        val base = when (preset) {
+            VideoQualityLadder.SD_360P -> ZegoVideoConfig(ZegoVideoConfigPreset.PRESET_360P).apply {
+                fps = 20
+                bitrate = 550
+            }
+            VideoQualityLadder.SD_540P -> ZegoVideoConfig(ZegoVideoConfigPreset.PRESET_540P).apply {
+                fps = 24
+                bitrate = 950
+            }
+            VideoQualityLadder.FULL_HD_1080P -> ZegoVideoConfig(ZegoVideoConfigPreset.PRESET_1080P).apply {
+                fps = 24
+                bitrate = 2400
+            }
+            else -> ZegoVideoConfig(ZegoVideoConfigPreset.PRESET_720P).apply {
+                fps = 24
+                bitrate = 1500
+            }
+        }
+        return base
     }
 
     private fun mapAudioPreset(preset: String): ZegoAudioConfigPreset = when (preset) {
@@ -740,6 +1213,7 @@ class ZegoExpressManager(
     ) {
         val zego = engine ?: return
         runCatching {
+            applyBeautySettingsInternal(_state.value.beautySettings)
             zego.useFrontCamera(useFront)
             zego.enableCamera(enableVideo)
             zego.muteMicrophone(micMuted)
@@ -748,9 +1222,11 @@ class ZegoExpressManager(
                 localPreviewViewRef?.get()?.let { view ->
                     val canvas = ZegoCanvas(view).apply { viewMode = ZegoViewMode.ASPECT_FILL }
                     zego.startPreview(canvas)
+                    isLocalPreviewStreaming = true
                 }
             } else {
                 zego.stopPreview()
+                isLocalPreviewStreaming = false
             }
             zego.startPublishingStream(streamId)
             _state.update { it.copy(isPublishing = true, localStreamId = streamId) }
@@ -760,14 +1236,19 @@ class ZegoExpressManager(
         }
     }
 
-    private fun startPlayingInternal(streamId: String, textureView: TextureView?) {
+    private fun startPlayingInternal(streamId: String, textureView: TextureView?, forceRebind: Boolean) {
         val zego = engine ?: return
+        if (!forceRebind && textureView != null && activeRemoteBoundViews[streamId]?.get() === textureView) {
+            return
+        }
         runCatching {
             if (textureView != null) {
                 val canvas = ZegoCanvas(textureView).apply { viewMode = ZegoViewMode.ASPECT_FILL }
                 zego.startPlayingStream(streamId, canvas)
+                activeRemoteBoundViews[streamId] = WeakReference(textureView)
             } else {
                 zego.startPlayingStream(streamId)
+                activeRemoteBoundViews.remove(streamId)
             }
             zego.setPlayVolume(streamId, _state.value.roomPlayVolume.coerceIn(0, 200))
         }.onFailure { err ->
@@ -775,9 +1256,26 @@ class ZegoExpressManager(
         }
     }
 
+    private fun logoutOnlyPreservingViews(roomId: String) {
+        val zego = engine ?: return
+        val cur = _state.value
+        runCatching {
+            if (cur.isPublishing) zego.stopPublishingStream()
+            cur.remoteStreams.forEach { zego.stopPlayingStream(it.streamId) }
+            zego.logoutRoom(roomId)
+        }
+        activeRemoteBoundViews.clear()
+    }
+
     private fun leaveRoomInternal(resetEngine: Boolean) {
+        reconnectCoordinator.markExplicitExit()
+        reconnectJob?.cancel()
+        reconnectJob = null
         activeJoinJob?.cancel()
         activeJoinJob = null
+        lastSessionSpec = null
+        qualityOptimizer.reset()
+
         val cur = _state.value
         val zego = engine
         if (zego != null) {
@@ -798,12 +1296,21 @@ class ZegoExpressManager(
                 cur.activeRoomId?.let { zego.logoutRoom(it) }
             }
             if (resetEngine) {
+                runCatching {
+                    if (effectsEnvInitialized) {
+                        zego.stopEffectsEnv()
+                    }
+                }
+                effectsEnvInitialized = false
                 engine = null
                 runCatching { ZegoExpressEngine.destroyEngine(null) }
             }
         }
         remoteVideoViews.clear()
+        activeRemoteBoundViews.clear()
         localPreviewViewRef = null
+        isLocalPreviewStreaming = false
+
         _state.value = ZegoSessionUiState(
             isConfigured = config.isConfigured,
             configurationNotice = config.validationError,
@@ -811,7 +1318,16 @@ class ZegoExpressManager(
                 ZegoConnectionState.IDLE
             } else {
                 ZegoConnectionState.UNCONFIGURED
-            }
+            },
+            beautySettings = cur.beautySettings,
+            effectsEnvReady = if (resetEngine) false else effectsEnvInitialized,
+            videoQualityPreset = cur.telemetry.userTargetPreset,
+            audioQualityPreset = cur.audioQualityPreset,
+            telemetry = LiveStreamTelemetry(
+                autoQualityEnabled = cur.telemetry.autoQualityEnabled,
+                userTargetPreset = cur.telemetry.userTargetPreset,
+                effectiveVideoPreset = cur.telemetry.userTargetPreset
+            )
         )
     }
 

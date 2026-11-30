@@ -178,6 +178,24 @@
       },
       "required": ["userId", "category", "title", "body", "verifiedOfficial", "read", "createdAt"]
     },
+    "FcmToken": {
+      "title": "FcmToken",
+      "description": "Device Firebase Cloud Messaging registration token stored per user installation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "token": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "ios", "web"] },
+        "appVersion": { "type": "string" },
+        "sdkInt": { "type": "integer" },
+        "notificationsEnabled": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "token", "platform", "updatedAt"]
+    },
     "SupportDraft": {
       "title": "SupportDraft",
       "description": "Saved draft for Contact Customer Service form.",
@@ -332,6 +350,9 @@
         "peerName": { "type": "string" },
         "peerLalaId": { "type": "string" },
         "lastMessage": { "type": "string" },
+        "typingUids": { "type": "array" },
+        "lastSenderUid": { "type": "string" },
+        "lastReadBy": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -339,7 +360,7 @@
     },
     "DirectMessage": {
       "title": "DirectMessage",
-      "description": "Single message inside a direct conversation.",
+      "description": "Single message inside a direct conversation supporting text, voice notes, images, videos, stickers, and delivery/read receipts.",
       "type": "object",
       "properties": {
         "convId": { "type": "string" },
@@ -347,7 +368,10 @@
         "senderUid": { "type": "string" },
         "senderName": { "type": "string" },
         "text": { "type": "string" },
-        "msgType": { "type": "string", "enum": ["text", "voice", "image"] },
+        "msgType": { "type": "string", "enum": ["text", "voice", "image", "video", "sticker"] },
+        "mediaUri": { "type": "string" },
+        "audioDurationSec": { "type": "integer" },
+        "deliveryStatus": { "type": "string", "enum": ["sent", "delivered", "read"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["convId", "participantUids", "senderUid", "senderName", "text", "msgType", "createdAt"]
@@ -506,6 +530,10 @@
     "/users/{userId}/supportDrafts/{draftId}": {
       "schema": { "$ref": "#/entities/SupportDraft" },
       "description": "Saved Help Center customer service drafts."
+    },
+    "/users/{userId}/fcmTokens/{deviceId}": {
+      "schema": { "$ref": "#/entities/FcmToken" },
+      "description": "Owner-isolated FCM device push tokens for messages, calls, gifts, host live alerts, and system notifications."
     },
     "/users/{userId}/streamingSessions/{sessionId}": {
       "description": "Immutable anti-replay ledger of completed verified live streaming sessions awarding Streaming Level (1-25) XP."

@@ -5,8 +5,12 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.live.network.VideoQualityLadder
+import com.example.live.zego.ZegoBeautyPreset
+import com.example.live.zego.ZegoBeautySettings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -24,7 +28,10 @@ data class AppPreferences(
     val profileDob: String = "",
     val profileInterestTags: List<String> = emptyList(),
     val profilePhotoWall: List<String> = emptyList(),
-    val readAnnouncementIds: Set<String> = emptySet()
+    val readAnnouncementIds: Set<String> = emptySet(),
+    val beautySettings: ZegoBeautySettings = ZegoBeautySettings(),
+    val autoStreamQuality: Boolean = true,
+    val preferredVideoQuality: String = VideoQualityLadder.HD_720P
 )
 
 class PreferencesStore(private val context: Context) {
@@ -41,6 +48,16 @@ class PreferencesStore(private val context: Context) {
         val PROFILE_INTEREST_TAGS = stringPreferencesKey("profile_interest_tags")
         val PROFILE_PHOTO_WALL = stringPreferencesKey("profile_photo_wall")
         val READ_ANNOUNCEMENT_IDS = stringPreferencesKey("read_announcement_ids")
+        val BEAUTY_ENABLED = booleanPreferencesKey("beauty_enabled")
+        val BEAUTY_SMOOTH = intPreferencesKey("beauty_smooth")
+        val BEAUTY_WHITEN = intPreferencesKey("beauty_whiten")
+        val BEAUTY_ROSY = intPreferencesKey("beauty_rosy")
+        val BEAUTY_SHARPEN = intPreferencesKey("beauty_sharpen")
+        val BEAUTY_MASTER = intPreferencesKey("beauty_master")
+        val BEAUTY_LOWLIGHT = booleanPreferencesKey("beauty_lowlight")
+        val BEAUTY_PRESET = stringPreferencesKey("beauty_preset")
+        val AUTO_STREAM_QUALITY = booleanPreferencesKey("auto_stream_quality")
+        val PREFERRED_VIDEO_QUALITY = stringPreferencesKey("preferred_video_quality")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.lalaPrefsDataStore.data.map { prefs ->
@@ -70,7 +87,19 @@ class PreferencesStore(private val context: Context) {
                 ?.map { it.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?.toSet()
-                ?: emptySet()
+                ?: emptySet(),
+            beautySettings = ZegoBeautySettings(
+                enabled = prefs[Keys.BEAUTY_ENABLED] ?: true,
+                smoothIntensity = prefs[Keys.BEAUTY_SMOOTH] ?: 45,
+                whitenIntensity = prefs[Keys.BEAUTY_WHITEN] ?: 35,
+                rosyIntensity = prefs[Keys.BEAUTY_ROSY] ?: 25,
+                sharpenIntensity = prefs[Keys.BEAUTY_SHARPEN] ?: 20,
+                masterIntensity = prefs[Keys.BEAUTY_MASTER] ?: 80,
+                lowLightAuto = prefs[Keys.BEAUTY_LOWLIGHT] ?: true,
+                presetKey = prefs[Keys.BEAUTY_PRESET] ?: ZegoBeautyPreset.NATURAL.key
+            ).clamped(),
+            autoStreamQuality = prefs[Keys.AUTO_STREAM_QUALITY] ?: true,
+            preferredVideoQuality = prefs[Keys.PREFERRED_VIDEO_QUALITY] ?: VideoQualityLadder.HD_720P
         )
     }
 
@@ -130,5 +159,27 @@ class PreferencesStore(private val context: Context) {
             current.addAll(ids)
             prefs[Keys.READ_ANNOUNCEMENT_IDS] = current.take(200).joinToString("|")
         }
+    }
+
+    suspend fun saveBeautySettings(settings: ZegoBeautySettings) {
+        val safe = settings.clamped()
+        context.lalaPrefsDataStore.edit { prefs ->
+            prefs[Keys.BEAUTY_ENABLED] = safe.enabled
+            prefs[Keys.BEAUTY_SMOOTH] = safe.smoothIntensity
+            prefs[Keys.BEAUTY_WHITEN] = safe.whitenIntensity
+            prefs[Keys.BEAUTY_ROSY] = safe.rosyIntensity
+            prefs[Keys.BEAUTY_SHARPEN] = safe.sharpenIntensity
+            prefs[Keys.BEAUTY_MASTER] = safe.masterIntensity
+            prefs[Keys.BEAUTY_LOWLIGHT] = safe.lowLightAuto
+            prefs[Keys.BEAUTY_PRESET] = safe.presetKey
+        }
+    }
+
+    suspend fun setAutoStreamQuality(enabled: Boolean) {
+        context.lalaPrefsDataStore.edit { it[Keys.AUTO_STREAM_QUALITY] = enabled }
+    }
+
+    suspend fun setPreferredVideoQuality(preset: String) {
+        context.lalaPrefsDataStore.edit { it[Keys.PREFERRED_VIDEO_QUALITY] = preset }
     }
 }

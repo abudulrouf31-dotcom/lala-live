@@ -22,6 +22,9 @@ import type {
   AgencyRecord,
   AgentWalletRecord,
   AgentWithdrawalRecord,
+  AuditLogCategory,
+  AuditLogSource,
+  AuditStreamStatus,
   CoinRechargeRecord,
   CoinSellerRecord,
   DiamondLedgerRecord,
@@ -33,6 +36,7 @@ import type {
   MonthlyCommissionStatement,
   OfficialAnnouncementRecord,
   PromoBannerRecord,
+  SafetyReportRecord,
   StaffPermissionMap,
   StaffRoleRecord,
   UnifiedAuditLogRecord,
@@ -596,47 +600,208 @@ export function subscribeStaffRoles(onData: (rows: StaffRoleRecord[]) => void): 
   });
 }
 
+const AUDIT_SOURCES: Array<{ source: AuditLogSource; orderField: "createdAtMillis" | "createdAt" }> = [
+  { source: "admin_audit_logs", orderField: "createdAtMillis" },
+  { source: "auditLogs", orderField: "createdAt" },
+  { source: "ceoAdminAuditLogs", orderField: "createdAtMillis" },
+  { source: "faceVerificationLogs", orderField: "createdAt" },
+  { source: "commissionAuditLogs", orderField: "createdAt" },
+];
+
+function classifyAuditCategory(
+  source: AuditLogSource,
+  actorRole: string,
+  actionType: string,
+  agencyId: string,
+  financialOperation: boolean
+): AuditLogCategory {
+  const role = actorRole.toLowerCase();
+  const action = actionType.toLowerCase();
+  if (source === "faceVerificationLogs" || action.includes("face") || action.includes("ban") || action.includes("suspend")) {
+    return "security";
+  }
+  if (
+    source === "commissionAuditLogs" ||
+    Boolean(agencyId) ||
+    role.includes("agency") ||
+    role.includes("agent") ||
+    action.includes("agency") ||
+    action.includes("agent") ||
+    action.includes("host") ||
+    action.includes("commission")
+  ) {
+    return "agency";
+  }
+  if (financialOperation || action.includes("coin") || action.includes("withdraw") || action.includes("diamond") || action.includes("payout")) {
+    return "financial";
+  }
+  if (
+    role.includes("manager") ||
+    role.includes("admin") ||
+    role.includes("ceo") ||
+    role.includes("staff") ||
+    source === "admin_audit_logs" ||
+    source === "ceoAdminAuditLogs"
+  ) {
+    return "manager";
+  }
+  return "general";
+}
+
+function mapAuditDoc(source: AuditLogSource, id: string, d: Record<string, unknown>): UnifiedAuditLogRecord {
+  const actorRole = String(d.adminRole || d.actorRole || (source === "ceoAdminAuditLogs" ? "ceo" : "admin"));
+  const actionType = String(d.actionType || d.action || source);
+  const agencyId = String(d.agencyId || d.agentUid || "");
+  const financialOperation = Boolean(d.financialOperation || source === "commissionAuditLogs");
+  const previousValue = String(d.previousValue ?? d.previousStatus ?? d.statusBefore ?? "");
+  const newValue = String(d.newValue ?? d.newStatus ?? d.statusAfter ?? "");
+  const reason = String(d.reason || "");
+
+  return {
+    id,
+    source,
+    category: classifyAuditCategory(source, actorRole, actionType, agencyId, financialOperation),
+    actorUid: String(d.adminUid || d.actorUid || ""),
+    actorName: String(d.adminName || d.actorName || (source === "ceoAdminAuditLogs" ? "CEO" : "Admin")),
+    actorRole,
+    actionType,
+    affectedUserId: String(d.affectedUserId || d.userId || d.targetUid || ""),
+    agencyId,
+    targetResourceId: String(d.targetResourceId || d.targetId || d.agencyId || d.requestId || id),
+    financialOperation,
+    previousValue,
+    newValue,
+    previousNumericValue: typeof d.previousNumericValue === "number" ? d.previousNumericValue : undefined,
+    newNumericValue: typeof d.newNumericValue === "number" ? d.newNumericValue : undefined,
+    deltaAmount: typeof d.deltaAmount === "number" ? d.deltaAmount : undefined,
+    currency: String(d.currency || ""),
+    receiptRef: String(d.receiptRef || ""),
+    reason,
+    summary: String(d.summary || d.details || d.reason || d.note || actionType || "Admin modification"),
+    createdAtMillis: toMillis(d.createdAtMillis ?? d.timestamp ?? d.createdAt),
+  };
+}
+
+/**
+ * Subscribes in real time (`onSnapshot`) to all 5 immutable Firestore admin/agency/commission
+ * audit log collections, merging and sorting newest-first on every snapshot update.
+ * Gracefully degrades per collection if a sub-admin lacks access to CEO-only ledgers.
+ */
+export function subscribeUnifiedAuditLogs(
+  limitPerSource: number,
+  onData: (rows: UnifiedAuditLogRecord[]) => void,
+  onStatus?: (status: AuditStreamStatus) => void
+): Unsubscribe {
+  const { db } = getFirebaseServices();
+  const buckets = new Map<AuditLogSource, UnifiedAuditLogRecord[]>();
+  const connected = new Set<AuditLogSource>();
+  const restricted = new Set<AuditLogSource>();
+  const unsubs: Unsubscribe[] = [];
+
+  const emitMerged = () => {
+    const merged: UnifiedAuditLogRecord[] = [];
+    buckets.forEach((list) => merged.push(...list));
+    merged.sort((a, b) => b.createdAtMillis - a.createdAtMillis);
+    onData(merged);
+    onStatus?.({
+      connectedSources: Array.from(connected),
+      restrictedSources: Array.from(restricted),
+      lastSyncedAtMillis: Date.now(),
+    });
+  };
+
+  AUDIT_SOURCES.forEach(({ source, orderField }) => {
+    const q = query(collection(db, source), orderBy(orderField, "desc"), limit(limitPerSource));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        connected.add(source);
+        restricted.delete(source);
+        buckets.set(
+          source,
+          snap.docs.map((docSnap) => mapAuditDoc(source, docSnap.id, docSnap.data() as Record<string, unknown>))
+        );
+        emitMerged();
+      },
+      () => {
+        // Gracefully fall back if a ledger is restricted for this role (e.g. CEO-only faceVerificationLogs)
+        connected.delete(source);
+        restricted.add(source);
+        buckets.set(source, []);
+        emitMerged();
+      }
+    );
+    unsubs.push(unsub);
+  });
+
+  return () => {
+    unsubs.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // Ignore teardown errors
+      }
+    });
+  };
+}
+
 export async function fetchUnifiedAuditHistory(limitPerSource = 80): Promise<UnifiedAuditLogRecord[]> {
   const { db } = getFirebaseServices();
-  const sources: UnifiedAuditLogRecord["source"][] = [
-    "admin_audit_logs",
-    "auditLogs",
-    "ceoAdminAuditLogs",
-    "faceVerificationLogs",
-    "commissionAuditLogs",
-  ];
   const snaps = await Promise.all(
-    sources.map((col) =>
-      getDocs(query(collection(db, col), limit(limitPerSource))).catch(() => null)
+    AUDIT_SOURCES.map(({ source, orderField }) =>
+      getDocs(query(collection(db, source), orderBy(orderField, "desc"), limit(limitPerSource))).catch(() => null)
     )
   );
   const merged: UnifiedAuditLogRecord[] = [];
   snaps.forEach((snap, idx) => {
     if (!snap) return;
-    const source = sources[idx];
+    const { source } = AUDIT_SOURCES[idx];
     snap.docs.forEach((docSnap) => {
-      const d = docSnap.data();
-      merged.push({
-        id: docSnap.id,
-        source,
-        actorUid: String(d.adminUid || d.actorUid || ""),
-        actorName: String(d.adminName || d.actorName || "CEO"),
-        actorRole: String(d.adminRole || d.actorRole || "ceo"),
-        actionType: String(d.actionType || d.action || source),
-        affectedUserId: String(d.affectedUserId || d.userId || d.targetUid || ""),
-        targetResourceId: String(d.targetResourceId || d.targetId || d.requestId || docSnap.id),
-        financialOperation: Boolean(d.financialOperation),
-        previousValue: String(d.previousValue || d.previousStatus || ""),
-        newValue: String(d.newValue || d.newStatus || ""),
-        deltaAmount: typeof d.deltaAmount === "number" ? d.deltaAmount : undefined,
-        currency: String(d.currency || ""),
-        summary: String(d.summary || d.details || d.note || d.actionType || "Admin event"),
-        createdAtMillis: toMillis(d.createdAtMillis ?? d.timestamp ?? d.createdAt),
-      });
+      merged.push(mapAuditDoc(source, docSnap.id, docSnap.data() as Record<string, unknown>));
     });
   });
   merged.sort((a, b) => b.createdAtMillis - a.createdAtMillis);
   return merged;
+}
+
+export function subscribeSafetyReports(
+  limitCount: number,
+  onData: (rows: SafetyReportRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const { db } = getFirebaseServices();
+  const q = query(collection(db, "reports"), orderBy("createdAt", "desc"), limit(limitCount));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const rows: SafetyReportRecord[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        const rawStatus = String(d.status || "open").toLowerCase();
+        const status: SafetyReportRecord["status"] =
+          rawStatus === "resolved" ? "resolved" : rawStatus === "reviewed" ? "reviewed" : "open";
+        return {
+          id: docSnap.id,
+          reporterUid: String(d.reporterUid || ""),
+          targetType: String(d.targetType || "user"),
+          targetId: String(d.targetId || ""),
+          reason: String(d.reason || "Safety report"),
+          details: String(d.details || ""),
+          status,
+          createdAtMillis: toMillis(d.createdAtMillis ?? d.createdAt),
+        };
+      });
+      onData(rows);
+    },
+    (err) => onError?.(err)
+  );
+}
+
+export async function updateSafetyReportStatus(
+  reportId: string,
+  status: "open" | "reviewed" | "resolved"
+): Promise<void> {
+  const { db } = getFirebaseServices();
+  await updateDoc(doc(db, "reports", reportId), { status });
 }
 
 // ---------- DIRECT ADMIN WRITES FOR CATALOGS, BANNERS, RECHARGES, SETTINGS ----------

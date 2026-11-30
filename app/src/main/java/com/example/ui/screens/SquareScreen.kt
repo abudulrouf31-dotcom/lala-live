@@ -86,6 +86,7 @@ fun SquareScreen(
     var giftTargetPost by remember { mutableStateOf<SquarePost?>(null) }
     var shareTargetPost by remember { mutableStateOf<SquarePost?>(null) }
     var previewPhotoUri by remember { mutableStateOf<String?>(null) }
+    var previewVideoData by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val profileByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
 
@@ -503,7 +504,10 @@ fun SquareScreen(
                             },
                             onDelete = { onDeletePost(post.id) },
                             onReport = { onReportPost(post) },
-                            onPreviewPhoto = { previewPhotoUri = it }
+                            onPreviewPhoto = { previewPhotoUri = it },
+                            onPlayVideo = { url ->
+                                previewVideoData = url to (post.content.take(48).ifBlank { "${post.authorName}'s Video" })
+                            }
                         )
                     }
                 }
@@ -636,6 +640,14 @@ fun SquareScreen(
                 }
             }
         }
+        // Full-screen Moments Video / Reel Player
+        previewVideoData?.let { (videoUrl, videoTitle) ->
+            com.example.ui.components.LalaFullScreenVideoDialog(
+                videoUrl = videoUrl,
+                title = videoTitle,
+                onDismiss = { previewVideoData = null }
+            )
+        }
     }
 }
 
@@ -651,7 +663,8 @@ private fun MomentFeedPostCard(
     onMessageAuthor: () -> Unit,
     onDelete: () -> Unit,
     onReport: () -> Unit,
-    onPreviewPhoto: (String) -> Unit
+    onPreviewPhoto: (String) -> Unit,
+    onPlayVideo: (String) -> Unit = {}
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val hasLiked = currentUid in post.likedByUids
@@ -808,6 +821,19 @@ private fun MomentFeedPostCard(
                             }
                         }
                     }
+                } else if (isVideoOrReel) {
+                    val firstMedia = validMedia.firstOrNull()
+                    com.example.ui.components.LalaVideoThumbnailCard(
+                        videoSource = firstMedia,
+                        badgeLabel = if (post.mediaType == "reel") "REEL" else "VIDEO",
+                        onPlayClick = if (!firstMedia.isNullOrBlank()) {
+                            { onPlayVideo(firstMedia) }
+                        } else null,
+                        modifier = Modifier
+                            .fillMaxWidth(0.86f)
+                            .height(220.dp)
+                            .testTag("moment_video_card_${post.id}")
+                    )
                 } else {
                     val firstMedia = validMedia.firstOrNull()
                     Box(
@@ -818,7 +844,7 @@ private fun MomentFeedPostCard(
                             .background(
                                 Brush.linearGradient(listOf(Color(0xFF282442), Color(0xFF4F3B78)))
                             )
-                            .clickable(enabled = !firstMedia.isNullOrBlank() && !isVideoOrReel) {
+                            .clickable(enabled = !firstMedia.isNullOrBlank()) {
                                 firstMedia?.let(onPreviewPhoto)
                             },
                         contentAlignment = Alignment.Center
@@ -830,30 +856,6 @@ private fun MomentFeedPostCard(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
-                        }
-                        if (isVideoOrReel) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.55f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = "Play video", tint = Color.White, modifier = Modifier.size(28.dp))
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = Color.Black.copy(alpha = 0.55f),
-                                modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-                            ) {
-                                Text(
-                                    text = if (post.mediaType == "reel") "REEL" else "VIDEO",
-                                    color = Color.White,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
                         }
                     }
                 }

@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.app.Application
 import android.app.PictureInPictureParams
 import android.content.Intent
@@ -7,8 +8,10 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,7 +36,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.AuthManager
 import com.example.core.configureAppCheck
-import com.example.data.AdminPermission
 import com.example.data.DefaultLegalPolicies
 import com.example.data.LegalPolicyConfig
 import com.example.data.LegalPolicyRepository
@@ -45,7 +47,16 @@ import com.example.live.LiveSessionForegroundService
 import com.example.ui.auth.LoginScreen
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import com.example.notifications.AppForegroundTracker
+import com.example.notifications.FcmTokenRepository
+import com.example.notifications.LalaNotificationChannels
+import com.example.notifications.LalaNotificationDispatcher
+import com.example.notifications.LalaNotificationPayload
+import com.example.notifications.LalaNotificationType
+import com.example.notifications.NotificationPermissionHelper
 import com.example.ui.components.CosmeticsInventoryScreen
+import com.example.ui.components.ForegroundPushBanner
+import com.example.ui.components.SmartConnectivityBanner
 import com.example.ui.components.LalaLuxuryColors
 import com.example.ui.components.LalaNavTabSpec
 import com.example.ui.components.LalaRoyalBottomNavBar
@@ -53,7 +64,6 @@ import com.example.ui.components.LevelUpCelebrationOverlay
 import com.example.ui.components.MediaUploadStatusBanner
 import com.example.ui.components.MiniLivePlayerOverlay
 import com.example.ui.agent.AgentDashboardScreen
-import com.example.ui.enterprise.*
 import com.example.ui.screens.*
 import com.example.ui.social.*
 import com.example.ui.theme.LalaLiveTheme
@@ -99,9 +109,9 @@ private sealed interface OverlayRoute {
     data object CoinsTrading : OverlayRoute
     data object HelpCenter : OverlayRoute
     data object HelpAndSupport : OverlayRoute
-    data object CeoControlRoom : OverlayRoute
-    data object EnterpriseDashboard : OverlayRoute
-    data class EnterpriseModule(val dest: EnterpriseDestination) : OverlayRoute
+    data object CoinSellerPortal : OverlayRoute
+    data object HostPortal : OverlayRoute
+    data object BdPortal : OverlayRoute
     data class InfoPage(val dest: ProfileDestination) : OverlayRoute
     data class SocialHub(val initialTab: Int = 0) : OverlayRoute
     data object MyAgency : OverlayRoute
@@ -119,38 +129,83 @@ class MainActivity : ComponentActivity() {
     private var isLiveRoomOpenForPip: Boolean = false
     private val _restoreLiveRoomNonce = MutableStateFlow(0L)
     private val restoreLiveRoomNonce: StateFlow<Long> = _restoreLiveRoomNonce.asStateFlow()
+    private val _appResumedNonce = MutableStateFlow(0L)
+    private val appResumedNonce: StateFlow<Long> = _appResumedNonce.asStateFlow()
+    private val _pendingNotificationTap = MutableStateFlow<LalaNotificationPayload?>(null)
+    private val pendingNotificationTap: StateFlow<LalaNotificationPayload?> = _pendingNotificationTap.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Mandatory: Configure Firebase App Check BEFORE Firestore / ViewModels / Firebase calls
         configureAppCheck(this, intent)
         LalaApplication.ensureFirestorePersistenceConfigured(this)
+        LalaNotificationChannels.ensureCreated(this)
         enableEdgeToEdge()
-        handleRestoreIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             LalaLiveAppRoot(
                 restoreLiveRoomNonce = restoreLiveRoomNonce,
-                onLiveRoomOpenChanged = { open -> isLiveRoomOpenForPip = open }
+                appResumedNonce = appResumedNonce,
+                pendingNotificationTap = pendingNotificationTap,
+                onConsumeNotificationTap = { _pendingNotificationTap.value = null },
+                onLiveRoomOpenChanged = { open ->
+                    isLiveRoomOpenForPip = open
+                    updateAutoPipParams(open)
+                }
             )
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        AppForegroundTracker.setForeground(true)
+        _appResumedNonce.value = System.currentTimeMillis()
+    }
+
+    override fun onStop() {
+        AppForegroundTracker.setForeground(false)
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleRestoreIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleRestoreIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.getBooleanExtra(LiveSessionForegroundService.EXTRA_RESTORE_LIVE_ROOM, false) == true) {
             _restoreLiveRoomNonce.value = System.currentTimeMillis()
+        }
+        val tappedPayload = LalaNotificationPayload.fromLaunchIntent(intent)
+        if (tappedPayload != null) {
+            _pendingNotificationTap.value = tappedPayload
+            // Clear extras so configuration changes / resume never re-trigger the same notification tap
+            intent?.removeExtra(LalaNotificationPayload.EXTRA_FROM_FCM_NOTIFICATION)
+            intent?.removeExtra(LalaNotificationPayload.EXTRA_TYPE)
+            intent?.removeExtra(LalaNotificationPayload.EXTRA_CONV_ID)
+            intent?.removeExtra(LalaNotificationPayload.EXTRA_ROOM_ID)
+            intent?.removeExtra(LalaNotificationPayload.EXTRA_CALL_ID)
+        }
+    }
+
+    private fun updateAutoPipParams(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(9, 16))
+                    .setAutoEnterEnabled(enabled)
+                    .setSeamlessResizeEnabled(true)
+                    .build()
+                setPictureInPictureParams(params)
+            }
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (isLiveRoomOpenForPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (isLiveRoomOpenForPip && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             runCatching {
                 val params = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(9, 16))
@@ -164,6 +219,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun LalaLiveAppRoot(
     restoreLiveRoomNonce: StateFlow<Long>,
+    appResumedNonce: StateFlow<Long>,
+    pendingNotificationTap: StateFlow<LalaNotificationPayload?>,
+    onConsumeNotificationTap: () -> Unit,
     onLiveRoomOpenChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -216,10 +274,10 @@ private fun LalaLiveAppRoot(
                 } else if (explicitSignOut) {
                     currentUser = null
                 } else if (currentUser != null) {
-                    // Guard against transient token refresh flickers before tearing down ViewModels
+                    // Guard against transient token refresh / Photo Picker background resume flickers
                     scope.launch {
-                        kotlinx.coroutines.delay(650L)
-                        if (runCatching { authInstance.currentUser }.getOrNull() == null) {
+                        kotlinx.coroutines.delay(2500L)
+                        if (!explicitSignOut && runCatching { authInstance.currentUser }.getOrNull() == null) {
                             currentUser = null
                         }
                     }
@@ -379,11 +437,14 @@ private fun LalaLiveAppRoot(
             val faceVerifyVm: com.example.viewmodel.FaceVerificationViewModel = viewModel(
                 key = "face_${signedInUser.uid}"
             )
+            val policyVm: com.example.viewmodel.PlatformPolicyViewModel = viewModel(
+                key = "pol_${signedInUser.uid}",
+                factory = com.example.viewmodel.PlatformPolicyViewModel.Factory(app, signedInUser.uid)
+            )
             val prefs by mainVm.preferences.collectAsStateWithLifecycle()
             val publishedVirtualItems by virtualStoreVm.storeItems.collectAsStateWithLifecycle()
-            val allAdminVirtualItems by virtualStoreVm.allVirtualItems.collectAsStateWithLifecycle()
-            val virtualItemsMap = remember(publishedVirtualItems, allAdminVirtualItems) {
-                (publishedVirtualItems + allAdminVirtualItems).associateBy { it.itemId }
+            val virtualItemsMap = remember(publishedVirtualItems) {
+                publishedVirtualItems.associateBy { it.itemId }
             }
 
             LalaLiveTheme(darkTheme = prefs.darkMode) {
@@ -398,16 +459,26 @@ private fun LalaLiveAppRoot(
                         commissionVm = commissionVm,
                         virtualStoreVm = virtualStoreVm,
                         faceVerifyVm = faceVerifyVm,
+                        policyVm = policyVm,
                         restoreLiveRoomNonce = restoreLiveRoomNonce,
+                        pendingNotificationTap = pendingNotificationTap,
+                        appResumedNonce = appResumedNonce,
+                        onConsumeNotificationTap = onConsumeNotificationTap,
                         onLiveRoomOpenChanged = onLiveRoomOpenChanged,
                         onSignOut = {
                             explicitSignOut = true
+                            val signingOutUid = signedInUser.uid
+                            AppForegroundTracker.setActiveUserUid(null)
                             mainVm.suspendSessionForBanOrSignOut(stopProfileListener = true)
                             enterpriseVm.stopAllListeners()
                             socialVm.stopAllListeners()
                             virtualStoreVm.bindSession(null, false)
-                            AuthManager.signOut(credentialManager, scope) {
-                                currentUser = null
+                            scope.launch {
+                                socialVm.setOnlinePresence(false)
+                                FcmTokenRepository.unregisterCurrentDeviceToken(context, signingOutUid)
+                                AuthManager.signOut(credentialManager, scope) {
+                                    currentUser = null
+                                }
                             }
                         }
                     )
@@ -426,7 +497,11 @@ private fun AuthenticatedLalaApp(
     commissionVm: com.example.viewmodel.CommissionViewModel,
     virtualStoreVm: com.example.viewmodel.VirtualStoreViewModel,
     faceVerifyVm: com.example.viewmodel.FaceVerificationViewModel,
+    policyVm: com.example.viewmodel.PlatformPolicyViewModel,
     restoreLiveRoomNonce: StateFlow<Long>,
+    appResumedNonce: StateFlow<Long>,
+    pendingNotificationTap: StateFlow<LalaNotificationPayload?>,
+    onConsumeNotificationTap: () -> Unit,
     onLiveRoomOpenChanged: (Boolean) -> Unit,
     onSignOut: () -> Unit
 ) {
@@ -448,6 +523,11 @@ private fun AuthenticatedLalaApp(
         overlayStack = overlayStack.dropLast(1) + route
     }
 
+    // Root fallback BackHandler guarantees Android Back pops the current overlay cleanly instead of closing the app
+    androidx.activity.compose.BackHandler(enabled = overlayStack.isNotEmpty()) {
+        popOverlay()
+    }
+
     LaunchedEffect(mainVm) {
         mainVm.snackbar.collect { msg ->
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
@@ -463,6 +543,18 @@ private fun AuthenticatedLalaApp(
             snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
         }
     }
+    LaunchedEffect(policyVm) {
+        policyVm.messages.collect { msg ->
+            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+        }
+    }
+    val activePlatformPolicy by policyVm.activePolicy.collectAsStateWithLifecycle()
+    val myExchangeHistory by policyVm.myExchanges.collectAsStateWithLifecycle()
+    val myTaskClaims by policyVm.myTaskClaims.collectAsStateWithLifecycle()
+    val myGoldenApps by policyVm.myGoldenHostApplications.collectAsStateWithLifecycle()
+    val myReferrals by policyVm.myReferrals.collectAsStateWithLifecycle()
+    val myHostViolations by policyVm.myHostViolations.collectAsStateWithLifecycle()
+    val agencyHostViolations by policyVm.agencyHostViolations.collectAsStateWithLifecycle()
     val socialSnackbar by socialVm.snackbar.collectAsStateWithLifecycle()
     LaunchedEffect(socialSnackbar) {
         val msg = socialSnackbar ?: return@LaunchedEffect
@@ -472,10 +564,7 @@ private fun AuthenticatedLalaApp(
 
     val profile by mainVm.userProfile.collectAsStateWithLifecycle()
     val vStoreItems by virtualStoreVm.storeItems.collectAsStateWithLifecycle()
-    val vAllAdminItems by virtualStoreVm.allVirtualItems.collectAsStateWithLifecycle()
     val vMyCollection by virtualStoreVm.myCollection.collectAsStateWithLifecycle()
-    val vAllAssignments by virtualStoreVm.allAssignments.collectAsStateWithLifecycle()
-    val vUploadState by virtualStoreVm.uploadState.collectAsStateWithLifecycle()
     val vBusy by virtualStoreVm.busy.collectAsStateWithLifecycle()
     val vToast by virtualStoreVm.toast.collectAsStateWithLifecycle()
 
@@ -497,9 +586,9 @@ private fun AuthenticatedLalaApp(
         }
     }
 
-    LaunchedEffect(mainVm.uid, enterpriseVm.isCeo, isAccountRestricted) {
+    LaunchedEffect(mainVm.uid, isAccountRestricted) {
         if (!isAccountRestricted) {
-            virtualStoreVm.bindSession(mainVm.uid, enterpriseVm.isCeo)
+            virtualStoreVm.bindSession(mainVm.uid, false)
         }
     }
     LaunchedEffect(vToast) {
@@ -533,10 +622,15 @@ private fun AuthenticatedLalaApp(
     }
     val legalConsentSaving by mainVm.legalConsentSaving.collectAsStateWithLifecycle()
     val musicState by mainVm.musicState.collectAsStateWithLifecycle()
+    val connectivityState by mainVm.connectivityState.collectAsStateWithLifecycle()
+    val resumeNonce by appResumedNonce.collectAsStateWithLifecycle()
+    LaunchedEffect(resumeNonce) {
+        if (resumeNonce > 0L) {
+            mainVm.onAppResumedToForeground()
+        }
+    }
     val coverUploadState by mainVm.coverUploadState.collectAsStateWithLifecycle()
     val socialMediaUploadState by socialVm.mediaUploadState.collectAsStateWithLifecycle()
-    val bannerUploadState by enterpriseVm.bannerUploadState.collectAsStateWithLifecycle()
-    val mediaMigrationProgress by enterpriseVm.migrationProgress.collectAsStateWithLifecycle()
     val prefs by mainVm.preferences.collectAsStateWithLifecycle()
     val publicRooms by mainVm.publicRooms.collectAsStateWithLifecycle()
     val myHostRooms by mainVm.myHostRooms.collectAsStateWithLifecycle()
@@ -556,58 +650,24 @@ private fun AuthenticatedLalaApp(
     val hostApps by mainVm.hostApplications.collectAsStateWithLifecycle()
     val supportDraft by mainVm.supportDraft.collectAsStateWithLifecycle()
     val myTickets by mainVm.mySupportTickets.collectAsStateWithLifecycle()
-    val ceoTickets by mainVm.ceoSupportTickets.collectAsStateWithLifecycle()
     val activeTicketMsgs by mainVm.activeTicketMessages.collectAsStateWithLifecycle()
     val myWithdrawals by mainVm.myWithdrawals.collectAsStateWithLifecycle()
-    val ceoWithdrawals by mainVm.ceoWithdrawals.collectAsStateWithLifecycle()
-    val safetyReports by mainVm.safetyReports.collectAsStateWithLifecycle()
     val effectiveCoins by mainVm.effectiveCoins.collectAsStateWithLifecycle()
     val effectivePoints by mainVm.effectivePoints.collectAsStateWithLifecycle()
     val activeRoomMsgs by mainVm.activeRoomMessages.collectAsStateWithLifecycle()
     val activeRoomSeats by mainVm.activeRoomSeats.collectAsStateWithLifecycle()
     val lastEndedRoom by mainVm.lastEndedRoom.collectAsStateWithLifecycle()
 
-    // Enterprise RBAC & Portal States
+    // Lightweight User-Scoped Enterprise States (heavy CEO/Admin & Agent streams are collected strictly inside their screens!)
     val myStaffRole by enterpriseVm.myStaffRole.collectAsStateWithLifecycle()
     val myCoinSeller by enterpriseVm.myCoinSeller.collectAsStateWithLifecycle()
     val myHostRecord by enterpriseVm.myHostRecord.collectAsStateWithLifecycle()
     val appSettings by enterpriseVm.appSettings.collectAsStateWithLifecycle()
     val legalPolicies by enterpriseVm.legalPolicies.collectAsStateWithLifecycle()
-    val policyPublishing by enterpriseVm.policyPublishing.collectAsStateWithLifecycle()
-    val ceoOfficialAnnouncements by enterpriseVm.ceoOfficialAnnouncements.collectAsStateWithLifecycle()
-    val announcementPublishing by enterpriseVm.announcementPublishing.collectAsStateWithLifecycle()
     val activeBanners by enterpriseVm.activeBanners.collectAsStateWithLifecycle()
     val officialCoinSellers by enterpriseVm.officialCoinSellers.collectAsStateWithLifecycle()
-    val ceoKpis by enterpriseVm.ceoKpis.collectAsStateWithLifecycle()
-    val selectedTimeframe by enterpriseVm.selectedTimeframe.collectAsStateWithLifecycle()
-    val allUsers by enterpriseVm.allUsers.collectAsStateWithLifecycle()
-    val allStaffRoles by enterpriseVm.allStaffRoles.collectAsStateWithLifecycle()
-    val allCoinSellers by enterpriseVm.allCoinSellers.collectAsStateWithLifecycle()
-    val coinRecharges by enterpriseVm.coinRecharges.collectAsStateWithLifecycle()
-    val allAgencies by enterpriseVm.allAgencies.collectAsStateWithLifecycle()
-    val bdAgencies by enterpriseVm.bdAgencies.collectAsStateWithLifecycle()
-    val allHosts by enterpriseVm.allHosts.collectAsStateWithLifecycle()
-    val allLiveRooms by enterpriseVm.allLiveRooms.collectAsStateWithLifecycle()
-    val allBanners by enterpriseVm.allBanners.collectAsStateWithLifecycle()
-    val rewardsPayouts by enterpriseVm.rewardsPayouts.collectAsStateWithLifecycle()
     val myRewards by enterpriseVm.myRewards.collectAsStateWithLifecycle()
-    val allWithdrawals by enterpriseVm.allWithdrawals.collectAsStateWithLifecycle()
-    val auditLogs by enterpriseVm.auditLogs.collectAsStateWithLifecycle()
-    val adminAuditLogs by enterpriseVm.adminAuditLogs.collectAsStateWithLifecycle()
-    val inspectedUserTx by enterpriseVm.inspectedUserTx.collectAsStateWithLifecycle()
     val lookupUser by enterpriseVm.lookupUser.collectAsStateWithLifecycle()
-    val sellerInventoryLedger by enterpriseVm.sellerInventoryLedger.collectAsStateWithLifecycle()
-    val allDiamondLedger by enterpriseVm.allDiamondLedger.collectAsStateWithLifecycle()
-    val coinEconomyLedger by enterpriseVm.coinEconomyLedger.collectAsStateWithLifecycle()
-    val badgeCatalog by enterpriseVm.badgeCatalog.collectAsStateWithLifecycle()
-    val frameCatalog by enterpriseVm.frameCatalog.collectAsStateWithLifecycle()
-    val globalSearchQuery by enterpriseVm.globalSearchQuery.collectAsStateWithLifecycle()
-    val globalSearchResults by enterpriseVm.globalSearchResults.collectAsStateWithLifecycle()
-    val selectedUser360 by enterpriseVm.selectedUser360.collectAsStateWithLifecycle()
-    val user360Loading by enterpriseVm.user360Loading.collectAsStateWithLifecycle()
-    val lastTransferReceipt by enterpriseVm.lastTransferReceipt.collectAsStateWithLifecycle()
-    val badgeUploadState by enterpriseVm.badgeUploadState.collectAsStateWithLifecycle()
-    val coinTxBusy by enterpriseVm.coinTxBusy.collectAsStateWithLifecycle()
 
     // Social Network, Calling, Gift Center & Agency Economy States
     val incomingRingingCall by socialVm.incomingRingingCall.collectAsStateWithLifecycle()
@@ -631,33 +691,124 @@ private fun AuthenticatedLalaApp(
     val zegoState by mainVm.zegoState.collectAsStateWithLifecycle()
     val restoreNonce by restoreLiveRoomNonce.collectAsStateWithLifecycle()
 
-    // Agent & Sub-Agency Management System States
-    val myAgentWallet by agentVm.myAgentWallet.collectAsStateWithLifecycle()
-    val mySubAgencies by agentVm.mySubAgencies.collectAsStateWithLifecycle()
-    val myDirectHosts by agentVm.myDirectHosts.collectAsStateWithLifecycle()
-    val myAgentLedger by agentVm.myCommissionLedger.collectAsStateWithLifecycle()
-    val myAgentWithdrawals by agentVm.myAgentWithdrawals.collectAsStateWithLifecycle()
-    val myAgencyRemovals by agentVm.myAgencyRemovalRequests.collectAsStateWithLifecycle()
-    val myHostRemovals by agentVm.myHostRemovalRequests.collectAsStateWithLifecycle()
-    val myAgencyTransfers by agentVm.myAgencyTransferRequests.collectAsStateWithLifecycle()
-    val agentAnalytics by agentVm.analyticsSummary.collectAsStateWithLifecycle()
-    val agentTimeframe by agentVm.selectedTimeframe.collectAsStateWithLifecycle()
-    // V2 Agent Intelligence, Team, Notifications & Support States
-    val agentRankConfig by agentVm.rankConfig.collectAsStateWithLifecycle()
-    val myMonthlyTarget by agentVm.myMonthlyTarget.collectAsStateWithLifecycle()
-    val myTeamMembers by agentVm.myTeamMembers.collectAsStateWithLifecycle()
-    val mySmartNotifications by agentVm.mySmartNotifications.collectAsStateWithLifecycle()
-    val mySupportTickets by agentVm.mySupportTickets.collectAsStateWithLifecycle()
-    val activeSupportReplies by agentVm.activeTicketReplies.collectAsStateWithLifecycle()
-
     val followingUidSet = remember(allFollows, mainVm.uid) {
         allFollows.filter { it.followerUid == mainVm.uid }.map { it.targetUid }.toSet()
     }
 
     val topOverlay = overlayStack.lastOrNull()
+    val appContext = LocalContext.current
+    val fcmScope = rememberCoroutineScope()
+    var activeForegroundPush by remember { mutableStateOf<LalaNotificationPayload?>(null) }
+    var pendingOpenConvId by remember { mutableStateOf<String?>(null) }
+    var notifPermissionRequested by remember(mainVm.uid) { mutableStateOf(false) }
+    val pendingTap by pendingNotificationTap.collectAsStateWithLifecycle()
 
+    // Phase 2 Presence: Sync live Online/Offline status automatically on app foreground/background lifecycle
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, mainVm.uid) {
+        socialVm.setOnlinePresence(true)
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> socialVm.setOnlinePresence(true)
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> socialVm.setOnlinePresence(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        fcmScope.launch {
+            FcmTokenRepository.syncCurrentDeviceToken(appContext, mainVm.uid)
+        }
+    }
+
+    // Phase 1 FCM: Register user UID, request Android 13+ POST_NOTIFICATIONS once per session, and sync device token
+    LaunchedEffect(mainVm.uid) {
+        AppForegroundTracker.setActiveUserUid(mainVm.uid)
+        if (NotificationPermissionHelper.requiresRuntimePermission() &&
+            !NotificationPermissionHelper.hasNotificationPermission(appContext) &&
+            !notifPermissionRequested
+        ) {
+            notifPermissionRequested = true
+            runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        FcmTokenRepository.syncCurrentDeviceToken(appContext, mainVm.uid)
+    }
+
+    // Collect foreground FCM pushes to display non-intrusive luxury top banner
+    LaunchedEffect(mainVm.uid) {
+        AppForegroundTracker.foregroundEvents.collect { payload ->
+            activeForegroundPush = payload
+        }
+    }
+
+    fun navigateFromNotification(payload: LalaNotificationPayload) {
+        activeForegroundPush = null
+        when (payload.type) {
+            LalaNotificationType.MESSAGE -> {
+                overlayStack = emptyList()
+                currentTab = MainTab.MESSAGE
+                payload.convId?.let { cid ->
+                    LalaNotificationDispatcher.cancelForConversation(appContext, cid)
+                    pendingOpenConvId = cid
+                    mainVm.openConversation(cid)
+                }
+            }
+            LalaNotificationType.CALL -> {
+                overlayStack = emptyList()
+                currentTab = MainTab.MESSAGE
+                payload.callId?.let { LalaNotificationDispatcher.cancelForCall(appContext, it) }
+            }
+            LalaNotificationType.GIFT -> {
+                overlayStack = listOf(OverlayRoute.HostDiamondWallet)
+            }
+            LalaNotificationType.HOST_LIVE -> {
+                val targetRoom = payload.roomId?.let { rid ->
+                    publicRooms.firstOrNull { it.id == rid }
+                }
+                if (targetRoom != null) {
+                    overlayStack = listOf(OverlayRoute.LiveRoomView(targetRoom))
+                } else {
+                    overlayStack = emptyList()
+                    currentTab = MainTab.EXPLORE
+                }
+            }
+            LalaNotificationType.SYSTEM -> {
+                overlayStack = emptyList()
+                currentTab = MainTab.MESSAGE
+            }
+        }
+    }
+
+    LaunchedEffect(pendingTap, publicRooms.size) {
+        val tapped = pendingTap ?: return@LaunchedEffect
+        navigateFromNotification(tapped)
+        onConsumeNotificationTap()
+    }
+
+    // Lightweight lifecycle orchestration: only attach role-portal or face-verification streams while open
     LaunchedEffect(topOverlay) {
         onLiveRoomOpenChanged(topOverlay is OverlayRoute.LiveRoomView)
+        AppForegroundTracker.setActiveLiveRoom((topOverlay as? OverlayRoute.LiveRoomView)?.room?.id)
+
+        val needsRolePortal = topOverlay is OverlayRoute.CoinSellerPortal || topOverlay is OverlayRoute.BdPortal
+        if (needsRolePortal) {
+            enterpriseVm.ensurePortalStreamsStarted()
+        } else {
+            enterpriseVm.pausePortalStreams()
+        }
+
+        if (topOverlay is OverlayRoute.FaceVerification) {
+            faceVerifyVm.ensureUserObserverStarted()
+        }
     }
 
     LaunchedEffect(restoreNonce) {
@@ -676,10 +827,18 @@ private fun AuthenticatedLalaApp(
                     initialPartyMode = topOverlay.startParty,
                     profile = profile,
                     dailyCoverUploadsUsed = mainVm.getDailyCoverUploadsUsed(),
+                    zegoState = zegoState,
+                    beautySettings = zegoState.beautySettings,
+                    onUpdateBeautySettings = mainVm::updateBeautySettings,
+                    onBindZegoPreLivePreview = mainVm::bindZegoPreLivePreview,
+                    onStopZegoPreLivePreview = mainVm::stopZegoPreLivePreview,
+                    onSwitchZegoCamera = mainVm::switchZegoCamera,
                     onUploadCoverPhoto = { uri, onUploaded -> mainVm.uploadLiveCoverPhoto(uri, onUploaded) },
                     onScheduleEvent = mainVm::scheduleLiveEvent,
                     onBack = ::popOverlay,
                     onOpenRanking = { pushOverlay(OverlayRoute.Ranking) },
+                    onOpenFaceVerification = { pushOverlay(OverlayRoute.FaceVerification) },
+                    onOpenEditProfile = { pushOverlay(OverlayRoute.EditProfileData) },
                     onLaunchConfigured = { cfg ->
                         mainVm.startLiveRoom(
                             title = cfg.title,
@@ -854,6 +1013,10 @@ private fun AuthenticatedLalaApp(
                         onBlockUserInRoom = { targetUid, targetName ->
                             mainVm.blockUser(targetUid, targetName, null)
                         },
+                        connectivityState = connectivityState,
+                        onUpdateBeautySettings = mainVm::updateBeautySettings,
+                        onAutoStreamQualityChange = mainVm::setAutoStreamQuality,
+                        onReconnectLiveNow = mainVm::retryConnectionNow,
                         onReportRoom = { mainVm.submitSafetyReport("room", liveObj.id, "Inappropriate Live Room", liveObj.title) },
                         onEndOrLeave = { durationSecs ->
                             if (liveObj.hostUid == mainVm.uid) {
@@ -881,10 +1044,33 @@ private fun AuthenticatedLalaApp(
                     onGoLive = { pushOverlay(OverlayRoute.GoLive(startParty = false)) },
                     onScheduleEvent = mainVm::scheduleLiveEvent
                 )
-                OverlayRoute.Ranking -> RankingScreen(rooms = publicRooms, onBack = ::popOverlay)
-                OverlayRoute.Reward -> RewardCenterScreen(
-                    transactions = walletTx,
-                    onClaimMission = mainVm::claimMissionReward,
+                OverlayRoute.Ranking -> RankingScreen(
+                    rooms = publicRooms,
+                    onBack = ::popOverlay,
+                    policy = activePlatformPolicy,
+                    onClaimYesterdayReward = { boardType, rankPos, rewardGems ->
+                        policyVm.claimYesterdayLeaderboard(boardType, rankPos, rewardGems)
+                    }
+                )
+                OverlayRoute.Reward -> PolicyTaskCenterScreen(
+                    profile = profile,
+                    hostRecord = myHostRecord,
+                    policy = activePlatformPolicy,
+                    taskClaims = myTaskClaims,
+                    goldenApplications = myGoldenApps,
+                    onClaimTask = policyVm::claimTaskReward,
+                    onApplyGoldenHost = { avgMin, tier, note ->
+                        policyVm.applyForGoldenHost(
+                            hostName = profile?.displayName ?: "Host",
+                            hostLalaId = profile?.lalaId.orEmpty(),
+                            agencyUid = myHostRecord?.agencyUid.orEmpty(),
+                            agencyName = myHostRecord?.agencyName.orEmpty(),
+                            avgDailyMinutes = avgMin,
+                            targetTier = tier,
+                            note = note
+                        )
+                    },
+                    onOpenReferralHub = { pushOverlay(OverlayRoute.Invite) },
                     onBack = ::popOverlay
                 )
                 OverlayRoute.Store -> DynamicVirtualStoreScreen(
@@ -898,9 +1084,18 @@ private fun AuthenticatedLalaApp(
                     onOpenMyCollection = { pushOverlay(OverlayRoute.Bag) },
                     onBack = ::popOverlay
                 )
-                OverlayRoute.Invite -> InviteBonusScreen(
+                OverlayRoute.Invite -> PolicyReferralHubScreen(
                     profile = profile,
-                    onCopied = mainVm::notify,
+                    policy = activePlatformPolicy,
+                    referrals = myReferrals,
+                    onBindReferralCode = { code ->
+                        policyVm.bindReferralCode(
+                            inviterCode = code,
+                            inviteeName = profile?.displayName ?: "Creator",
+                            inviteeVerified = profile?.blueTickVerified == true || profile?.faceVerificationStatus == "verified"
+                        )
+                    },
+                    onCopiedMessage = mainVm::notify,
                     onBack = ::popOverlay
                 )
                 OverlayRoute.MedalWall -> MedalWallScreen(
@@ -915,7 +1110,7 @@ private fun AuthenticatedLalaApp(
                     effectivePoints = effectivePoints,
                     pendingDiamonds = profile?.pendingWithdrawalDiamonds ?: 0L,
                     myLalaId = profile?.lalaId.orEmpty(),
-                    isCeoOrCoinAdmin = enterpriseVm.isCeo || enterpriseVm.hasPerm(AdminPermission.COIN_MANAGEMENT),
+                    isCeoOrCoinAdmin = false,
                     isCoinSeller = myCoinSeller?.active == true,
                     officialCoinSellers = officialCoinSellers,
                     lookupUser = lookupUser,
@@ -925,24 +1120,12 @@ private fun AuthenticatedLalaApp(
                     onTopUpOrTransferCoins = { target, amount, note ->
                         val me = profile
                         when {
-                            enterpriseVm.isCeo || enterpriseVm.hasPerm(AdminPermission.COIN_MANAGEMENT) -> {
-                                enterpriseVm.adjustUserCoins(
-                                    target = target,
-                                    amountCoins = amount,
-                                    direction = "add",
-                                    packageLabel = "Wallet Direct ID Top-Up",
-                                    note = note.ifBlank { "Direct coin credit onto ID ${target.lalaId}" },
-                                    asCoinSeller = false
-                                )
-                            }
                             myCoinSeller?.active == true -> {
-                                enterpriseVm.adjustUserCoins(
+                                enterpriseVm.transferCoinsAsSeller(
                                     target = target,
                                     amountCoins = amount,
-                                    direction = "add",
                                     packageLabel = "Coin Seller ID Recharge",
-                                    note = note.ifBlank { "Seller recharge onto ID ${target.lalaId}" },
-                                    asCoinSeller = true
+                                    note = note.ifBlank { "Seller recharge onto ID ${target.lalaId}" }
                                 )
                             }
                             me != null -> {
@@ -1023,8 +1206,24 @@ private fun AuthenticatedLalaApp(
                 )
                 is OverlayRoute.AgentCenter -> {
                     val commState by commissionVm.uiState.collectAsStateWithLifecycle()
-                    LaunchedEffect(mainVm.uid, mainVm.isCeo) {
-                        commissionVm.startObserving(isAdminOrCeo = mainVm.isCeo, agencyUid = mainVm.uid)
+                    val myAgentWallet by agentVm.myAgentWallet.collectAsStateWithLifecycle()
+                    val mySubAgencies by agentVm.mySubAgencies.collectAsStateWithLifecycle()
+                    val myDirectHosts by agentVm.myDirectHosts.collectAsStateWithLifecycle()
+                    val myAgentLedger by agentVm.myCommissionLedger.collectAsStateWithLifecycle()
+                    val myAgentWithdrawals by agentVm.myAgentWithdrawals.collectAsStateWithLifecycle()
+                    val myAgencyRemovals by agentVm.myAgencyRemovalRequests.collectAsStateWithLifecycle()
+                    val myHostRemovals by agentVm.myHostRemovalRequests.collectAsStateWithLifecycle()
+                    val myAgencyTransfers by agentVm.myAgencyTransferRequests.collectAsStateWithLifecycle()
+                    val agentAnalytics by agentVm.analyticsSummary.collectAsStateWithLifecycle()
+                    val agentTimeframe by agentVm.selectedTimeframe.collectAsStateWithLifecycle()
+                    val agentRankConfig by agentVm.rankConfig.collectAsStateWithLifecycle()
+                    val myMonthlyTarget by agentVm.myMonthlyTarget.collectAsStateWithLifecycle()
+                    val myTeamMembers by agentVm.myTeamMembers.collectAsStateWithLifecycle()
+                    val mySmartNotifications by agentVm.mySmartNotifications.collectAsStateWithLifecycle()
+                    val mySupportTickets by agentVm.mySupportTickets.collectAsStateWithLifecycle()
+                    val activeSupportReplies by agentVm.activeTicketReplies.collectAsStateWithLifecycle()
+                    LaunchedEffect(mainVm.uid) {
+                        commissionVm.startObserving(isAdminOrCeo = false, agencyUid = mainVm.uid)
                     }
                     AgentDashboardScreen(
                         initialSection = topOverlay.section,
@@ -1033,7 +1232,7 @@ private fun AuthenticatedLalaApp(
                         agentProfile = myAgent,
                         agentWallet = myAgentWallet,
                         subAgencies = mySubAgencies,
-                        allApprovedAgents = allAgencies.ifEmpty { approvedAgents },
+                        allApprovedAgents = approvedAgents,
                         publicProfiles = publicProfiles,
                         managedHosts = myDirectHosts,
                         hostApplications = hostApps,
@@ -1056,7 +1255,7 @@ private fun AuthenticatedLalaApp(
                                     agencyName = agName,
                                     country = country,
                                     childCommissionRate = childRate,
-                                    existingAgencies = allAgencies.ifEmpty { approvedAgents }
+                                    existingAgencies = approvedAgents
                                 )
                             }
                         },
@@ -1071,7 +1270,7 @@ private fun AuthenticatedLalaApp(
                                     toAgentUid = toUid,
                                     toAgentName = toName,
                                     reason = reason,
-                                    allAgencies = allAgencies.ifEmpty { approvedAgents }
+                                    allAgencies = approvedAgents
                                 )
                             }
                         },
@@ -1092,9 +1291,7 @@ private fun AuthenticatedLalaApp(
                         onOpenAgentRanking = { pushOverlay(OverlayRoute.AgentRanking) },
                         onOpenHelpCenter = { pushOverlay(OverlayRoute.HelpCenter) },
                         onOpenRewards = { pushOverlay(OverlayRoute.Reward) },
-                        onOpenCeoAgentPanel = {
-                            if (mainVm.isCeo) pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.AGENT_MANAGEMENT))
-                        },
+                        onOpenCeoAgentPanel = {},
                         onNotify = mainVm::notify,
                         onBack = ::popOverlay,
                         rankConfig = agentRankConfig,
@@ -1119,15 +1316,27 @@ private fun AuthenticatedLalaApp(
                             profile?.let { senderProf ->
                                 commissionVm.sendDirectCoins(senderProf, receiverUid, receiverName, coins)
                             }
-                        }
+                        },
+                        policy = activePlatformPolicy,
+                        hostViolations = agencyHostViolations
                     )
                 }
                 OverlayRoute.AgentRanking -> AgentRankingScreen(agents = approvedAgents, onBack = ::popOverlay)
-                OverlayRoute.CoinsTrading -> CoinsTradingScreen(
-                    effectiveCoins = effectiveCoins,
-                    effectivePoints = effectivePoints,
-                    transactions = walletTx,
-                    onExchange = mainVm::requestCoinExchange,
+                OverlayRoute.CoinsTrading -> TieredExchangeCenterScreen(
+                    profile = profile,
+                    availableGems = effectivePoints,
+                    availableCoins = effectiveCoins,
+                    policy = activePlatformPolicy,
+                    exchangeHistory = myExchangeHistory,
+                    walletTransactions = walletTx,
+                    onExecuteExchange = { gemsAmt, targetWallet ->
+                        policyVm.executeTieredExchange(
+                            userName = profile?.displayName ?: "Creator",
+                            gemsAmount = gemsAmt,
+                            targetWalletType = targetWallet
+                        )
+                    },
+                    onOpenDiamondWallet = { pushOverlay(OverlayRoute.HostDiamondWallet) },
                     onBack = ::popOverlay
                 )
                 OverlayRoute.HelpCenter -> HelpCenterFlowScreen(
@@ -1185,37 +1394,6 @@ private fun AuthenticatedLalaApp(
                     onCopyMessage = mainVm::notify,
                     onBack = ::popOverlay
                 )
-                OverlayRoute.CeoControlRoom -> CeoLuxuryTheme {
-                    CeoControlRoomScreen(
-                        tickets = ceoTickets,
-                        activeTicketMessages = activeTicketMsgs,
-                        withdrawals = ceoWithdrawals,
-                        agents = approvedAgents,
-                        reports = safetyReports,
-                        onOpenTicketChat = mainVm::openTicketChat,
-                        onSendTicketReply = mainVm::sendTicketReply,
-                        onResolveTicket = { id -> mainVm.resolveOrRateTicket(id, "solved") },
-                        onReviewWithdrawal = mainVm::ceoApproveWithdrawal,
-                        onReviewAgent = { agUid, st -> mainVm.ceoReviewAgent(agUid, st) },
-                        onResolveReport = mainVm::ceoResolveReport,
-                        onBack = ::popOverlay
-                    )
-                }
-                OverlayRoute.EnterpriseDashboard -> CEOSuperAdminDashboard(
-                    isCeo = enterpriseVm.isCeo,
-                    myStaffRole = myStaffRole,
-                    kpis = ceoKpis,
-                    selectedTimeframe = selectedTimeframe,
-                    onSelectTimeframe = enterpriseVm::selectTimeframe,
-                    onOpenDestination = { dest ->
-                        if (dest == EnterpriseDestination.SUPPORT_DESK) {
-                            pushOverlay(OverlayRoute.CeoControlRoom)
-                        } else {
-                            pushOverlay(OverlayRoute.EnterpriseModule(dest))
-                        }
-                    },
-                    onBack = ::popOverlay
-                )
                 OverlayRoute.HostDiamondWallet -> HostDiamondWalletScreen(
                     profile = profile,
                     diamondLedger = myDiamondLedger,
@@ -1224,9 +1402,23 @@ private fun AuthenticatedLalaApp(
                     onRequestWithdrawal = { amount, method, hint ->
                         mainVm.submitWithdrawal(amount, method, hint, appSettings.minWithdrawalPoints.coerceAtLeast(100).toLong())
                     },
-                    onBack = ::popOverlay
+                    onBack = ::popOverlay,
+                    policy = activePlatformPolicy,
+                    walletTransactions = walletTx,
+                    onSubmitPolicyWithdrawal = { gemsAmt, methodId, currency, account, role ->
+                        policyVm.submitPolicyWithdrawal(
+                            userName = profile?.displayName ?: "Creator",
+                            gemsAmount = gemsAmt,
+                            paymentMethodId = methodId,
+                            currencyCode = currency,
+                            accountDetails = account,
+                            roleType = role
+                        )
+                    },
+                    onOpenExchangeCenter = { pushOverlay(OverlayRoute.CoinsTrading) }
                 )
-                is OverlayRoute.EnterpriseModule -> if (topOverlay.dest == EnterpriseDestination.HOST_PORTAL) {
+                OverlayRoute.HostPortal -> {
+                    val myHostRemovals by agentVm.myHostRemovalRequests.collectAsStateWithLifecycle()
                     HostPortalScreen(
                         hostRecord = myHostRecord,
                         myRewards = myRewards,
@@ -1234,412 +1426,37 @@ private fun AuthenticatedLalaApp(
                         onRequestHostRemoval = agentVm::hostRequestRemoval,
                         onGoLive = { pushOverlay(OverlayRoute.GoLive(startParty = false)) },
                         onOpenDiamondWallet = { pushOverlay(OverlayRoute.HostDiamondWallet) },
+                        onBack = ::popOverlay,
+                        policy = activePlatformPolicy,
+                        hostViolations = myHostViolations,
+                        onOpenTaskCenter = { pushOverlay(OverlayRoute.Reward) }
+                    )
+                }
+                OverlayRoute.CoinSellerPortal -> {
+                    val coinRecharges by enterpriseVm.coinRecharges.collectAsStateWithLifecycle()
+                    val lastTransferReceipt by enterpriseVm.lastTransferReceipt.collectAsStateWithLifecycle()
+                    CoinSellerPortalScreen(
+                        seller = myCoinSeller,
+                        officialSellers = officialCoinSellers,
+                        lookupUser = lookupUser,
+                        recharges = coinRecharges,
+                        lastTransferReceipt = lastTransferReceipt,
+                        onDismissReceipt = enterpriseVm::clearLastTransferReceipt,
+                        onLookupUser = enterpriseVm::searchTargetUser,
+                        onRechargeUser = { u, amt, pkg, note ->
+                            enterpriseVm.transferCoinsAsSeller(u, amt, pkg, note)
+                        },
                         onBack = ::popOverlay
                     )
-                } else CeoLuxuryTheme {
-                    when (topOverlay.dest) {
-                        EnterpriseDestination.GLOBAL_USER_SEARCH -> CeoGlobalUserSearchScreen(
-                            query = globalSearchQuery,
-                            results = globalSearchResults,
-                            selected360 = selectedUser360,
-                            isLoading360 = user360Loading,
-                            onQueryChange = enterpriseVm::updateGlobalSearchQuery,
-                            onDirectLookup = enterpriseVm::inspectUser360ByQuery,
-                            onInspectUser = enterpriseVm::inspectUser360,
-                            onClear360 = enterpriseVm::clearUser360,
-                            onQuickAddUserCoins = { u, amt, note ->
-                                enterpriseVm.adjustUserCoins(u, amt, "add", "CEO Unlimited Credit", note, asCoinSeller = false)
-                            },
-                            onQuickAddSellerStock = { seller, amt, reason ->
-                                enterpriseVm.adjustSellerInventory(seller, amt, "add", reason)
-                            },
-                            onJumpManageCoins = { pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.USERS)) },
-                            onJumpCoinSeller = { pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.COIN_SELLERS_ADMIN)) },
-                            onJumpBadges = { pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.BADGE_FRAME_MANAGEMENT)) },
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.COIN_SELLER_INVENTORY -> CeoCoinSellerInventoryScreen(
-                            sellers = allCoinSellers,
-                            ledger = sellerInventoryLedger,
-                            onAdjustInventory = enterpriseVm::adjustSellerInventory,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.BADGE_FRAME_MANAGEMENT -> CeoBadgeAndFrameManagementScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            users = allUsers,
-                            badgeCatalog = badgeCatalog,
-                            frameCatalog = frameCatalog,
-                            uploadState = badgeUploadState,
-                            onMutateBadgeOrFrame = enterpriseVm::mutateUserBadgeOrFrame,
-                            onSetCoinSellerBadgeOverride = enterpriseVm::setCoinSellerBadgeOverride,
-                            onCreateCustomBadge = enterpriseVm::saveCustomBadge,
-                            onCreateCustomFrame = enterpriseVm::saveCustomFrame,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.TRANSACTION_HISTORY -> CeoTransactionHistoryScreen(
-                            economyLedger = coinEconomyLedger,
-                            recharges = coinRecharges,
-                            diamondLedger = allDiamondLedger,
-                            sellerInventoryLedger = sellerInventoryLedger,
-                            withdrawals = allWithdrawals,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.USERS -> EnterpriseUserManagementScreen(
-                            users = allUsers,
-                            sellers = allCoinSellers,
-                            agencies = allAgencies,
-                            canEditUsers = enterpriseVm.hasPerm(AdminPermission.USER_MANAGEMENT) || enterpriseVm.hasPerm(AdminPermission.MODERATION),
-                            canAdjustCoins = enterpriseVm.hasPerm(AdminPermission.COIN_MANAGEMENT),
-                            isCeo = enterpriseVm.isCeo,
-                            coinAdjustLimit = myStaffRole?.coinAdjustLimit ?: 0L,
-                            inspectedWalletTx = inspectedUserTx,
-                            onInspectWallet = enterpriseVm::inspectUserWallet,
-                            onUpdateUser = enterpriseVm::updateUserProfileAdmin,
-                            onAdjustCoins = { u, amt, dir, pkg, note ->
-                                enterpriseVm.adjustUserCoins(u, amt, dir, pkg, note, asCoinSeller = false)
-                            },
-                            onAdjustAgencyCoins = enterpriseVm::adjustAgencyOwnerCoins,
-                            onAdjustSellerStock = enterpriseVm::adjustSellerInventory,
-                            onOpenAssignItems = { pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.ASSIGN_ITEMS_BY_ID)) },
-                            onOpenTransactionHistory = { pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.TRANSACTION_HISTORY)) },
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.COIN_SELLERS_ADMIN -> EnterpriseCoinSellerManagementScreen(
-                            sellers = allCoinSellers,
-                            users = allUsers,
-                            onAppointOrUpdate = { target, bal, daily, maxTx, comm, active ->
-                                enterpriseVm.appointCoinSeller(target, bal, daily, maxTx, comm, active)
-                            },
-                            onAdjustSellerStock = enterpriseVm::adjustSellerInventory,
-                            onRemoveSeller = enterpriseVm::removeCoinSeller,
-                            onOpenInventory = { pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.COIN_SELLER_INVENTORY)) },
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.COIN_SELLER_PORTAL -> CoinSellerPortalScreen(
-                            seller = myCoinSeller,
-                            officialSellers = officialCoinSellers,
-                            lookupUser = lookupUser,
-                            recharges = coinRecharges,
-                            lastTransferReceipt = lastTransferReceipt,
-                            onDismissReceipt = enterpriseVm::clearLastTransferReceipt,
-                            onLookupUser = enterpriseVm::searchTargetUser,
-                            onRechargeUser = { u, amt, pkg, note ->
-                                enterpriseVm.adjustUserCoins(u, amt, "add", pkg, note, asCoinSeller = true)
-                            },
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.AGENCIES_ADMIN -> EnterpriseAgencyManagementScreen(
-                            agencies = allAgencies,
-                            users = allUsers,
-                            staffRoles = allStaffRoles,
-                            onSaveAgency = enterpriseVm::saveAgency,
-                            onTransferOwnership = enterpriseVm::transferAgencyOwner,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.HOSTS_ADMIN -> EnterpriseHostManagementScreen(
-                            hosts = allHosts,
-                            users = allUsers,
-                            agencies = allAgencies,
-                            onSaveHost = enterpriseVm::saveHostRecord,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.HOST_PORTAL -> Unit
-                        EnterpriseDestination.BD_PORTAL -> BdPortalScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            bdAgencies = bdAgencies,
-                            allAgencies = allAgencies,
-                            myRewards = myRewards,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.LIVE_ROOMS_ADMIN -> EnterpriseLiveRoomsScreen(
-                            rooms = allLiveRooms.ifEmpty { publicRooms },
-                            canModerateRooms = enterpriseVm.hasPerm(AdminPermission.LIVE_ROOM_MANAGEMENT),
-                            canBoostRooms = enterpriseVm.hasPerm(AdminPermission.LIVE_BOOST),
-                            onModerateRoom = enterpriseVm::moderateRoom,
-                            onBoostRoom = enterpriseVm::boostRoom,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.BANNERS_AND_BOOST -> EnterpriseBannersScreen(
-                            banners = allBanners,
-                            uploadState = bannerUploadState,
-                            onDismissUploadState = enterpriseVm::clearBannerUploadState,
-                            onCreateBanner = { title, sub, placement, target, start, end, mediaType, mediaUrl, autoPlay, promoCat, pickedUri, desc, placements, priority, published, audience, thumbUrl ->
-                                enterpriseVm.createBanner(
-                                    title = title,
-                                    subtitle = sub,
-                                    placement = placement,
-                                    actionTarget = target,
-                                    startDate = start,
-                                    endDate = end,
-                                    mediaType = mediaType,
-                                    mediaUrl = mediaUrl,
-                                    autoPlay = autoPlay,
-                                    promoCategory = promoCat,
-                                    pickedImageUri = pickedUri,
-                                    description = desc,
-                                    placements = placements,
-                                    priority = priority,
-                                    published = published,
-                                    targetAudience = audience,
-                                    thumbnailUrl = thumbUrl
-                                )
-                            },
-                            onUpdateBanner = { banner, title, sub, desc, placement, placements, target, start, end, mediaType, mediaUrl, thumbUrl, autoPlay, priority, published, active, audience, pickedUri ->
-                                enterpriseVm.updateBanner(
-                                    banner = banner,
-                                    title = title,
-                                    subtitle = sub,
-                                    description = desc,
-                                    placement = placement,
-                                    placements = placements,
-                                    actionTarget = target,
-                                    startDate = start,
-                                    endDate = end,
-                                    mediaType = mediaType,
-                                    mediaUrl = mediaUrl,
-                                    thumbnailUrl = thumbUrl,
-                                    autoPlay = autoPlay,
-                                    priority = priority,
-                                    published = published,
-                                    active = active,
-                                    targetAudience = audience,
-                                    pickedMediaUri = pickedUri
-                                )
-                            },
-                            onToggleBanner = enterpriseVm::toggleBanner,
-                            onTogglePublished = enterpriseVm::setBannerPublished,
-                            onReorderPriority = enterpriseVm::reorderBannerPriority,
-                            onDeleteBanner = enterpriseVm::deleteBanner,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.ADMINS_AND_PERMISSIONS -> EnterpriseAdminPermissionsScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            currentUid = enterpriseVm.uid,
-                            staffRoles = allStaffRoles,
-                            users = allUsers,
-                            onSaveStaffRole = enterpriseVm::saveStaffPermissions,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.REWARDS_AND_FINANCE -> EnterpriseRewardsAndFinanceScreen(
-                            rewards = rewardsPayouts,
-                            withdrawals = allWithdrawals,
-                            recharges = coinRecharges,
-                            users = allUsers,
-                            canManageRewards = enterpriseVm.hasPerm(AdminPermission.REWARDS_MANAGEMENT),
-                            canManageWithdrawals = enterpriseVm.hasPerm(AdminPermission.WITHDRAWAL_MANAGEMENT),
-                            onCreateReward = enterpriseVm::createReward,
-                            onUpdateRewardStatus = enterpriseVm::setRewardStatus,
-                            onUpdateWithdrawalStatus = enterpriseVm::setWithdrawalStatus,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.APP_SETTINGS -> EnterpriseAppSettingsScreen(
-                            settings = appSettings,
-                            onSave = enterpriseVm::saveGlobalAppSettings,
-                            onBack = ::popOverlay,
-                            legalPolicy = legalPolicies,
-                            onSaveLegalPolicy = { cfg -> enterpriseVm.saveLegalPolicies(cfg) },
-                            onOpenPolicyManagement = {
-                                pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.POLICY_MANAGEMENT))
-                            },
-                            migrationProgress = mediaMigrationProgress,
-                            onStartMediaMigration = { resume -> enterpriseVm.startCloudMediaMigration(resume) },
-                            onResetMediaMigration = enterpriseVm::resetMediaMigrationCheckpoint
-                        )
-                        EnterpriseDestination.POLICY_MANAGEMENT -> CeoPolicyManagementScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            legalPolicy = legalPolicies,
-                            policyAuditLogs = auditLogs.filter { it.actionType == "legal_policy_update" },
-                            isPublishing = policyPublishing,
-                            onPublishPolicy = enterpriseVm::saveLegalPolicies,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.OFFICIAL_ANNOUNCEMENTS -> CeoAnnouncementsScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            announcements = ceoOfficialAnnouncements,
-                            isPublishing = announcementPublishing,
-                            onPublish = enterpriseVm::publishOfficialAnnouncement,
-                            onDelete = enterpriseVm::deleteOfficialAnnouncement,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.AUDIT_LOGS -> EnterpriseAuditLogsScreen(
-                            logs = auditLogs,
-                            adminAuditLogs = adminAuditLogs,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.GIFT_AND_ECONOMY -> CeoGiftAndEconomyScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            appSettings = appSettings,
-                            socialVm = socialVm,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.SUPPORT_DESK -> CeoControlRoomScreen(
-                            tickets = ceoTickets,
-                            activeTicketMessages = activeTicketMsgs,
-                            withdrawals = ceoWithdrawals,
-                            agents = approvedAgents,
-                            reports = safetyReports,
-                            onOpenTicketChat = mainVm::openTicketChat,
-                            onSendTicketReply = mainVm::sendTicketReply,
-                            onResolveTicket = { id -> mainVm.resolveOrRateTicket(id, "solved") },
-                            onReviewWithdrawal = mainVm::ceoApproveWithdrawal,
-                            onReviewAgent = { agUid, st -> mainVm.ceoReviewAgent(agUid, st) },
-                            onResolveReport = mainVm::ceoResolveReport,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.SEAT_MONITORING -> CeoSeatMonitoringScreen(
-                            vm = enterpriseVm,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.LEVEL_MANAGEMENT -> CeoLevelManagerScreen(
-                            vm = enterpriseVm,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.VIP_MANAGEMENT -> CeoVipManagerScreen(
-                            vm = enterpriseVm,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.AGENT_MANAGEMENT -> CeoAgentManagementScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            allUsers = allUsers,
-                            allAgencies = allAgencies,
-                            allHosts = allHosts,
-                            agentVm = agentVm,
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.COMMISSION_CONTROL -> com.example.ui.enterprise.CeoCommissionControlScreen(
-                            viewModel = commissionVm,
-                            isCeo = enterpriseVm.isCeo,
-                            adminName = profile?.displayName ?: "CEO",
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.FRAME_CREATOR,
-                        EnterpriseDestination.ENTRY_ANIMATION_MANAGER,
-                        EnterpriseDestination.VIRTUAL_ITEMS_LIBRARY,
-                        EnterpriseDestination.VIRTUAL_STORE_ADMIN,
-                        EnterpriseDestination.PRICE_DURATION_SETTINGS -> com.example.ui.enterprise.CeoVirtualItemCreatorScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            actorName = profile?.displayName ?: "CEO",
-                            allItems = vAllAdminItems,
-                            uploadState = vUploadState,
-                            busy = vBusy,
-                            initialTab = when (topOverlay.dest) {
-                                EnterpriseDestination.VIRTUAL_ITEMS_LIBRARY -> 1
-                                EnterpriseDestination.VIRTUAL_STORE_ADMIN,
-                                EnterpriseDestination.PRICE_DURATION_SETTINGS -> 2
-                                else -> 0
-                            },
-                            initialType = if (topOverlay.dest == EnterpriseDestination.ENTRY_ANIMATION_MANAGER) {
-                                com.example.data.virtualstore.VirtualItemType.ENTRY_ANIMATION
-                            } else {
-                                com.example.data.virtualstore.VirtualItemType.PROFILE_FRAME
-                            },
-                            onCreateItem = { name, desc, type, cat, uri, directUrl, pos, scale, ox, oy, animMs, visMs, entryPos, textEff, showId, showNick, sound, roles, rooms, opts, feat, lim, newArr, pop, pub ->
-                                virtualStoreVm.createVirtualItem(
-                                    actorName = profile?.displayName ?: "CEO",
-                                    name = name,
-                                    description = desc,
-                                    type = type,
-                                    category = cat,
-                                    pickedUri = uri,
-                                    directAssetUrl = directUrl,
-                                    displayPositions = pos,
-                                    scale = scale,
-                                    offsetX = ox,
-                                    offsetY = oy,
-                                    animationDurationMs = animMs,
-                                    visibilityDurationMs = visMs,
-                                    entryPosition = entryPos,
-                                    textEffect = textEff,
-                                    showUserId = showId,
-                                    showNickname = showNick,
-                                    soundEnabled = sound,
-                                    applicableRoles = roles,
-                                    applicableRoomTypes = rooms,
-                                    durationOptions = opts,
-                                    featured = feat,
-                                    limitedEdition = lim,
-                                    newArrival = newArr,
-                                    popular = pop,
-                                    published = pub
-                                )
-                            },
-                            onUpdateItem = { existing, newName, newDesc, newCat, newScale, newOpts, feat, lim, pop, pub, arch, replUri ->
-                                virtualStoreVm.updateVirtualItem(
-                                    actorName = profile?.displayName ?: "CEO",
-                                    existing = existing,
-                                    newName = newName,
-                                    newDescription = newDesc,
-                                    newCategory = newCat,
-                                    newScale = newScale,
-                                    newDurationOptions = newOpts,
-                                    newFeatured = feat,
-                                    newLimitedEdition = lim,
-                                    newPopular = pop,
-                                    newPublished = pub,
-                                    newArchived = arch,
-                                    replacementImageUri = replUri
-                                )
-                            },
-                            onOpenAssignToUser = {
-                                pushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.ASSIGN_ITEMS_BY_ID))
-                            },
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.ASSIGN_ITEMS_BY_ID -> com.example.ui.enterprise.CeoAssignVirtualItemScreen(
-                            isCeo = enterpriseVm.isCeo,
-                            users = allUsers,
-                            virtualItems = vAllAdminItems,
-                            allAssignments = vAllAssignments,
-                            busy = vBusy,
-                            onAssignItem = { target, item, label, days, isPaid, coins, autoEquip ->
-                                virtualStoreVm.assignItemToUser(
-                                    actorName = profile?.displayName ?: "CEO",
-                                    targetUser = target,
-                                    item = item,
-                                    durationLabel = label,
-                                    durationDays = days,
-                                    isPaidAssignment = isPaid,
-                                    chargeCoins = coins,
-                                    autoEquip = autoEquip
-                                )
-                            },
-                            onExtendAssignment = { asn, addDays ->
-                                virtualStoreVm.extendAssignment(profile?.displayName ?: "CEO", asn, addDays)
-                            },
-                            onRevokeAssignment = { asn, reason ->
-                                virtualStoreVm.revokeAssignment(profile?.displayName ?: "CEO", asn, reason)
-                            },
-                            onReplaceAssignment = { asn, repl ->
-                                virtualStoreVm.replaceAssignment(profile?.displayName ?: "CEO", asn, repl)
-                            },
-                            onBack = ::popOverlay
-                        )
-                        EnterpriseDestination.FACE_VERIFICATION_ADMIN -> {
-                            LaunchedEffect(Unit) { faceVerifyVm.startCeoObservers() }
-                            val allFaceRequests by faceVerifyVm.ceoAllRequests.collectAsStateWithLifecycle()
-                            val allFaceLogs by faceVerifyVm.ceoLogs.collectAsStateWithLifecycle()
-                            val faceCeoBusy by faceVerifyVm.ceoActionBusy.collectAsStateWithLifecycle()
-                            val faceCeoBanner by faceVerifyVm.bannerMessage.collectAsStateWithLifecycle()
-                            CeoFaceVerificationAdminScreen(
-                                isCeo = enterpriseVm.isCeo,
-                                requests = allFaceRequests,
-                                logs = allFaceLogs,
-                                busy = faceCeoBusy,
-                                bannerMessage = faceCeoBanner,
-                                onDismissBanner = faceVerifyVm::clearBannerMessage,
-                                onApprove = { req, note ->
-                                    faceVerifyVm.ceoApprove(req, profile?.displayName ?: "CEO", note)
-                                },
-                                onRejectAndBlock = { req, note ->
-                                    faceVerifyVm.ceoRejectAndBlock(req, profile?.displayName ?: "CEO", note)
-                                },
-                                onSuspendAccount = { req, reason ->
-                                    faceVerifyVm.ceoSuspendSuspiciousAccount(req, profile?.displayName ?: "CEO", reason)
-                                },
-                                onBack = ::popOverlay
-                            )
-                        }
-                    }
+                }
+                OverlayRoute.BdPortal -> {
+                    val bdAgencies by enterpriseVm.bdAgencies.collectAsStateWithLifecycle()
+                    BdPortalScreen(
+                        bdAgencies = bdAgencies,
+                        myRewards = myRewards,
+                        onBack = ::popOverlay,
+                        policy = activePlatformPolicy
+                    )
                 }
                 OverlayRoute.FaceVerification -> {
                     val faceUiState by faceVerifyVm.uiState.collectAsStateWithLifecycle()
@@ -1682,12 +1499,15 @@ private fun AuthenticatedLalaApp(
                             onReportUser = { target -> mainVm.submitSafetyReport("user", target.userId, "Reported from Social Network", target.displayName) }
                         )
                     } else {
-                        popOverlay()
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
                 OverlayRoute.MyAgency -> {
                     val me = profile
                     if (me != null) {
+                        val myAgencyRemovals by agentVm.myAgencyRemovalRequests.collectAsStateWithLifecycle()
                         MyAgencyHubScreen(
                             myProfile = me,
                             myOwnAgency = myAgent,
@@ -1699,7 +1519,9 @@ private fun AuthenticatedLalaApp(
                             onOpenFullAgentCenter = { pushOverlay(OverlayRoute.AgentCenter("Make Money")) }
                         )
                     } else {
-                        popOverlay()
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
                 is OverlayRoute.GiftCenter -> {
@@ -1713,7 +1535,9 @@ private fun AuthenticatedLalaApp(
                             onBack = ::popOverlay
                         )
                     } else {
-                        popOverlay()
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
                 OverlayRoute.CallHistory -> CallHistoryScreen(
@@ -1773,7 +1597,9 @@ private fun AuthenticatedLalaApp(
                             onPurchaseEntryEffect = mainVm::purchaseEntryEffect
                         )
                     } else {
-                        popOverlay()
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
             }
@@ -1862,7 +1688,9 @@ private fun AuthenticatedLalaApp(
                                     levelConfig = levelConfig,
                                     giftCatalog = giftCatalog,
                                     onSelectTab = { currentTab = it },
-                                    onPushOverlay = ::pushOverlay
+                                    onPushOverlay = ::pushOverlay,
+                                    pendingOpenConvId = pendingOpenConvId,
+                                    onConsumedPendingOpenConv = { pendingOpenConvId = null }
                                 )
                             }
                         }
@@ -1943,7 +1771,9 @@ private fun AuthenticatedLalaApp(
                                     levelConfig = levelConfig,
                                     giftCatalog = giftCatalog,
                                     onSelectTab = { currentTab = it },
-                                    onPushOverlay = ::pushOverlay
+                                    onPushOverlay = ::pushOverlay,
+                                    pendingOpenConvId = pendingOpenConvId,
+                                    onConsumedPendingOpenConv = { pendingOpenConvId = null }
                                 )
                             }
                         }
@@ -1983,11 +1813,10 @@ private fun AuthenticatedLalaApp(
             )
         }
 
-        // Global Cloud Storage Upload Progress & Status Banner (covers Avatar, Cover, Photo Wall, Moments, Chat, Banners, Announcements)
+        // Global Cloud Storage Upload Progress & Status Banner (covers Avatar, Cover, Photo Wall, Moments, Chat)
         val activeUploadState = when {
             socialMediaUploadState !is MediaUploadState.Idle -> socialMediaUploadState
             coverUploadState !is MediaUploadState.Idle -> coverUploadState
-            bannerUploadState !is MediaUploadState.Idle -> bannerUploadState
             else -> MediaUploadState.Idle
         }
         LaunchedEffect(activeUploadState) {
@@ -1995,7 +1824,6 @@ private fun AuthenticatedLalaApp(
                 kotlinx.coroutines.delay(2400)
                 socialVm.clearMediaUploadState()
                 mainVm.clearCoverUploadState()
-                enterpriseVm.clearBannerUploadState()
             }
         }
         if (activeUploadState !is MediaUploadState.Idle) {
@@ -2004,7 +1832,6 @@ private fun AuthenticatedLalaApp(
                 onDismiss = {
                     socialVm.clearMediaUploadState()
                     mainVm.clearCoverUploadState()
-                    enterpriseVm.clearBannerUploadState()
                 },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -2048,6 +1875,25 @@ private fun AuthenticatedLalaApp(
                 .statusBarsPadding()
         )
 
+        // Phase 3: Global Smart Internet Connection Banner (No Internet / Reconnecting Live / Back Online)
+        SmartConnectivityBanner(
+            connectivity = connectivityState,
+            hasActiveLiveSession = topOverlay is OverlayRoute.LiveRoomView || minimizedLiveSession != null,
+            onRetry = mainVm::retryConnectionNow,
+            onClearRestoredNotice = mainVm::clearConnectivityRestoredNotice,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+        )
+
+        // Phase 1 FCM: Floating Foreground Push Notification Banner
+        ForegroundPushBanner(
+            payload = activeForegroundPush,
+            onOpen = { navigateFromNotification(it) },
+            onDismiss = { activeForegroundPush = null },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+
         // Global Snackbar Host above all screens
         SnackbarHost(
             hostState = snackbarHostState,
@@ -2087,7 +1933,9 @@ private fun MainTabContent(
     levelConfig: LevelConfig,
     giftCatalog: List<com.example.data.GiftCenterItem>,
     onSelectTab: (MainTab) -> Unit,
-    onPushOverlay: (OverlayRoute) -> Unit
+    onPushOverlay: (OverlayRoute) -> Unit,
+    pendingOpenConvId: String? = null,
+    onConsumedPendingOpenConv: () -> Unit = {}
 ) {
     val toggleFollowAction: (com.example.data.PublicProfile) -> Unit = { target ->
         val me = profile
@@ -2261,19 +2109,21 @@ private fun MainTabContent(
             onCreateGroupChat = mainVm::createGroupChat,
             onOpenConversation = mainVm::openConversation,
             onSendDirectMessage = { conv, text -> mainVm.sendDirectMessage(conv, text) },
-            onSendRichMessage = { conv, text, type, uri ->
+            onSendRichMessage = { conv, text, type, uri, durationSec ->
                 socialVm.sendRichMessage(
                     convId = conv.id,
                     participantUids = conv.participantUids,
                     senderName = profile?.displayName ?: "Creator",
                     text = text,
                     msgType = type,
-                    pickedMediaUri = uri
+                    pickedMediaUri = uri,
+                    audioDurationSec = durationSec
                 )
             },
             onDeleteMessage = socialVm::deleteMessage,
             onTypingChanged = socialVm::setTyping,
-            onMarkRead = { conv -> socialVm.markRead(conv.id, conv.participantUids) },
+            onMarkDelivered = socialVm::markDelivered,
+            onMarkRead = { conv, unreadIds -> socialVm.markRead(conv.id, conv.participantUids, unreadIds) },
             onStartAudioCall = { peerUid, peerName ->
                 val me = profile
                 if (me != null && appSettings.callsEnabled) socialVm.initiateCall(me, peerUid, peerName, "audio")
@@ -2297,7 +2147,9 @@ private fun MainTabContent(
                     else -> onPushOverlay(OverlayRoute.GiftCenter())
                 }
             },
-            onOpenHelpCenter = { onPushOverlay(OverlayRoute.HelpCenter) }
+            onOpenHelpCenter = { onPushOverlay(OverlayRoute.HelpCenter) },
+            initialOpenConvId = pendingOpenConvId,
+            onConsumedInitialOpenConv = onConsumedPendingOpenConv
         )
 
         MainTab.ME -> ProfileScreen(
@@ -2342,11 +2194,9 @@ private fun MainTabContent(
                     ProfileDestination.HELP_CENTER -> onPushOverlay(OverlayRoute.HelpCenter)
                     ProfileDestination.WATCH_HISTORY -> onPushOverlay(OverlayRoute.WatchHistory)
                     ProfileDestination.BAG -> onPushOverlay(OverlayRoute.Bag)
-                    ProfileDestination.CEO_CONTROL_ROOM -> if (mainVm.isCeo) onPushOverlay(OverlayRoute.CeoControlRoom)
-                    ProfileDestination.ENTERPRISE_DASHBOARD -> onPushOverlay(OverlayRoute.EnterpriseDashboard)
-                    ProfileDestination.COIN_SELLER_PORTAL -> onPushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.COIN_SELLER_PORTAL))
-                    ProfileDestination.BD_PORTAL -> onPushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.BD_PORTAL))
-                    ProfileDestination.HOST_PORTAL -> onPushOverlay(OverlayRoute.EnterpriseModule(EnterpriseDestination.HOST_PORTAL))
+                    ProfileDestination.COIN_SELLER_PORTAL -> onPushOverlay(OverlayRoute.CoinSellerPortal)
+                    ProfileDestination.BD_PORTAL -> onPushOverlay(OverlayRoute.BdPortal)
+                    ProfileDestination.HOST_PORTAL -> onPushOverlay(OverlayRoute.HostPortal)
                     ProfileDestination.SOCIAL_HUB -> onPushOverlay(OverlayRoute.SocialHub(initialTab = 0))
                     ProfileDestination.MY_AGENCY -> onPushOverlay(OverlayRoute.MyAgency)
                     ProfileDestination.GIFT_CENTER -> onPushOverlay(OverlayRoute.GiftCenter())

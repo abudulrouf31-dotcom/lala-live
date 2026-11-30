@@ -293,19 +293,31 @@ export function GlobalUserSearchPage() {
                   <StatusPill status={selected.accountStatus || selected.status} />
                 </div>
 
-                <div className="mt-3 grid grid-cols-3 gap-2 border-t border-white/8 pt-3">
+                <div className="mt-3 grid grid-cols-2 gap-2 border-t border-white/8 pt-3 sm:grid-cols-4">
                   <div>
                     <div className="text-[10px] text-zinc-500">Coins</div>
                     <div className="font-mono-num font-bold text-[#F5C451]">{formatNumber(selected.coinsBalance)}</div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-zinc-500">Diamonds</div>
+                    <div className="text-[10px] text-zinc-500">Gems (Avail)</div>
                     <div className="font-mono-num font-bold text-sky-300">{formatNumber(selected.withdrawalDiamonds)}</div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-zinc-500">Face Status</div>
-                    <div className="font-semibold uppercase text-emerald-300">{selected.faceVerificationStatus}</div>
+                    <div className="text-[10px] text-zinc-500">Lifetime Earnings</div>
+                    <div className="font-mono-num font-bold text-emerald-300">{formatNumber(selected.totalEarnedDiamonds)} 💎</div>
                   </div>
+                  <div>
+                    <div className="text-[10px] text-zinc-500">Withdrawal Pts</div>
+                    <div className="font-mono-num font-bold text-amber-300">
+                      ${(selected.withdrawalDiamonds / 10_000).toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-2.5 flex flex-wrap gap-2 border-t border-white/8 pt-2.5 text-[10px] text-zinc-400">
+                  <span>Pending Hold: <strong className="font-mono-num text-amber-200">{formatNumber(selected.pendingWithdrawalDiamonds)} 💎</strong></span>
+                  <span>• Face: <strong className="uppercase text-emerald-300">{selected.faceVerificationStatus}</strong></span>
+                  {selected.agencyName && <span>• Agency: <strong className="text-[#FFE6A3]">{selected.agencyName}</strong></span>}
+                  {selected.coinSellerActive && <span>• Coin Seller: <strong className="text-[#F5C451]">{selected.coinSellerCode || "Active"}</strong></span>}
                 </div>
               </div>
 

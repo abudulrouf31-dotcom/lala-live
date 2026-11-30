@@ -406,6 +406,7 @@ data class DirectMessage(
     val text: String = "",
     val msgType: String = "text", // text, voice, image, video, sticker
     val mediaUri: String? = null,
+    val audioDurationSec: Int = 0,
     val deliveryStatus: String = "sent", // sent, delivered, read
     @ServerTimestamp val createdAt: Timestamp? = null
 )

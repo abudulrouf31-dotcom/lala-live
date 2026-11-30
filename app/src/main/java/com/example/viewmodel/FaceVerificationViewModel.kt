@@ -87,18 +87,14 @@ class FaceVerificationViewModel(application: Application) : AndroidViewModel(app
     val bannerMessage: StateFlow<String?> = _bannerMessage.asStateFlow()
 
     private var userRequestsJob: Job? = null
+    private var ceoRequestsJob: Job? = null
+    private var ceoLogsJob: Job? = null
+    private var userObserverStarted = false
     private var ceoJobsStarted = false
 
-    init {
-        if (uid.isNotBlank()) {
-            startUserObserver()
-        }
-        if (isCeo) {
-            startCeoObservers()
-        }
-    }
-
-    private fun startUserObserver() {
+    fun ensureUserObserverStarted() {
+        if (uid.isBlank() || userObserverStarted) return
+        userObserverStarted = true
         userRequestsJob?.cancel()
         userRequestsJob = viewModelScope.launch {
             repo.observeMyRequests(uid)
@@ -114,7 +110,8 @@ class FaceVerificationViewModel(application: Application) : AndroidViewModel(app
     fun startCeoObservers() {
         if (!isCeo || ceoJobsStarted) return
         ceoJobsStarted = true
-        viewModelScope.launch {
+        ceoRequestsJob?.cancel()
+        ceoRequestsJob = viewModelScope.launch {
             repo.observeAllRequestsForCeo()
                 .catch { e ->
                     if (e is CancellationException) throw e

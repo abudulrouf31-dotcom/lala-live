@@ -13,6 +13,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +107,9 @@ class FirebaseMediaRepository(context: Context) {
                 sourceType = "upload",
                 onProgress = { uploadFraction -> onProgress(0.20f + (uploadFraction * 0.78f)) }
             )
+        } catch (oom: OutOfMemoryError) {
+            Log.e(TAG, "Image upload OOM for folder=${folder.categoryKey}", oom)
+            Result.failure(Exception("This image is too large for device memory. Please choose a smaller photo."))
         } catch (e: Exception) {
             Log.e(TAG, "Image upload failed for folder=${folder.categoryKey}", e)
             Result.failure(Exception(friendlyStorageError(e), e))
@@ -137,28 +141,222 @@ class FirebaseMediaRepository(context: Context) {
             }
             val valid = validation as MediaValidationResult.Valid
 
-            val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            val sha256 = computeSha256FromUriStreaming(uri)
                 ?: return@withContext Result.failure(IllegalStateException("Unable to read selected video."))
 
-            uploadPreparedBytes(
-                bytes = bytes,
-                mimeType = valid.normalizedMimeType,
-                extension = valid.extension,
-                width = 0,
-                height = 0,
+            val scopeKey = ownerUid
+            val assetId = MediaStorageEngine.buildAssetDocumentId(folder, scopeKey, sha256)
+            val storagePath = MediaStorageEngine.buildStoragePath(
                 folder = folder,
                 ownerUid = ownerUid,
-                secondaryScopeId = secondaryScopeId,
+                sha256 = sha256,
+                extension = valid.extension,
+                secondaryScopeId = secondaryScopeId
+            )
+
+            // Duplicate Upload Prevention: reuse existing Cloud Storage URL if same video was already uploaded
+            val existingDoc = runCatching {
+                db.collection(MEDIA_ASSETS_COLLECTION).document(assetId).get().await()
+            }.getOrNull()
+            if (existingDoc != null && existingDoc.exists()) {
+                val existingRecord = existingDoc.toObject(
+                    MediaAssetRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                if (existingRecord != null && MediaStorageEngine.isRemoteHttpsUrl(existingRecord.downloadUrl)) {
+                    onProgress(1f)
+                    return@withContext Result.success(UploadedMediaResult(record = existingRecord, deduplicated = true))
+                }
+            }
+
+            val storageRef = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(valid.normalizedMimeType)
+                .setCacheControl("public, max-age=31536000, immutable")
+                .setCustomMetadata("ownerUid", ownerUid)
+                .setCustomMetadata("category", folder.categoryKey)
+                .setCustomMetadata("sha256", sha256)
+                .build()
+
+            onProgress(0.12f)
+            val uploadTask = storageRef.putFile(uri, metadata)
+            uploadTask.addOnProgressListener { snapshot ->
+                val total = snapshot.totalByteCount
+                if (total > 0L) {
+                    val frac = (snapshot.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 0.96f)
+                    onProgress(0.12f + (frac * 0.85f))
+                }
+            }
+            uploadTask.await()
+            val downloadUrl = storageRef.downloadUrl.await().toString()
+            if (!MediaStorageEngine.isRemoteHttpsUrl(downloadUrl)) {
+                return@withContext Result.failure(IllegalStateException("Video upload succeeded but returned an invalid URL."))
+            }
+
+            val record = MediaAssetRecord(
+                assetId = assetId,
+                ownerUid = ownerUid,
+                category = folder.categoryKey,
+                storagePath = storagePath,
+                downloadUrl = downloadUrl,
+                contentType = valid.normalizedMimeType,
+                sizeBytes = fileSize.coerceAtLeast(0L),
+                width = 0,
+                height = 0,
+                sha256 = sha256,
+                sourceType = "upload",
                 linkedCollection = linkedCollection,
                 linkedDocId = linkedDocId,
-                linkedField = linkedField,
-                sourceType = "upload",
-                onProgress = { uploadFraction -> onProgress(0.15f + (uploadFraction * 0.83f)) }
+                linkedField = linkedField
             )
+            runCatching {
+                db.collection(MEDIA_ASSETS_COLLECTION).document(assetId).set(
+                    mapOf(
+                        "assetId" to record.assetId,
+                        "ownerUid" to record.ownerUid,
+                        "category" to record.category,
+                        "storagePath" to record.storagePath,
+                        "downloadUrl" to record.downloadUrl,
+                        "contentType" to record.contentType,
+                        "sizeBytes" to record.sizeBytes,
+                        "width" to 0,
+                        "height" to 0,
+                        "sha256" to record.sha256,
+                        "sourceType" to record.sourceType,
+                        "linkedCollection" to record.linkedCollection,
+                        "linkedDocId" to record.linkedDocId,
+                        "linkedField" to record.linkedField,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            }
+            onProgress(1f)
+            Result.success(UploadedMediaResult(record = record, deduplicated = false))
+        } catch (oom: OutOfMemoryError) {
+            Log.e(TAG, "Video upload OOM for folder=${folder.categoryKey}", oom)
+            Result.failure(Exception("This video is too large for device memory. Please pick a shorter or compressed video."))
         } catch (e: Exception) {
             Log.e(TAG, "Video upload failed for folder=${folder.categoryKey}", e)
             Result.failure(Exception(friendlyStorageError(e), e))
         }
+    }
+
+    /**
+     * Streams a recorded `.m4a` voice note directly to Firebase Cloud Storage under
+     * `chats/{convId}/{ownerUid}/voice_{assetId}.m4a` (max 10 MB) without loading bytes into RAM.
+     */
+    suspend fun uploadVoiceNote(
+        uri: Uri,
+        convId: String,
+        ownerUidOverride: String? = null,
+        onProgress: (Float) -> Unit = {}
+    ): Result<UploadedMediaResult> = withContext(Dispatchers.IO) {
+        val ownerUid = ownerUidOverride?.takeIf { it.isNotBlank() }
+            ?: auth.currentUser?.uid
+            ?: return@withContext Result.failure(IllegalStateException("Please sign in to upload voice notes."))
+        try {
+            val maxBytes = 10L * 1024L * 1024L
+            val (_, queriedSize) = queryUriMetadata(uri)
+            val fileSize = if (queriedSize > 0L) queriedSize else readStreamSize(uri)
+            if (fileSize <= 0L) {
+                return@withContext Result.failure(IllegalArgumentException("Recorded voice note is empty."))
+            }
+            if (fileSize > maxBytes) {
+                return@withContext Result.failure(IllegalArgumentException("Voice note exceeds 10 MB limit."))
+            }
+
+            onProgress(0.08f)
+            val safeConv = convId.replace(Regex("[^a-zA-Z0-9_-]"), "").ifBlank { "direct" }.take(64)
+            val sha256 = computeSha256FromUriStreaming(uri)
+                ?: java.util.UUID.randomUUID().toString().replace("-", "")
+            val assetId = MediaStorageEngine.buildAssetDocumentId(MediaFolder.CHAT_MEDIA, ownerUid, sha256)
+            val storagePath = "chats/$safeConv/$ownerUid/voice_${sha256.take(16)}.m4a"
+            val storageRef = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType("audio/mp4")
+                .setCacheControl("public, max-age=31536000, immutable")
+                .setCustomMetadata("ownerUid", ownerUid)
+                .setCustomMetadata("category", MediaFolder.CHAT_MEDIA.categoryKey)
+                .setCustomMetadata("sha256", sha256)
+                .build()
+
+            onProgress(0.15f)
+            val uploadTask = storageRef.putFile(uri, metadata)
+            uploadTask.addOnProgressListener { snapshot ->
+                val total = snapshot.totalByteCount
+                if (total > 0L) {
+                    val frac = (snapshot.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 0.96f)
+                    onProgress(0.15f + (frac * 0.82f))
+                }
+            }
+            uploadTask.await()
+            val downloadUrl = storageRef.downloadUrl.await().toString()
+            if (!MediaStorageEngine.isRemoteHttpsUrl(downloadUrl)) {
+                return@withContext Result.failure(IllegalStateException("Voice upload returned an invalid URL."))
+            }
+
+            val record = MediaAssetRecord(
+                assetId = assetId,
+                ownerUid = ownerUid,
+                category = MediaFolder.CHAT_MEDIA.categoryKey,
+                storagePath = storagePath,
+                downloadUrl = downloadUrl,
+                contentType = "audio/mp4",
+                sizeBytes = fileSize,
+                width = 0,
+                height = 0,
+                sha256 = sha256,
+                sourceType = "upload",
+                linkedCollection = "conversations/$safeConv/messages",
+                linkedDocId = "",
+                linkedField = "mediaUri"
+            )
+            runCatching {
+                db.collection(MEDIA_ASSETS_COLLECTION).document(assetId).set(
+                    mapOf(
+                        "assetId" to record.assetId,
+                        "ownerUid" to record.ownerUid,
+                        "category" to record.category,
+                        "storagePath" to record.storagePath,
+                        "downloadUrl" to record.downloadUrl,
+                        "contentType" to record.contentType,
+                        "sizeBytes" to record.sizeBytes,
+                        "width" to 0,
+                        "height" to 0,
+                        "sha256" to record.sha256,
+                        "sourceType" to record.sourceType,
+                        "linkedCollection" to record.linkedCollection,
+                        "linkedDocId" to record.linkedDocId,
+                        "linkedField" to record.linkedField,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            }
+            onProgress(1f)
+            Result.success(UploadedMediaResult(record = record, deduplicated = false))
+        } catch (e: Exception) {
+            Log.e(TAG, "Voice note upload failed for conv=$convId", e)
+            Result.failure(Exception(friendlyStorageError(e), e))
+        }
+    }
+
+    private fun computeSha256FromUriStreaming(uri: Uri): String? {
+        return runCatching {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    digest.update(buffer, 0, read)
+                }
+            } ?: return null
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
     }
 
     /**
@@ -206,6 +404,9 @@ class FirebaseMediaRepository(context: Context) {
                 sourceType = sourceType,
                 onProgress = onProgress
             )
+        } catch (oom: OutOfMemoryError) {
+            Log.e(TAG, "Raw bytes upload OOM for folder=${folder.categoryKey}", oom)
+            Result.failure(Exception("Image is too large for device memory. Please pick a smaller image."))
         } catch (e: Exception) {
             Log.e(TAG, "Raw bytes upload failed for folder=${folder.categoryKey}", e)
             Result.failure(Exception(friendlyStorageError(e), e))
@@ -585,38 +786,40 @@ class FirebaseMediaRepository(context: Context) {
             }
         }
 
-        // 2. Fallback path: read stream bytes safely once (works even on single-use Photo Picker URIs
-        //    and avoids the inJustDecodeBounds == null pitfall).
+        // 2. Memory-safe two-pass BitmapFactory stream decode BEFORE loading raw bytes into RAM
+        val safeStreamBitmap = com.example.core.SafeBitmapLoader.decodeSoftwareBitmapFromUri(
+            context = appContext,
+            uri = uri,
+            maxEdgePx = folder.maxEdgePx
+        )
+        if (safeStreamBitmap != null) {
+            return compressBitmapForFolder(safeStreamBitmap, folder)
+        }
+
+        // 3. Final fallback: bounded stream byte read (strictly capped to folder.maxRawInputBytes to prevent OOM)
         val rawBytes = runCatching {
-            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                val maxAllowed = folder.maxRawInputBytes.coerceAtMost(12L * 1024L * 1024L)
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxAllowed) {
+                        return@use null
+                    }
+                    baos.write(buf, 0, read)
+                }
+                baos.toByteArray()
+            }
         }.getOrNull()
         if (rawBytes != null && rawBytes.isNotEmpty()) {
             return decodeAndCompressBytes(rawBytes, folder)
         }
 
-        // 3. Final fallback via direct BitmapFactory stream decode
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val boundsStream = appContext.contentResolver.openInputStream(uri)
-            ?: return Result.failure(IllegalStateException("Unable to read selected image."))
-        boundsStream.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
-
-        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
-            return Result.failure(IllegalArgumentException("File is not a valid JPG, PNG, WebP, or HEIC image."))
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = MediaStorageEngine.computeInSampleSize(
-                boundsOpts.outWidth,
-                boundsOpts.outHeight,
-                folder.maxEdgePx
-            )
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val sampled = appContext.contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, decodeOpts)
-        } ?: return Result.failure(IllegalStateException("Failed to decode selected image."))
-
-        return compressBitmapForFolder(sampled, folder)
+        return Result.failure(IllegalArgumentException("Unable to read selected image. Please pick a JPG, PNG, WebP, or HEIC photo."))
     }
 
     private fun decodeAndCompressBytes(rawBytes: ByteArray, folder: MediaFolder): Result<PreparedImage> {

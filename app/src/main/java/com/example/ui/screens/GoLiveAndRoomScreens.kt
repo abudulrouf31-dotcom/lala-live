@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -53,11 +54,15 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.*
+import com.example.data.live.GoLiveReadinessGate
+import com.example.data.live.GoLiveReadinessResult
 import com.example.data.live.LiveRoomLifecycleEngine
 import com.example.data.live.NetworkQualityLevel
 import com.example.data.live.SeatInvitation
 import com.example.live.music.LiveMusicTrack
 import com.example.live.music.LiveMusicUiState
+import com.example.live.network.ConnectivityUiState
+import com.example.live.zego.ZegoBeautySettings
 import com.example.live.zego.ZegoSessionUiState
 import com.example.ui.components.*
 import com.example.ui.social.AnimatedGiftEffectOverlay
@@ -94,19 +99,33 @@ fun GoLiveSetupScreen(
     initialPartyMode: Boolean = false,
     profile: UserProfile? = null,
     dailyCoverUploadsUsed: Int = 0,
+    zegoState: ZegoSessionUiState = ZegoSessionUiState(),
+    beautySettings: ZegoBeautySettings = zegoState.beautySettings,
+    onUpdateBeautySettings: (ZegoBeautySettings) -> Unit = {},
+    onBindZegoPreLivePreview: (TextureView, Boolean) -> Unit = { _, _ -> },
+    onStopZegoPreLivePreview: (TextureView?) -> Unit = {},
+    onSwitchZegoCamera: (Boolean) -> Unit = {},
     onUploadCoverPhoto: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
     onScheduleEvent: (title: String, category: String, whenLabel: String) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
     onOpenRanking: () -> Unit,
+    onOpenFaceVerification: () -> Unit = {},
+    onOpenEditProfile: () -> Unit = {},
     onLaunchConfigured: (LiveLaunchConfig) -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    val handleSafeBack = {
+        onStopZegoPreLivePreview(null)
+        onBack()
+    }
+    BackHandler(onBack = handleSafeBack)
     val context = LocalContext.current
 
     var isPartyMode by remember { mutableStateOf(initialPartyMode) }
     var partySubMode by remember { mutableStateOf("voice") } // "video" | "voice"
     var seatCount by remember { mutableIntStateOf(6) }
-    var streamQuality by remember { mutableStateOf("HD 720p") }
+    var streamQuality by remember(zegoState.telemetry.userTargetPreset) {
+        mutableStateOf(zegoState.telemetry.userTargetPreset)
+    }
     var title by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Chatting") }
     var privateRoom by remember { mutableStateOf(false) }
@@ -121,11 +140,19 @@ fun GoLiveSetupScreen(
     var coverMode by remember { mutableStateOf("professional") }
     var coverUri by remember(profile?.coverUri) { mutableStateOf(profile?.coverUri) }
     var uploadsUsed by remember(dailyCoverUploadsUsed) { mutableIntStateOf(dailyCoverUploadsUsed) }
-    var beautyLevel by remember { mutableIntStateOf(2) }
     var useFrontCamera by remember { mutableStateOf(true) }
 
     var showCoverPolicyScreen by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
+    var showBeautyStudioSheet by remember { mutableStateOf(false) }
+    var readinessWarning by remember { mutableStateOf<String?>(null) }
+
+    val readiness = remember(profile, coverUri) {
+        GoLiveReadinessGate.evaluate(profile = profile, selectedCoverUri = coverUri)
+    }
+    LaunchedEffect(readiness.canGoLive) {
+        if (readiness.canGoLive) readinessWarning = null
+    }
 
     var hasCameraPerm by remember {
         mutableStateOf(
@@ -140,7 +167,7 @@ fun GoLiveSetupScreen(
 
     if (showCoverPolicyScreen) {
         LivePhotoPolicyScreen(
-            currentCoverUri = coverUri ?: profile?.avatarUri,
+            currentCoverUri = coverUri?.takeIf { it.isNotBlank() },
             coverMode = coverMode,
             dailyUploadsUsed = uploadsUsed,
             onCoverModeChange = { coverMode = it },
@@ -156,15 +183,23 @@ fun GoLiveSetupScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(LalaLuxuryColors.StageAbyss)) {
-        // Backdrop: CameraX in Video Live / Video Party, Cosmic Concert Stage in Voice Party
+        // Backdrop: Real ZEGOCLOUD GPU Beauty Camera Preview when configured, CameraX fallback if unconfigured
         if ((!isPartyMode || partySubMode == "video") && hasCameraPerm) {
-            LiveCameraSurface(useFrontCamera = useFrontCamera, modifier = Modifier.fillMaxSize())
+            if (zegoState.isConfigured) {
+                ZegoLocalPreviewSurface(
+                    onBindView = { view -> onBindZegoPreLivePreview(view, useFrontCamera) },
+                    onUnbindView = { view -> onStopZegoPreLivePreview(view) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                LiveCameraSurface(useFrontCamera = useFrontCamera, modifier = Modifier.fillMaxSize())
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xB8140533), Color(0x4D1D0845), Color(0xE80C0420))
+                            listOf(Color(0xA6140533), Color(0x381D0845), Color(0xDE0C0420))
                         )
                     )
             )
@@ -180,8 +215,13 @@ fun GoLiveSetupScreen(
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar + Setup Card + Hourly Task + Income Ranking Banner
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Top bar + Setup Card + Readiness Checklist + Income Ranking Banner
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -190,7 +230,7 @@ fun GoLiveSetupScreen(
                     LalaGlassCircleIconButton(
                         icon = Icons.Default.Close,
                         contentDescription = "Close Go Live",
-                        onClick = onBack,
+                        onClick = handleSafeBack,
                         modifier = Modifier.testTag("go_live_close_button")
                     )
                     LalaCrownedLogoMark(showLiveRibbon = true, compact = true)
@@ -217,7 +257,13 @@ fun GoLiveSetupScreen(
                             LalaGlassCircleIconButton(
                                 icon = Icons.Default.Cameraswitch,
                                 contentDescription = "Flip Camera",
-                                onClick = { useFrontCamera = !useFrontCamera }
+                                onClick = {
+                                    val nextFront = !useFrontCamera
+                                    useFrontCamera = nextFront
+                                    if (zegoState.isConfigured) {
+                                        onSwitchZegoCamera(nextFront)
+                                    }
+                                }
                             )
                         }
                         LalaGlassCircleIconButton(
@@ -252,7 +298,7 @@ fun GoLiveSetupScreen(
                                     .clickable { showCoverPolicyScreen = true }
                                     .testTag("go_live_change_cover_box")
                             ) {
-                                val previewImg = coverUri ?: profile?.avatarUri
+                                val previewImg = coverUri?.takeIf { it.isNotBlank() }
                                 val decodedPreview = remember(previewImg) { resolveLalaImageModel(previewImg) }
                                 if (decodedPreview != null) {
                                     AsyncImage(
@@ -262,8 +308,18 @@ fun GoLiveSetupScreen(
                                         contentScale = ContentScale.Crop
                                     )
                                 } else {
-                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Default.Person, contentDescription = null, tint = Color.White.copy(alpha = 0.78f), modifier = Modifier.size(28.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(0xFF3A124C)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.AddPhotoAlternate,
+                                            contentDescription = "Add Required Live Cover",
+                                            tint = LalaLuxuryColors.GoldBright,
+                                            modifier = Modifier.size(26.dp)
+                                        )
                                     }
                                 }
                                 Box(
@@ -274,7 +330,14 @@ fun GoLiveSetupScreen(
                                         .padding(vertical = 2.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("Change\nCover", fontSize = 9.sp, lineHeight = 10.sp, color = LalaLuxuryColors.GoldBright, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                                    Text(
+                                        if (decodedPreview != null) "Change\nCover" else "Add Cover\nRequired",
+                                        fontSize = 8.5.sp,
+                                        lineHeight = 9.5.sp,
+                                        color = if (decodedPreview != null) LalaLuxuryColors.GoldBright else Color(0xFFFF9E9E),
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
 
@@ -413,6 +476,15 @@ fun GoLiveSetupScreen(
                         LalaCrownArtwork(modifier = Modifier.size(30.dp))
                     }
                 }
+
+                // Mandatory Go Live Readiness Gate Card (Face Verification + Profile Photo + Live Cover Photo)
+                GoLiveReadinessChecklistCard(
+                    readiness = readiness,
+                    warningMessage = readinessWarning,
+                    onVerifyFace = onOpenFaceVerification,
+                    onUploadProfilePhoto = onOpenEditProfile,
+                    onUploadCoverPhoto = { showCoverPolicyScreen = true }
+                )
             }
 
             // Bottom Controls: Video|Voice + Seat Layout Grid (Party) OR Beauty + Go Live + More + Live|Party Switcher
@@ -517,38 +589,61 @@ fun GoLiveSetupScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    if (!isPartyMode) {
+                    if (!isPartyMode || partySubMode == "video") {
+                        val beautyActive = beautySettings.toEffectiveParams().active
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(50.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x99240A54))
-                                .border(1.dp, Color(0x88C89CFF), CircleShape)
-                                .clickable { beautyLevel = (beautyLevel + 1) % 4 }
+                                .background(if (beautyActive) Color(0xCC4C1D95) else Color(0x99240A54))
+                                .border(
+                                    1.2.dp,
+                                    if (beautyActive) LalaLuxuryColors.GoldBright else Color(0x88C89CFF),
+                                    CircleShape
+                                )
+                                .clickable { showBeautyStudioSheet = true }
                                 .testTag("go_live_beauty_btn"),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    Icons.Default.AutoFixHigh,
-                                    contentDescription = "Beauty filter",
-                                    tint = if (beautyLevel > 0) LalaLuxuryColors.GoldBright else Color.White,
+                                    Icons.Default.FaceRetouchingNatural,
+                                    contentDescription = "Open Zego Beauty Studio",
+                                    tint = if (beautyActive) LalaLuxuryColors.GoldBright else Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = if (beautyLevel == 0) "Off" else "Lv.$beautyLevel",
-                                    fontSize = 8.sp,
-                                    color = Color.White
+                                    text = if (beautyActive) "Beauty" else "Off",
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1
                                 )
                             }
                         }
                     } else {
-                        Spacer(Modifier.size(48.dp))
+                        Spacer(Modifier.size(50.dp))
                     }
 
+                    val remainingSteps = 3 - readiness.completedCount
                     LalaRoyalGradientPillButton(
-                        text = if (isPartyMode) "Hold A Party" else "Go Live",
+                        text = if (!readiness.canGoLive) {
+                            "Complete $remainingSteps Step${if (remainingSteps == 1) "" else "s"} to Go Live"
+                        } else if (isPartyMode) {
+                            "Hold A Party"
+                        } else {
+                            "Go Live"
+                        },
                         onClick = {
+                            if (!readiness.canGoLive) {
+                                readinessWarning = readiness.blockingMessage
+                                when {
+                                    !readiness.hasFaceVerification -> onOpenFaceVerification()
+                                    !readiness.hasProfilePhoto -> onOpenEditProfile()
+                                    !readiness.hasCoverPhoto -> showCoverPolicyScreen = true
+                                }
+                                return@LalaRoyalGradientPillButton
+                            }
                             val finalTitle = title.trim().ifEmpty {
                                 if (isPartyMode) "$category Party Lounge" else "$category Live Stage"
                             }
@@ -575,8 +670,8 @@ fun GoLiveSetupScreen(
                             )
                         },
                         height = 52.dp,
-                        fontSize = 16.sp,
-                        borderColor = LalaLuxuryColors.GoldBright,
+                        fontSize = if (readiness.canGoLive) 16.sp else 13.5.sp,
+                        borderColor = if (readiness.canGoLive) LalaLuxuryColors.GoldBright else Color(0xFFFF7A7A),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("go_live_start_button")
@@ -662,6 +757,211 @@ fun GoLiveSetupScreen(
             onDismiss = { showMoreSheet = false }
         )
     }
+
+    if (showBeautyStudioSheet) {
+        ZegoBeautyStudioSheet(
+            settings = beautySettings,
+            isZegoConfigured = zegoState.isConfigured,
+            effectsEnvReady = zegoState.effectsEnvReady,
+            onUpdateSettings = onUpdateBeautySettings,
+            onDismiss = { showBeautyStudioSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun GoLiveReadinessChecklistCard(
+    readiness: GoLiveReadinessResult,
+    warningMessage: String?,
+    onVerifyFace: () -> Unit,
+    onUploadProfilePhoto: () -> Unit,
+    onUploadCoverPhoto: () -> Unit
+) {
+    if (readiness.canGoLive) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xAA0C2E26),
+            border = BorderStroke(1.dp, Color(0xAA34D399)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("go_live_readiness_verified_badge")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    Icons.Default.VerifiedUser,
+                    contentDescription = "Ready to Go Live",
+                    tint = Color(0xFF34D399),
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Face Verified • Profile Photo • Live Cover Ready",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFD1FAE5)
+                )
+            }
+        }
+        return
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = Color(0xD920083F),
+        border = BorderStroke(1.2.dp, Color(0xCCFF8A65)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("go_live_readiness_checklist_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = "Go Live Locked",
+                        tint = LalaLuxuryColors.GoldBright,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Required Before Going Live",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = LalaLuxuryColors.GoldBright
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0x44FF7A7A)
+                ) {
+                    Text(
+                        text = "${readiness.completedCount}/3 Done",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFFD6D6),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (!warningMessage.isNullOrBlank()) {
+                Text(
+                    text = warningMessage,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    color = Color(0xFFFFB4B4),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            GoLiveRequirementRow(
+                title = "Face Verification",
+                subtitle = if (readiness.hasFaceVerification) "Blue Tick verified" else "Verify your face to unlock live",
+                completed = readiness.hasFaceVerification,
+                actionLabel = "Verify",
+                actionTag = "go_live_req_face_btn",
+                onAction = onVerifyFace
+            )
+            GoLiveRequirementRow(
+                title = "Profile Photo",
+                subtitle = if (readiness.hasProfilePhoto) "Profile avatar uploaded" else "Upload a clear profile photo",
+                completed = readiness.hasProfilePhoto,
+                actionLabel = "Add Photo",
+                actionTag = "go_live_req_avatar_btn",
+                onAction = onUploadProfilePhoto
+            )
+            GoLiveRequirementRow(
+                title = "Live Cover Photo",
+                subtitle = if (readiness.hasCoverPhoto) "Live cover photo set" else "Upload your live cover photo",
+                completed = readiness.hasCoverPhoto,
+                actionLabel = "Add Cover",
+                actionTag = "go_live_req_cover_btn",
+                onAction = onUploadCoverPhoto
+            )
+        }
+    }
+}
+
+@Composable
+private fun GoLiveRequirementRow(
+    title: String,
+    subtitle: String,
+    completed: Boolean,
+    actionLabel: String,
+    actionTag: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (completed) Color(0x3310B981) else Color(0x33FFFFFF))
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(
+            imageVector = if (completed) Icons.Default.CheckCircle else Icons.Default.Warning,
+            contentDescription = if (completed) "$title completed" else "$title required",
+            tint = if (completed) Color(0xFF34D399) else Color(0xFFFFB74D),
+            modifier = Modifier.size(18.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                fontSize = 10.sp,
+                color = if (completed) Color(0xFFA7F3D0) else Color.White.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (completed) {
+            Text(
+                text = "Done",
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = Color(0xFF34D399)
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = LalaLuxuryColors.GoldBright,
+                modifier = Modifier
+                    .clickable(onClick = onAction)
+                    .testTag(actionTag)
+            ) {
+                Text(
+                    text = actionLabel,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF210742),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
 }
 
 // --- MODULE 12: PARTY LIVE & VIDEO LIVE ROOM SCREEN (All Poppo Overlays, Seats, PK & Tools) ---
@@ -735,6 +1035,10 @@ fun LiveRoomScreen(
     onDeleteRoomMessage: (messageId: String) -> Unit = {},
     onUpdateRoomAnnouncement: (String) -> Unit = {},
     onBlockUserInRoom: (targetUid: String, targetName: String) -> Unit = { _, _ -> },
+    connectivityState: ConnectivityUiState = ConnectivityUiState(),
+    onUpdateBeautySettings: (ZegoBeautySettings) -> Unit = {},
+    onAutoStreamQualityChange: (Boolean) -> Unit = {},
+    onReconnectLiveNow: () -> Unit = {},
     onReportRoom: () -> Unit,
     onEndOrLeave: (durationSeconds: Int) -> Unit
 ) {
@@ -755,6 +1059,9 @@ fun LiveRoomScreen(
     var opponentAudioMuted by remember { mutableStateOf(false) }
     var isRecording by remember { mutableStateOf(false) }
     var showExitOrMinimizeDialog by remember { mutableStateOf(false) }
+    var confirmEndLiveArmed by remember { mutableStateOf(false) }
+    var showBeautyStudioSheet by remember { mutableStateOf(false) }
+    var showTelemetrySheet by remember { mutableStateOf(false) }
     var showMusicStudioSheet by remember { mutableStateOf(false) }
     var showAnnouncementDialog by remember { mutableStateOf(false) }
     var announcementDraft by remember(room.announcementText) { mutableStateOf(room.announcementText.orEmpty()) }
@@ -1138,16 +1445,10 @@ fun LiveRoomScreen(
                 }
             }
 
-            // --- TOP HUD ROW 2 (UNIFIED TOP STATUS BAR): Hour • HD/Quality • Zego ON • Timer • Wish • ID ---
+            // --- TOP HUD ROW 2 (UNIFIED TOP STATUS BAR): Hour • Smart Quality/Ping • Zego ON • Timer • Wish • ID ---
             val mins = elapsedSeconds / 60
             val secs = elapsedSeconds % 60
             val pct = ((mins * 100) / 60).coerceIn(0, 100)
-            val netBg = when (networkQuality) {
-                NetworkQualityLevel.EXCELLENT -> Color(0x9910B981)
-                NetworkQualityLevel.GOOD -> Color(0x993B82F6)
-                NetworkQualityLevel.FAIR -> Color(0x99F59E0B)
-                NetworkQualityLevel.RECONNECTING -> Color(0x99EF4444)
-            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1156,7 +1457,12 @@ fun LiveRoomScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 HudMiniChip(text = "🪙 Hour", bg = Color(0x73000000)) { onOpenFeatureRoute("ranking") }
-                HudMiniChip(text = "📶 HD • ${networkQuality.label}", bg = netBg) {}
+                LiveNetworkTelemetryChip(
+                    connectivity = connectivityState,
+                    zegoState = zegoState,
+                    networkQuality = networkQuality,
+                    onClick = { showTelemetrySheet = true }
+                )
                 ZegoRtcStatusChip(zegoState = zegoState)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -1198,6 +1504,33 @@ fun LiveRoomScreen(
                 }
                 if (isRecording) {
                     HudMiniChip(text = "● REC", bg = Color(0xCCDC2626)) { isRecording = false }
+                }
+            }
+
+            // Adaptive network optimization / recovery notice chip (auto-appears on weak link or recovery)
+            zegoState.telemetry.adaptiveNotice?.takeIf { it.isNotBlank() }?.let { notice ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xB3161B33),
+                    border = BorderStroke(0.8.dp, Color(0x8838BDF8)),
+                    modifier = Modifier
+                        .clickable { showTelemetrySheet = true }
+                        .testTag("live_adaptive_network_notice")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Default.AutoGraph, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(13.dp))
+                        Text(
+                            text = notice,
+                            fontSize = 10.sp,
+                            color = Color(0xFFE0F2FE),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -1673,6 +2006,18 @@ fun LiveRoomScreen(
                         Text("PK", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
                     }
 
+                    // Real ZEGOCLOUD GPU Beauty Studio Button (Video Host & Seated Video Co-Host)
+                    if ((isHost || mySeat != null) && (!isPartyRoom || room.videoParty)) {
+                        val beautyActive = zegoState.beautySettings.toEffectiveParams().active
+                        BottomActionCircle(
+                            icon = Icons.Default.FaceRetouchingNatural,
+                            contentDesc = "Zego Beauty Filters",
+                            bg = if (beautyActive) Color(0xCCBE185D) else Color(0x8821084A),
+                            testTagName = "live_bar_beauty_btn",
+                            onClick = { showBeautyStudioSheet = true }
+                        )
+                    }
+
                     // Mic, Audio & Quality Studio Button
                     BottomActionCircle(
                         icon = Icons.Default.Tune,
@@ -2072,17 +2417,57 @@ fun LiveRoomScreen(
         )
     }
 
-    // Minimize vs End/Leave Confirmation Dialog
+    if (showBeautyStudioSheet) {
+        ZegoBeautyStudioSheet(
+            settings = zegoState.beautySettings,
+            isZegoConfigured = zegoState.isConfigured,
+            effectsEnvReady = zegoState.effectsEnvReady,
+            onUpdateSettings = onUpdateBeautySettings,
+            onDismiss = { showBeautyStudioSheet = false }
+        )
+    }
+
+    if (showTelemetrySheet) {
+        LiveNetworkTelemetrySheet(
+            connectivity = connectivityState,
+            zegoState = zegoState,
+            canAdjustVideoQuality = isHost || (mySeat != null && room.videoParty),
+            onToggleAutoQuality = onAutoStreamQualityChange,
+            onSelectVideoQuality = onVideoQualityChange,
+            onReconnectNow = {
+                onReconnectLiveNow()
+                showTelemetrySheet = false
+            },
+            onDismiss = { showTelemetrySheet = false }
+        )
+    }
+
+    // Minimize vs End/Leave Confirmation Dialog (with accidental live termination protection for hosts)
     if (showExitOrMinimizeDialog) {
+        val requireTwoStepConfirm = isHost && (elapsedSeconds >= 15 || room.pkActive)
         AlertDialog(
-            onDismissRequest = { showExitOrMinimizeDialog = false },
-            title = { Text(if (isHost) "Minimize or End Live?" else "Minimize or Leave Room?") },
+            onDismissRequest = {
+                showExitOrMinimizeDialog = false
+                confirmEndLiveArmed = false
+            },
+            title = {
+                Text(
+                    when {
+                        isHost && confirmEndLiveArmed -> "Confirm End Broadcast?"
+                        isHost -> "Minimize or End Live?"
+                        else -> "Minimize or Leave Room?"
+                    }
+                )
+            },
             text = {
                 Text(
-                    if (isHost) {
-                        "Minimize to keep your broadcast, mic, and seat active in the floating mini player while you browse LALA LIVE, or end the live session."
-                    } else {
-                        "Minimize to stay in the room and keep your active seat in the floating mini player, or leave the room now."
+                    when {
+                        isHost && confirmEndLiveArmed ->
+                            "Are you sure you want to end \"${room.title}\" for all ${room.viewerCount.coerceAtLeast(1)} viewer(s)? Tap Minimize instead if you want to keep streaming in the background."
+                        isHost ->
+                            "Minimize to keep your broadcast, beauty, mic, and foreground service active while you browse or switch apps — or end the live session."
+                        else ->
+                            "Minimize to stay in the room and keep your active seat in the floating mini player, or leave the room now."
                     }
                 )
             },
@@ -2090,6 +2475,7 @@ fun LiveRoomScreen(
                 Button(
                     onClick = {
                         showExitOrMinimizeDialog = false
+                        confirmEndLiveArmed = false
                         onMinimize(cameraEnabled, mySeat?.muted ?: hostSeat?.muted ?: false, useFrontCamera, elapsedSeconds)
                     },
                     modifier = Modifier.testTag("dialog_minimize_live_btn")
@@ -2099,15 +2485,31 @@ fun LiveRoomScreen(
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = { showExitOrMinimizeDialog = false }) { Text("Cancel") }
+                    TextButton(onClick = {
+                        showExitOrMinimizeDialog = false
+                        confirmEndLiveArmed = false
+                    }) { Text("Cancel") }
                     TextButton(
                         onClick = {
-                            showExitOrMinimizeDialog = false
-                            onEndOrLeave(elapsedSeconds)
+                            if (requireTwoStepConfirm && !confirmEndLiveArmed) {
+                                confirmEndLiveArmed = true
+                            } else {
+                                showExitOrMinimizeDialog = false
+                                confirmEndLiveArmed = false
+                                onEndOrLeave(elapsedSeconds)
+                            }
                         },
                         modifier = Modifier.testTag("dialog_end_leave_live_btn")
                     ) {
-                        Text(if (isHost) "End Live" else "Leave", color = Color(0xFFEF4444))
+                        Text(
+                            text = when {
+                                isHost && confirmEndLiveArmed -> "Confirm End"
+                                isHost -> "End Live"
+                                else -> "Leave"
+                            },
+                            color = Color(0xFFEF4444),
+                            fontWeight = if (confirmEndLiveArmed) FontWeight.ExtraBold else FontWeight.SemiBold
+                        )
                     }
                 }
             }

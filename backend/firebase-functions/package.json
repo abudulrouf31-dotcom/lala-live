@@ -7,7 +7,7 @@
     "node": "20"
   },
   "scripts": {
-    "test": "node --test settlement.test.js"
+    "test": "node --test settlement.test.js notifications.test.js policy.test.js"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0",

@@ -76,19 +76,31 @@ class VirtualStoreViewModel(application: Application) : AndroidViewModel(applica
                     .collect { _myCollection.value = it }
             }
         }
-        if (isAdmin && !boundAdmin) {
-            boundAdmin = true
-            adminItemsJob?.cancel()
-            adminAssignmentsJob?.cancel()
-            adminItemsJob = viewModelScope.launch {
-                com.example.core.ResilientFlow.run { repo.observeAllVirtualItems().resilient("vstore_admin_items", emptyList()) }
-                    .collect { _allVirtualItems.value = it }
-            }
-            adminAssignmentsJob = viewModelScope.launch {
-                com.example.core.ResilientFlow.run { repo.observeAllAssignments().resilient("vstore_admin_assign", emptyList()) }
-                    .collect { _allAssignments.value = it }
-            }
+        // Keep CEO global admin virtual-store & assignments listeners lazy until Admin Store opens
+        if (!isAdmin && boundAdmin) {
+            pauseAdminStreams()
         }
+    }
+
+    fun ensureAdminStreamsStarted() {
+        if (boundAdmin || boundUid.isNullOrBlank()) return
+        boundAdmin = true
+        adminItemsJob?.cancel()
+        adminAssignmentsJob?.cancel()
+        adminItemsJob = viewModelScope.launch {
+            com.example.core.ResilientFlow.run { repo.observeAllVirtualItems().resilient("vstore_admin_items", emptyList()) }
+                .collect { _allVirtualItems.value = it }
+        }
+        adminAssignmentsJob = viewModelScope.launch {
+            com.example.core.ResilientFlow.run { repo.observeAllAssignments().resilient("vstore_admin_assign", emptyList()) }
+                .collect { _allAssignments.value = it }
+        }
+    }
+
+    fun pauseAdminStreams() {
+        boundAdmin = false
+        adminItemsJob?.cancel(); adminItemsJob = null
+        adminAssignmentsJob?.cancel(); adminAssignmentsJob = null
     }
 
     fun clearToast() {

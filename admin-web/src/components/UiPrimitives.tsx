@@ -81,13 +81,15 @@ export function StatTile({
 export function StatusPill({ status }: { status: string }) {
   const s = String(status || "unknown").toLowerCase();
   let cls = "bg-zinc-800 text-zinc-300 border-zinc-700";
-  if (["active", "approved", "verified", "paid", "completed", "credited", "live"].includes(s)) {
+  if (["active", "approved", "verified", "paid", "completed", "credited", "live", "resolved", "financial"].includes(s)) {
     cls = "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
   } else if (["pending", "open", "muted", "review"].includes(s)) {
     cls = "bg-amber-500/15 text-amber-300 border-amber-500/30";
+  } else if (["reviewed"].includes(s)) {
+    cls = "bg-sky-500/15 text-sky-300 border-sky-500/30";
   } else if (["banned", "rejected", "blocked", "suspended", "revoked", "reversed"].includes(s)) {
     cls = "bg-rose-500/15 text-rose-300 border-rose-500/30";
-  } else if (["ceo", "admin", "sub_admin", "agent", "host", "coin_seller"].includes(s)) {
+  } else if (["ceo", "super_admin", "admin", "sub_admin", "manager", "agency", "agent", "host", "coin_seller"].includes(s)) {
     cls = "bg-[#F5C451]/15 text-[#FFE6A3] border-[#F5C451]/35";
   }
   return (

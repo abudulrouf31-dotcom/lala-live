@@ -44,9 +44,10 @@ class LiveSessionForegroundService : Service() {
                 val isParty = intent?.getBooleanExtra(EXTRA_IS_PARTY, false) == true
                 val cameraOn = intent?.getBooleanExtra(EXTRA_CAMERA_ON, false) == true
                 val micMuted = intent?.getBooleanExtra(EXTRA_MIC_MUTED, false) == true
+                val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)?.trim().orEmpty()
 
                 ensureChannel()
-                val notification = buildNotification(roomTitle, hostName, isHost, isParty, micMuted)
+                val notification = buildNotification(roomTitle, hostName, isHost, isParty, micMuted, statusText)
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     val fgsType = resolveForegroundServiceType(isHost, cameraOn, micMuted)
@@ -54,14 +55,20 @@ class LiveSessionForegroundService : Service() {
                         startForeground(NOTIFICATION_ID, notification, fgsType)
                     } catch (_: SecurityException) {
                         // Graceful fallback to mediaPlayback if OS revokes camera/mic while backgrounded
-                        startForeground(
-                            NOTIFICATION_ID,
-                            notification,
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                        )
+                        runCatching {
+                            startForeground(
+                                NOTIFICATION_ID,
+                                notification,
+                                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                            )
+                        }
+                    } catch (_: IllegalStateException) {
+                        // Android 12+ ForegroundServiceStartNotAllowedException when app is already backgrounded
+                        stopSelf()
+                        return START_NOT_STICKY
                     }
                 } else {
-                    startForeground(NOTIFICATION_ID, notification)
+                    runCatching { startForeground(NOTIFICATION_ID, notification) }
                 }
             }
         }
@@ -109,7 +116,8 @@ class LiveSessionForegroundService : Service() {
         hostName: String,
         isHost: Boolean,
         isParty: Boolean,
-        micMuted: Boolean
+        micMuted: Boolean,
+        statusText: String = ""
     ): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -133,11 +141,16 @@ class LiveSessionForegroundService : Service() {
         } else {
             ""
         }
+        val subtitle = if (statusText.isNotBlank()) {
+            "$statusText • Host: $hostName — Tap to return"
+        } else {
+            "Host: $hostName$micStatus — Tap to return to stage"
+        }
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("$roleLabel: $roomTitle")
-            .setContentText("Host: $hostName$micStatus — Tap to return to stage")
+            .setContentText(subtitle)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -160,6 +173,7 @@ class LiveSessionForegroundService : Service() {
         const val EXTRA_IS_PARTY = "extra_is_party"
         const val EXTRA_CAMERA_ON = "extra_camera_on"
         const val EXTRA_MIC_MUTED = "extra_mic_muted"
+        const val EXTRA_STATUS_TEXT = "extra_status_text"
         const val EXTRA_RESTORE_LIVE_ROOM = "extra_restore_live_room"
 
         fun startOrUpdate(
@@ -169,7 +183,8 @@ class LiveSessionForegroundService : Service() {
             isHost: Boolean,
             isParty: Boolean,
             cameraOn: Boolean,
-            micMuted: Boolean
+            micMuted: Boolean,
+            statusText: String = ""
         ) {
             runCatching {
                 val intent = Intent(context, LiveSessionForegroundService::class.java).apply {
@@ -180,6 +195,7 @@ class LiveSessionForegroundService : Service() {
                     putExtra(EXTRA_IS_PARTY, isParty)
                     putExtra(EXTRA_CAMERA_ON, cameraOn)
                     putExtra(EXTRA_MIC_MUTED, micMuted)
+                    putExtra(EXTRA_STATUS_TEXT, statusText)
                 }
                 ContextCompat.startForegroundService(context, intent)
             }
