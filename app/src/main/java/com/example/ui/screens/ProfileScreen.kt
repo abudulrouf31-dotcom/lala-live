@@ -1,37 +1,60 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Male
+import androidx.compose.material.icons.filled.Female
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.VolunteerActivism
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -40,19 +63,25 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import androidx.compose.ui.window.Dialog
 import com.example.core.AppPreferences
-import com.example.data.*
+import com.example.data.AgentProfile
+import com.example.data.CoinSeller
+import com.example.data.DefaultLegalPolicies
+import com.example.data.HostRecord
+import com.example.data.LegalPolicyConfig
+import com.example.data.PromoBanner
+import com.example.data.StaffRole
+import com.example.data.UserProfile
 import com.example.data.level.LevelConfig
 import com.example.data.level.LevelProgressionEngine
-import com.example.ui.components.*
+import com.example.ui.components.BlueTickBadge
+import com.example.ui.components.FramedUserAvatar
+import com.example.ui.components.countryFlag
 import com.example.ui.theme.LocalLalaBrand
-import kotlinx.coroutines.delay
+import com.example.ui.theme.lalaScreenCanvasBrush
 import java.text.NumberFormat
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 enum class ProfileDestination {
     SETTINGS, REWARD, RANK, STORE, INVITE, MEDAL_WALL,
@@ -61,22 +90,49 @@ enum class ProfileDestination {
     STREAMER_CENTER, HELP_CENTER, WATCH_HISTORY, GUARDIAN, LEVEL,
     BAG, AUTHENTICATION, FOLLOW_US,
     COIN_SELLER_PORTAL, BD_PORTAL, HOST_PORTAL,
-    SOCIAL_HUB, MY_AGENCY, GIFT_CENTER, CALL_HISTORY, COSMETICS_CENTER
+    SOCIAL_HUB, MY_AGENCY, GIFT_CENTER, CALL_HISTORY, COSMETICS_CENTER,
+    DEVICE_MANAGEMENT, CUSTOMER_SERVICE, FANS_CLUB, GAMES, EVENT_CENTER, SELLING_COINS,
+    ADMIN_PANEL, OWNER_UNLIMITED_COINS, OWNER_CHANGE_ID, PAYROLL
 }
 
-private val MeCanvasBg = LalaLuxuryColors.LavenderCanvas
-private val MeInkDark = LalaLuxuryColors.InkPrimary
-private val MeInkMuted = LalaLuxuryColors.InkMuted
-private val MeDivider = LalaLuxuryColors.LavenderBorder.copy(alpha = 0.7f)
+private enum class ComingSoonFeature(
+    val title: String,
+    val subtitle: String,
+    val detail: String
+) {
+    VIP(
+        title = "VIP Privileges",
+        subtitle = "King of Kings & Royal Tiers",
+        detail = "Official VIP tiers, exclusive entry effects, and royal room privileges are being prepared and will launch soon."
+    ),
+    GUARDIAN(
+        title = "Guardian System",
+        subtitle = "Official Purchasable Room Guardians",
+        detail = "Purchasable Silver, Gold, and Royal Guardian badges with room protection and entry spotlights are coming soon."
+    ),
+    SUPPORT_FUND(
+        title = "Support Fund",
+        subtitle = "Agency & Creator Growth Fund",
+        detail = "The official LALA LIVE Support Fund program for agencies and top hosts is coming soon."
+    )
+}
+
+private val MePrimaryInk: Color
+    @Composable get() = LocalLalaBrand.current.inkPrimary
+private val MeMutedInk: Color
+    @Composable get() = LocalLalaBrand.current.inkMuted
 
 /**
- * Refined, compact & smooth Poppo-style "Me" tab for Lala Live.
- * - Pure numeric ID (no "LL" prefix)
- * - Crisp, readable name, level pills, and slightly spaced metallic VIP badge
- * - Profile completeness alert automatically hides once profile reaches 100%
- * - Smooth pastel Coins (3D star coin) & Points (3D $ coin) cards
- * - Compact gold VIP strip + floating 2x4 icon grid + sleek rounded safety/promo poster
- * - Preserves 100% of CEO Panel, Admin/Manager, Coin Seller, Agency, Host, and Social features.
+ * Clean, silky-smooth reference-matched "Me" tab for LALA LIVE:
+ * - Soft pastel-mist profile header (Avatar + Display Name + Flag/Gender/Wealth/Charm pills + Copyable Numeric ID)
+ * - 4-column social counters (Friends | Follow | Followers | Visitors)
+ * - Gold "King of Kings" VIP banner (Coming Soon)
+ * - Crystal-clear dual Coins (Recharge) & Gems/Points (Withdraw) cards
+ * - Dynamic smooth Promo Banner slot (supports uploaded remote banners + default $27 Invite banner)
+ * - Card 1: 2x4 glossy colorful services (Task, Level, Fans Club, Game, Backpack, Dress Store, Host Center, Event Center)
+ * - Card 2: Business & Agency tools (Agent, Add hosts, Invite agents, Selling coins, Device, Support fund [Coming Soon])
+ * - Card 3: Utility & Support (VIP [Coming Soon], Guardian [Coming Soon], Real person detection -> Face Verification,
+ *           Help & Feedback -> CEO/Admin Panel, Customer Service [24 hours] -> Hired CS Team, Setting)
  */
 @Composable
 fun ProfileScreen(
@@ -91,6 +147,7 @@ fun ProfileScreen(
     myStaffRole: StaffRole? = null,
     myCoinSeller: CoinSeller? = null,
     myHostRecord: HostRecord? = null,
+    myPayrollAgent: com.example.data.payroll.PayrollAgentRecord? = null,
     levelConfig: LevelConfig = LevelConfig(),
     onCopyMessage: (String) -> Unit,
     onUpdateProfile: (String, String, String, String, String) -> Unit,
@@ -102,9 +159,24 @@ fun ProfileScreen(
     onOpenEditData: () -> Unit = {},
     onNavigate: (ProfileDestination) -> Unit
 ) {
-    val brand = LocalLalaBrand.current
+    // Keep signature backwards-compatible with MainActivity.
+    @Suppress("UNUSED_EXPRESSION")
+    legalPolicy; myStaffRole; myHostRecord
+    @Suppress("UNUSED_EXPRESSION")
+    onUpdateProfile; onUploadAvatar; onUploadCover; onUpdatePrivacyAndOnline; onOpenEditData
+
+    val isApprovedAgent = isCeo ||
+        agentProfile?.status.equals("approved", ignoreCase = true) ||
+        profile?.agentActive == true ||
+        profile?.role.equals("agency_owner", ignoreCase = true) ||
+        profile?.role.equals("agent", ignoreCase = true)
+    val isActiveCoinSeller = isCeo ||
+        myCoinSeller?.active == true ||
+        profile?.coinSellerActive == true
+    val isAuthorizedPayroll = isCeo || myPayrollAgent?.active == true
+    val hasJoinedAgency = !profile?.hostAgencyUid.isNullOrBlank()
+
     val clipboard = LocalClipboardManager.current
-    val context = LocalContext.current
     val levelSnapshot = remember(profile?.totalGiftedCoins, levelConfig.thresholds) {
         LevelProgressionEngine.calculateProgress(
             totalGiftedCoins = profile?.totalGiftedCoins ?: 0L,
@@ -112,544 +184,352 @@ fun ProfileScreen(
         )
     }
     val displayUserLevel = maxOf(profile?.userLevel ?: 1, levelSnapshot.level).coerceIn(1, 100)
-    val vipActive = (profile?.vipTier ?: 0) > 0 &&
-        ((profile?.vipExpiresAtMillis ?: 0L) == 0L || (profile?.vipExpiresAtMillis ?: 0L) > System.currentTimeMillis())
-
-    var showQrModal by remember { mutableStateOf(false) }
-    var visitorsPopup by remember { mutableStateOf(false) }
-    var showZeroToleranceReader by remember { mutableStateOf(false) }
-
+    val streamingLevel = (profile?.streamingLevel ?: 1).coerceIn(1, 25)
+    val displayAge = remember(prefs.profileDob) {
+        val yearMatch = Regex("(19\\d{2}|20\\d{2})").find(prefs.profileDob)?.value?.toIntOrNull()
+        val currentYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        if (yearMatch != null && yearMatch in 1940..(currentYear - 18)) {
+            (currentYear - yearMatch).coerceIn(18, 99)
+        } else {
+            24
+        }
+    }
     val displayName = profile?.displayName?.ifBlank { "Lala Creator" } ?: "Lala Creator"
     val numericId = formatPureNumericId(profile?.lalaId)
-    val completeness = calculateProfileCompleteness(profile, prefs)
-    val totalPoints = effectivePoints
-
-    if (showZeroToleranceReader) {
-        LegalPolicyReaderScreen(
-            section = LegalPolicySection.TERMS_OF_SERVICE,
-            policy = legalPolicy,
-            onBack = { showZeroToleranceReader = false }
-        )
-        return
+    val formattedCoins = remember(effectiveCoins) {
+        NumberFormat.getIntegerInstance(Locale.US).format(effectiveCoins)
     }
+    val formattedPoints = remember(effectivePoints) {
+        NumberFormat.getIntegerInstance(Locale.US).format(effectivePoints)
+    }
+
+    var comingSoonFeature by remember { mutableStateOf<ComingSoonFeature?>(null) }
+    var visitorsPopup by remember { mutableStateOf(false) }
+    var levelProgressDialogIsWealth by remember { mutableStateOf<Boolean?>(null) }
+    val brand = LocalLalaBrand.current
+    val canvasBrush = lalaScreenCanvasBrush()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LalaLuxuryColors.LavenderPageBrush),
+            .background(canvasBrush),
         contentAlignment = Alignment.TopCenter
     ) {
+        // Ambient LALA Pro header halo (Obsidian Indigo & Champagne Gold / Alabaster Pearl)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(236.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to brand.accentPrimary.copy(alpha = if (brand.isDark) 0.24f else 0.14f),
+                        0.50f to brand.gold.copy(alpha = if (brand.isDark) 0.08f else 0.06f),
+                        1.0f to Color.Transparent
+                    )
+                )
+        )
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .testTag("profile_me_screen"),
-            contentPadding = PaddingValues(bottom = 96.dp)
+            contentPadding = PaddingValues(bottom = 104.dp)
         ) {
-            // 1. Royal Purple → Electric Magenta Wave Header: "Me" + Crowned LaLa Logo + Share/QR/Settings
-            item {
-                LalaRoyalWaveHeader(bottomCornerRadius = 26.dp) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                text = "Me",
-                                color = Color.White,
-                                fontSize = 23.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .width(34.dp)
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.horizontalGradient(listOf(Color.White, LalaLuxuryColors.GoldBright)))
-                            )
-                        }
-
-                        LalaCrownedLogoMark(compact = true)
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    val shareText = "Follow $displayName (ID: $numericId) on LALA LIVE! Level $displayUserLevel"
-                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_SUBJECT, "LALA LIVE Profile")
-                                        putExtra(Intent.EXTRA_TEXT, shareText)
-                                    }
-                                    runCatching {
-                                        context.startActivity(Intent.createChooser(shareIntent, "Share Profile"))
-                                    }.onFailure {
-                                        clipboard.setText(AnnotatedString(shareText))
-                                        onCopyMessage("Profile link copied to clipboard")
-                                    }
-                                },
-                                modifier = Modifier.size(40.dp).testTag("profile_share_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Share,
-                                    contentDescription = "Share Profile",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(21.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { showQrModal = true },
-                                modifier = Modifier.size(40.dp).testTag("profile_qr_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.QrCodeScanner,
-                                    contentDescription = "QR Scanner",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = { onNavigate(ProfileDestination.SETTINGS) },
-                                modifier = Modifier.size(40.dp).testTag("profile_settings_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Settings,
-                                    contentDescription = "Settings",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 2. Luminous Pearl-Lavender Profile Identity Card (Golden-halo Avatar + Name + VIP + Sending & Streaming Levels + Numeric ID)
-            item {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = LalaLuxuryColors.PearlSurface,
-                    border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                    shadowElevation = 3.dp,
+            // 1. Clean Top Profile Header (Avatar + Bold Name + Flag/Level Pills + Numeric ID + Chevron)
+            item(key = "me_header") {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .statusBarsPadding()
                         .clickable(onClick = onOpenProfileDetail)
-                        .testTag("profile_me_identity_row")
+                        .padding(start = 16.dp, end = 14.dp, top = 12.dp, bottom = 8.dp)
+                        .testTag("profile_me_identity_row"),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Golden-Halo Avatar with overlapping Purple Edit Pencil
-                        Box(modifier = Modifier.size(68.dp), contentAlignment = Alignment.Center) {
-                            Box(
-                                modifier = Modifier.size(78.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                FramedUserAvatar(
-                                    avatarUri = profile?.avatarUri,
-                                    displayName = displayName,
-                                    frameId = profile?.equippedFrameId,
-                                    frameAssetUrl = profile?.equippedFrameUrl,
-                                    frameScale = profile?.equippedFrameScale,
-                                    size = 60.dp,
-                                    userLevel = displayUserLevel,
-                                    vipTier = if (vipActive) (profile?.vipTier ?: 0) else 0
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(listOf(LalaLuxuryColors.RoyalPurple, LalaLuxuryColors.NeonMagenta)))
-                                    .border(1.5.dp, Color.White, CircleShape)
-                                    .clickable(onClick = onOpenEditData),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = "Edit Profile",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-                        }
+                    FramedUserAvatar(
+                        avatarUri = profile?.avatarUri,
+                        displayName = displayName,
+                        frameId = profile?.equippedFrameId,
+                        frameAssetUrl = profile?.equippedFrameUrl,
+                        frameScale = profile?.equippedFrameScale,
+                        size = 66.dp,
+                        userLevel = displayUserLevel,
+                        vipTier = 0
+                    )
 
-                        Spacer(Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(14.dp))
 
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            // Line 1: Crisp Name + Flag + Metallic Gold VIP badge
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = displayName,
-                                    color = MeInkDark,
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (profile?.hasActiveBlueTick() == true) {
-                                    Spacer(Modifier.width(4.dp))
-                                    BlueTickBadge(
-                                        blueTickVerified = true,
-                                        faceVerificationStatus = profile.faceVerificationStatus,
-                                        size = 17.dp
-                                    )
-                                }
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = countryFlag(profile?.countryName ?: profile?.countryCode ?: "PK"),
-                                    fontSize = 14.sp
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                if ((profile?.vipTier ?: 0) > 0) {
-                                    CompactVipTierBadge(
-                                        vipTier = profile?.vipTier ?: 0,
-                                        active = vipActive,
-                                        onClick = { onNavigate(ProfileDestination.VIP) }
-                                    )
-                                } else {
-                                    CompactVipBadge(vipTier = 0)
-                                }
-                            }
-
-                            // Line 2: Sending Level (1–100) + Streaming Level (1–25) ONLY
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                CompactLevelBadge(
-                                    level = displayUserLevel,
-                                    customArtworkUrl = levelConfig.customBadgeUrls[displayUserLevel.toString()],
-                                    onClick = { onNavigate(ProfileDestination.LEVEL) }
-                                )
-                                CompactStreamingLevelBadge(
-                                    streamingLevel = (profile?.streamingLevel ?: 1).coerceIn(1, 25),
-                                    onClick = { onNavigate(ProfileDestination.LEVEL) }
-                                )
-                            }
-
-                            // Verified Identity Badges (Coin Seller, Official Host, Agency, BD, Custom CEO Badges)
-                            val officialBadges = remember(profile) {
-                                profile?.let { CeoAdminEconomyEngine.resolveDisplayBadges(it) }.orEmpty()
-                            }
-                            if (officialBadges.isNotEmpty()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.testTag("profile_verified_badges_row")
-                                ) {
-                                    officialBadges.take(3).forEach { badge ->
-                                        val label = "${badge.emoji} ${badge.name}"
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = Color(0xFF1A1407),
-                                            border = BorderStroke(0.8.dp, Color(0xFFD4AF37))
-                                        ) {
-                                            Text(
-                                                text = label,
-                                                color = Color(0xFFF5D061),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Line 3: Pure Numeric ID + Blue Tick + Copy Icon + Face Status Chip
-                            if (!profile?.equippedIdFrameId.isNullOrBlank() || !profile?.equippedIdFrameUrl.isNullOrBlank()) {
-                                com.example.ui.components.FramedUserIdPill(
-                                    lalaId = numericId,
-                                    idFrameId = profile?.equippedIdFrameId,
-                                    idFrameUrl = profile?.equippedIdFrameUrl,
-                                    blueTickVerified = profile?.hasActiveBlueTick() == true,
-                                    modifier = Modifier.testTag("profile_numeric_id_copy"),
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(numericId))
-                                        onCopyMessage("Copied ID: $numericId")
-                                    }
-                                )
-                            } else Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        clipboard.setText(AnnotatedString(numericId))
-                                        onCopyMessage("Copied ID: $numericId")
-                                    }
-                                    .padding(vertical = 1.dp)
-                                    .testTag("profile_numeric_id_copy")
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(17.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFA799CC)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "ID",
-                                        color = Color.White,
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                                Text(
-                                    text = numericId,
-                                    color = LalaLuxuryColors.InkSecondary,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                BlueTickBadge(
-                                    blueTickVerified = profile?.blueTickVerified == true,
-                                    faceVerificationStatus = profile?.faceVerificationStatus,
-                                    size = 14.dp
-                                )
-                                Icon(
-                                    imageVector = Icons.Outlined.ContentCopy,
-                                    contentDescription = "Copy ID",
-                                    tint = LalaLuxuryColors.RoyalPurple.copy(alpha = 0.7f),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                            }
-                        }
-
-                        Spacer(Modifier.width(4.dp))
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "Open Profile",
-                            tint = LalaLuxuryColors.RoyalPurple.copy(alpha = 0.7f),
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-
-            // 2a. AI Face Verification & Blue Tick Status Banner
-            item {
-                FaceVerificationProfileBanner(
-                    statusCode = profile?.faceVerificationStatus,
-                    blueTickVerified = profile?.blueTickVerified == true,
-                    faceRegistrationBlocked = profile?.faceRegistrationBlocked == true,
-                    onOpenFaceVerification = { onNavigate(ProfileDestination.AUTHENTICATION) },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-                )
-            }
-
-            // 2b. Sleek Compact Level 1–100 Progress Strip (tappable -> 100-Badge Gallery)
-            item {
-                val nf = remember { NumberFormat.getNumberInstance(Locale.US) }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color.White,
-                    border = BorderStroke(0.8.dp, Color(levelSnapshot.tier.borderHex).copy(alpha = 0.4f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .clickable { onNavigate(ProfileDestination.LEVEL) }
-                        .testTag("profile_level_progress_strip")
-                ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                CompactLevelBadge(
-                                    level = displayUserLevel,
-                                    customArtworkUrl = levelConfig.customBadgeUrls[displayUserLevel.toString()]
-                                )
-                                Text(
-                                    text = LevelProgressionEngine.badgeTitleForLevel(displayUserLevel),
-                                    color = MeInkDark,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            Text(
+                                text = displayName,
+                                color = brand.inkPrimary,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (profile?.hasActiveBlueTick() == true) {
+                                BlueTickBadge(
+                                    blueTickVerified = true,
+                                    faceVerificationStatus = profile.faceVerificationStatus,
+                                    size = 18.dp
                                 )
                             }
+                        }
+
+                        // User's Selected Country Flag + Tiny Compact Gender/Age Pill + Sleek Wealth & Charm Badges
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            val resolvedCountry = profile?.countryCode?.takeIf { it.isNotBlank() }
+                                ?: profile?.countryName?.takeIf { it.isNotBlank() }
+                                ?: "PK"
                             Text(
-                                text = if (levelSnapshot.isMaxLevel) {
-                                    "MAX Lv.100"
-                                } else {
-                                    "${nf.format(levelSnapshot.remainingCoinsToNext)} coins to Lv.${levelSnapshot.level + 1}"
-                                },
-                                color = Color(0xFF6366F1),
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
+                                text = com.example.data.CountryCatalog.flagFor(resolvedCountry),
+                                fontSize = 15.sp
+                            )
+
+                            val isFemale = profile?.gender?.equals("female", ignoreCase = true) == true
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isFemale) Color(0xFFFF74AE) else Color(0xFF66B2FF),
+                                modifier = Modifier.height(17.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 5.5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFemale) Icons.Default.Female else Icons.Default.Male,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(9.5.dp)
+                                    )
+                                    Text(
+                                        text = "$displayAge",
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        lineHeight = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+
+                            com.example.ui.components.CompactLevelBadge(
+                                level = displayUserLevel,
+                                onClick = { levelProgressDialogIsWealth = true }
+                            )
+
+                            com.example.ui.components.CompactCharmLevelBadge(
+                                level = (profile?.charmLevel ?: 0).coerceAtLeast(1),
+                                onClick = { levelProgressDialogIsWealth = false }
                             )
                         }
-                        LinearProgressIndicator(
-                            progress = { levelSnapshot.progressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(5.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = Color(levelSnapshot.tier.primaryHex),
-                            trackColor = Color(0xFFE9ECF5)
-                        )
+
+                        // Copyable Numeric ID
                         Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(numericId))
+                                    onCopyMessage("Copied ID: $numericId")
+                                }
+                                .padding(vertical = 1.dp)
+                                .testTag("profile_numeric_id_copy")
                         ) {
                             Text(
-                                text = "Streaming Level ${profile?.streamingLevel ?: 1} • ${profile?.validStreamingMinutes ?: 0}m live",
-                                color = MeInkMuted,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium
+                                text = "ID: $numericId",
+                                color = brand.inkMuted,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                             )
-                            Text(
-                                text = "My Frames & Entry Effects →",
-                                color = Color(0xFF7C3AED),
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onNavigate(ProfileDestination.COSMETICS_CENTER) }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    .testTag("profile_open_cosmetics_btn")
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = "Copy ID",
+                                tint = brand.inkMuted,
+                                modifier = Modifier.size(14.dp)
                             )
                         }
                     }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open Profile",
+                        tint = brand.inkMuted,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
 
-            // 3. Soft Pink Profile Completeness Banner — COMPLETELY HIDES when 100% completed!
-            if (completeness < 100) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color(0xFFFCEBF2),
+            // 2. Clean 4-Column Social Counters (Friends | Follow | Followers | Visitors)
+            item(key = "me_social_counters") {
+                val visitorsCount = profile?.visitorsCount ?: 0
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    MeSocialStatColumn(
+                        count = profile?.friendsCount ?: 0,
+                        label = "Friends",
+                        testTag = "me_stat_friends",
+                        onClick = { onOpenSocialTab(0) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MeSocialStatColumn(
+                        count = profile?.followingCount ?: 0,
+                        label = "Follow",
+                        testTag = "me_stat_following",
+                        onClick = { onOpenSocialTab(1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MeSocialStatColumn(
+                        count = profile?.followersCount ?: 0,
+                        label = "Followers",
+                        testTag = "me_stat_followers",
+                        onClick = { onOpenSocialTab(2) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MeSocialStatColumn(
+                        count = visitorsCount,
+                        label = "Visitors",
+                        badgeText = if (visitorsCount > 0) "+${minOf(visitorsCount, 99)}" else null,
+                        testTag = "me_stat_visitors",
+                        onClick = { onOpenSocialTab(4) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 3. Compact Luxury Gold "King of Kings" VIP Strip (Coming Soon)
+            item(key = "me_vip_bar") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Transparent,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xFF1A130C), Color(0xFF4A351C), Color(0xFF8C6630))
+                            )
+                        )
+                        .clickable { onNavigate(ProfileDestination.VIP) }
+                        .testTag("profile_vip_banner")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                            .clickable(onClick = onOpenEditData)
-                            .testTag("profile_completeness_banner")
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFD93561)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PriorityHigh,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                            }
-                            Text(
-                                text = "Your profile currently is $completeness% completed. Polishing it up will make it easier to make friends.",
-                                color = Color(0xFFC92C58),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                lineHeight = 15.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Smooth Compact 4-Column Social Counters (Friends | Following | Followers | Visitors)
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceAround
-                ) {
-                    listOf(
-                        Triple("Friends", profile?.friendsCount ?: 0, 1),
-                        Triple("Following", profile?.followingCount ?: 0, 3),
-                        Triple("Followers", profile?.followersCount ?: 0, 2),
-                        Triple("Visitors", profile?.visitorsCount ?: 0, -1)
-                    ).forEach { (label, count, targetTab) ->
+                        MeDiamondVipEmblem(modifier = Modifier.size(32.dp))
                         Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    if (targetTab >= 0) onOpenSocialTab(targetTab) else visitorsPopup = true
-                                }
-                                .padding(horizontal = 10.dp, vertical = 3.dp)
-                                .testTag("me_stat_${label.lowercase()}")
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
                             Text(
-                                text = "$count",
-                                color = MeInkDark,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
+                                text = "King of Kings",
+                                color = Color(0xFFFFF2D1),
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(Modifier.height(2.dp))
                             Text(
-                                text = label,
-                                color = MeInkMuted,
-                                fontSize = 11.5.sp
+                                text = "Become and enjoy exclusive privileges",
+                                color = Color(0xFFE6D0A1),
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xFFF6D57E), Color(0xFFDDA137))
+                                    )
+                                )
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Activate",
+                                color = Color(0xFF3A2305),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     }
                 }
             }
 
-            // 5. Luxury Gold Coins & Ruby-Diamond Points Wallet Cards
-            item {
+            // 4. LALA Pro Coins (Recharge) & Diamonds (Withdraw) Dual Cards
+            item(key = "me_wallet_cards") {
+                val coinCardGrad = if (brand.isDark) {
+                    listOf(Color(0xFF282012), Color(0xFF1A150D))
+                } else {
+                    listOf(Color(0xFFFFFAEB), Color(0xFFFFF2CF))
+                }
+                val coinBalanceColor = if (brand.isDark) Color(0xFFF7D47A) else Color(0xFF9C5905)
+                val coinBorderColor = if (brand.isDark) Color(0xFFE8BE63).copy(alpha = 0.28f) else Color(0xFFE8BE63).copy(alpha = 0.45f)
+
+                val gemCardGrad = if (brand.isDark) {
+                    listOf(Color(0xFF1D1836), Color(0xFF141126))
+                } else {
+                    listOf(Color(0xFFF4F1FF), Color(0xFFECE5FF))
+                }
+                val gemBalanceColor = if (brand.isDark) Color(0xFFD8CCFF) else Color(0xFF4F34C6)
+                val gemBorderColor = if (brand.isDark) brand.accentPrimary.copy(alpha = 0.34f) else brand.accentPrimary.copy(alpha = 0.24f)
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    SmoothPastelWalletCard(
-                        title = "Coins",
-                        amount = "$effectiveCoins",
-                        gradientColors = listOf(Color(0xFFFFF8D6), Color(0xFFFFDE6B)),
-                        borderColor = Color(0xFFFFC131),
-                        isCoinsStar = true,
+                    MeWalletActionCard(
+                        balanceText = formattedCoins,
+                        balanceColor = coinBalanceColor,
+                        actionLabel = "Recharge",
+                        cardGradient = coinCardGrad,
+                        borderColor = coinBorderColor,
+                        buttonGradient = listOf(Color(0xFFF3C669), Color(0xFFD99526)),
+                        watermarkTint = Color(0x1EE8BE63),
+                        isGemStyle = false,
+                        leadingIcon = { MeGoldCoinIcon(size = 34.dp) },
                         testTag = "profile_coins_card",
                         onClick = { onNavigate(ProfileDestination.WALLET_COINS) },
                         modifier = Modifier.weight(1f)
                     )
-                    SmoothPastelWalletCard(
-                        title = "Points",
-                        amount = "$totalPoints",
-                        gradientColors = listOf(Color(0xFFFFF2F8), Color(0xFFFFD4EA)),
-                        borderColor = Color(0xFFFF9BD0),
-                        isCoinsStar = false,
+
+                    MeWalletActionCard(
+                        balanceText = formattedPoints,
+                        balanceColor = gemBalanceColor,
+                        actionLabel = "Withdraw",
+                        cardGradient = gemCardGrad,
+                        borderColor = gemBorderColor,
+                        buttonGradient = listOf(brand.accentPrimary, brand.accentSecondary),
+                        watermarkTint = brand.accentPrimary.copy(alpha = 0.14f),
+                        isGemStyle = true,
+                        leadingIcon = { MeFacetedGemIcon(size = 34.dp) },
                         testTag = "profile_points_card",
                         onClick = { onNavigate(ProfileDestination.WALLET_POINTS) },
                         modifier = Modifier.weight(1f)
@@ -657,504 +537,464 @@ fun ProfileScreen(
                 }
             }
 
-            // 6. Luxury Royal "LaLa Live • Dream Bigger • Earn More" & Zero-Tolerance Carousel
-            item {
-                MeSmoothPosterCarousel(
+            // 5. Smooth Dynamic Promo Banner Slot
+            item(key = "me_promo_banner") {
+                MeSmoothDynamicPromoBanner(
                     activeBanners = activeBanners,
-                    onOpenZeroTolerance = { showZeroToleranceReader = true },
+                    onOpenInvite = { onNavigate(ProfileDestination.INVITE) },
                     onOpenBannerTarget = { target ->
                         when (target.lowercase()) {
                             "vip" -> onNavigate(ProfileDestination.VIP)
                             "store" -> onNavigate(ProfileDestination.STORE)
                             "agent" -> onNavigate(ProfileDestination.AGENT_CENTER)
+                            "invite" -> onNavigate(ProfileDestination.INVITE)
+                            "ranking" -> onNavigate(ProfileDestination.RANK)
                             else -> onNavigate(ProfileDestination.REWARD)
                         }
                     },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                 )
             }
 
-            // 7. Mobile Role Portals (Coin Seller / Host / BD Manager — CEO Admin Panel is managed separately on Web)
-            val isBdPortalUser = myStaffRole?.active == true && myStaffRole.role == StaffRoleType.BD_MANAGER.code
-            if (myCoinSeller?.active == true || myHostRecord != null || isBdPortalUser) {
-                item {
+            // 6. Pro Services Card #1: 2x4 Glossy Services Grid
+            item(key = "me_card_services") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = brand.cardSurface,
+                    border = BorderStroke(0.9.dp, brand.cardBorder),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (myCoinSeller?.active == true) {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = Color.Transparent,
-                                border = BorderStroke(1.2.dp, Color(0xFFFFC131)),
-                                shadowElevation = 3.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(Brush.horizontalGradient(listOf(Color(0xFFFFF6D1), Color(0xFFFFE17D))))
-                                    .clickable { onNavigate(ProfileDestination.COIN_SELLER_PORTAL) }
-                                    .testTag("profile_coin_seller_portal_card")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.PointOfSale, contentDescription = null, tint = Color(0xFFC27200), modifier = Modifier.size(22.dp))
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Official Coin Seller Portal (${myCoinSeller.sellerCode})", color = Color(0xFF2E1600), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                                        Text("Stock: ${myCoinSeller.coinBalance} Coins • Recharge Users", color = Color(0xFF6B3E00), fontSize = 11.sp)
-                                    }
-                                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Color(0xFFC27200), modifier = Modifier.size(18.dp))
-                                }
-                            }
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.TASK,
+                                label = "Task",
+                                testTagName = "me_tile_task",
+                                onClick = { onNavigate(ProfileDestination.REWARD) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.LEVEL,
+                                label = "Level",
+                                testTagName = "me_tile_level",
+                                onClick = { onNavigate(ProfileDestination.LEVEL) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.FANS_CLUB,
+                                label = "Fans Club",
+                                testTagName = "me_tile_fans_club",
+                                onClick = { onNavigate(ProfileDestination.FANS_CLUB) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.GAME,
+                                label = "Game",
+                                testTagName = "me_tile_game",
+                                onClick = { onNavigate(ProfileDestination.GAMES) },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-
-                        if (myHostRecord != null || myStaffRole?.role == StaffRoleType.BD_MANAGER.code) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (myHostRecord != null) {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = LalaLuxuryColors.PearlSurface,
-                                        border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                                        shadowElevation = 2.dp,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable { onNavigate(ProfileDestination.HOST_PORTAL) }
-                                            .testTag("profile_host_portal_card")
-                                    ) {
-                                        Row(modifier = Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = Color(0xFFFF2E93), modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("Host Portal", color = MeInkDark, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                        }
-                                    }
-                                }
-                                if (myStaffRole?.role == StaffRoleType.BD_MANAGER.code) {
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = LalaLuxuryColors.PearlSurface,
-                                        border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                                        shadowElevation = 2.dp,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable { onNavigate(ProfileDestination.BD_PORTAL) }
-                                            .testTag("profile_bd_portal_card")
-                                    ) {
-                                        Row(modifier = Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Default.Handshake, contentDescription = null, tint = Color(0xFF1EC8B5), modifier = Modifier.size(18.dp))
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("BD Portal", color = MeInkDark, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                        }
-                                    }
-                                }
-                            }
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.BACKPACK,
+                                label = "Backpack",
+                                testTagName = "me_tile_backpack",
+                                onClick = { onNavigate(ProfileDestination.BAG) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.DRESS_STORE,
+                                label = "Dress Store",
+                                testTagName = "me_tile_dress_store",
+                                onClick = { onNavigate(ProfileDestination.STORE) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.HOST_CENTER,
+                                label = "Host Center",
+                                testTagName = "me_tile_host_center",
+                                onClick = { onNavigate(ProfileDestination.STREAMER_CENTER) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeColorfulServiceTile(
+                                kind = MeColorfulIconKind.EVENT_CENTER,
+                                label = "Event Center",
+                                showBadgeDot = true,
+                                testTagName = "me_tile_event_center",
+                                onClick = { onNavigate(ProfileDestination.EVENT_CENTER) },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
             }
 
-            // 8. Luxury Gold VIP Strip + Pearl-White Floating 2x4 Quick Action Tile Grid
-            item {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 5.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+            // 7. Pro Business & Agency Card #2
+            if (isApprovedAgent) {
+                item(key = "me_card_business") {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(1.dp, Color(0xFFFFD15C)),
-                        shadowElevation = 2.dp,
+                        shape = RoundedCornerShape(20.dp),
+                        color = brand.cardSurface,
+                        border = BorderStroke(0.9.dp, brand.cardBorder),
+                        shadowElevation = 0.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Brush.horizontalGradient(listOf(Color(0xFFFFF4D1), Color(0xFFFFDF8E))))
-                            .clickable { onNavigate(ProfileDestination.VIP) }
-                            .testTag("profile_vip_banner")
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.AGENT,
+                                    label = "Agent",
+                                    testTagName = "me_tile_agent",
+                                    onClick = { onNavigate(ProfileDestination.AGENT_CENTER) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.ADD_HOSTS,
+                                    label = "Add hosts",
+                                    testTagName = "me_tile_add_hosts",
+                                    onClick = { onNavigate(ProfileDestination.AGENT_ADD_HOST) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.INVITE_AGENTS,
+                                    label = "Invite agents",
+                                    testTagName = "me_tile_invite_agents",
+                                    onClick = { onNavigate(ProfileDestination.AGENT_INVITE) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.SELLING_COINS,
+                                    label = "Selling coins",
+                                    testTagName = "me_tile_selling_coins",
+                                    onClick = { onNavigate(ProfileDestination.SELLING_COINS) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.DEVICE,
+                                    label = "Device",
+                                    testTagName = "me_tile_device",
+                                    onClick = { onNavigate(ProfileDestination.DEVICE_MANAGEMENT) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.SUPPORT_FUND,
+                                    label = "Support fund",
+                                    testTagName = "me_tile_support_fund",
+                                    onClick = { comingSoonFeature = ComingSoonFeature.SUPPORT_FUND },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isCeo) {
+                                    MeOutlineServiceTile(
+                                        kind = MeLineIconKind.OWNER_COINS,
+                                        label = "Owner Coins",
+                                        pillTag = "Unlimited",
+                                        testTagName = "me_tile_owner_coins",
+                                        onClick = { onNavigate(ProfileDestination.OWNER_UNLIMITED_COINS) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    MeOutlineServiceTile(
+                                        kind = MeLineIconKind.OWNER_CHANGE_ID,
+                                        label = "Change ID",
+                                        pillTag = "Owner",
+                                        testTagName = "me_tile_change_id",
+                                        onClick = { onNavigate(ProfileDestination.OWNER_CHANGE_ID) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (isActiveCoinSeller) {
+                item(key = "me_card_coin_seller") {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = brand.cardSurface,
+                        border = BorderStroke(0.9.dp, brand.cardBorder),
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(40.dp)
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(horizontal = 4.dp, vertical = 9.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(21.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF3E2200)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.WorkspacePremium,
-                                        contentDescription = null,
-                                        tint = LalaLuxuryColors.GoldBright,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "VIP",
-                                    color = Color(0xFF3E2200),
-                                    fontWeight = FontWeight.Black,
-                                    fontStyle = FontStyle.Italic,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = if ((profile?.vipTier ?: 0) > 0) {
-                                        "Tier ${profile?.vipTier} Privileges"
-                                    } else {
-                                        "Get VIP & Enjoy Privileges"
-                                    },
-                                    color = Color(0xFF5A370A),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = "View",
-                                    color = Color(0xFF5A370A),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = null,
-                                    tint = Color(0xFF5A370A),
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.SELLING_COINS,
+                                label = "Selling coins",
+                                testTagName = "me_tile_selling_coins",
+                                onClick = { onNavigate(ProfileDestination.SELLING_COINS) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.DEVICE,
+                                label = "Device",
+                                testTagName = "me_tile_device",
+                                onClick = { onNavigate(ProfileDestination.DEVICE_MANAGEMENT) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
+                }
+            }
 
-                    // 2x3 Pearl-Lavender Tactile Tile Grid
-                    val row1 = listOf(
-                        MeQuickIcon("Reward", Icons.Default.CardGiftcard, Color(0xFFFF2E7A), null, ProfileDestination.REWARD),
-                        MeQuickIcon("Rank", Icons.Default.EmojiEvents, Color(0xFFFFA524), null, ProfileDestination.RANK),
-                        MeQuickIcon("Store", Icons.Default.ShoppingBag, Color(0xFF2B7BFF), null, ProfileDestination.STORE)
-                    )
-                    val row2 = listOf(
-                        MeQuickIcon("Invite", Icons.Default.MarkEmailUnread, Color(0xFF7B19F0), "Reward: $2", ProfileDestination.INVITE),
-                        MeQuickIcon("Guardian", Icons.Default.VerifiedUser, Color(0xFF14C2B2), null, ProfileDestination.GUARDIAN),
-                        MeQuickIcon("Medal Wall", Icons.Default.Stars, Color(0xFFFF961A), null, ProfileDestination.MEDAL_WALL)
-                    )
-
-                    listOf(row1, row2).forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { item ->
-                                SmoothQuickActionTile(
-                                    item = item,
-                                    onClick = { onNavigate(item.destination) },
+            // 8. Pro Utility & Support Card #3
+            item(key = "me_card_utilities") {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = brand.cardSurface,
+                    border = BorderStroke(0.9.dp, brand.cardBorder),
+                    shadowElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.VIP,
+                                label = "VIP",
+                                testTagName = "me_tile_vip",
+                                onClick = { onNavigate(ProfileDestination.VIP) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.GUARDIAN,
+                                label = "Guardian",
+                                testTagName = "me_tile_guardian",
+                                onClick = { comingSoonFeature = ComingSoonFeature.GUARDIAN },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.JOIN_AGENCY,
+                                label = if (hasJoinedAgency || isApprovedAgent) "My Agency" else "Join agency",
+                                testTagName = "me_tile_my_agency",
+                                onClick = { onNavigate(ProfileDestination.MY_AGENCY) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.REAL_PERSON,
+                                label = "Real person\ndetection",
+                                testTagName = "me_tile_real_person_detection",
+                                onClick = { onNavigate(ProfileDestination.AUTHENTICATION) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.HELP_FEEDBACK,
+                                label = "Help &\nFeedback",
+                                testTagName = "me_tile_help_feedback",
+                                onClick = { onNavigate(ProfileDestination.HELP_CENTER) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.CUSTOMER_SERVICE,
+                                label = "Customer\nService",
+                                pillTag = "24 hours",
+                                testTagName = "me_tile_customer_service",
+                                onClick = { onNavigate(ProfileDestination.CUSTOMER_SERVICE) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            MeOutlineServiceTile(
+                                kind = MeLineIconKind.SETTING,
+                                label = "Setting",
+                                testTagName = "me_tile_setting",
+                                onClick = { onNavigate(ProfileDestination.SETTINGS) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isCeo || myStaffRole?.active == true) {
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.ADMIN_PANEL,
+                                    label = "Admin\nPanel",
+                                    pillTag = if (isCeo) "CEO" else "Control",
+                                    testTagName = "profile_open_admin_panel_card",
+                                    onClick = { onNavigate(ProfileDestination.ADMIN_PANEL) },
                                     modifier = Modifier.weight(1f)
                                 )
+                            } else if (!isApprovedAgent && !isActiveCoinSeller) {
+                                MeOutlineServiceTile(
+                                    kind = MeLineIconKind.DEVICE,
+                                    label = "Device",
+                                    testTagName = "me_tile_device",
+                                    onClick = { onNavigate(ProfileDestination.DEVICE_MANAGEMENT) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
-                    }
-                }
-            }
-
-            // 9. Pearl-Lavender Card 1: Top Agent Option + Streamer Center
-            item {
-                val agentTrailing = when {
-                    agentProfile?.agentPrivilegeActive == true && agentProfile.agentPrivilegeStatus == "active" ->
-                        "${agentProfile.commissionRate}% • Active"
-                    agentProfile?.agentPrivilegeStatus == "suspended" -> "Suspended"
-                    agentProfile != null -> agentProfile.status.replaceFirstChar { it.uppercase() }
-                    isCeo -> "CEO Control"
-                    else -> "Apply"
-                }
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = LalaLuxuryColors.PearlSurface,
-                    border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 5.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        MeCompactMenuRow(
-                            label = "Agent",
-                            icon = Icons.Default.AccountTree,
-                            iconTint = LalaLuxuryColors.RoyalPurple,
-                            iconFilled = true,
-                            trailingText = agentTrailing,
-                            testTag = "profile_menu_agent_top",
-                            onClick = { onNavigate(ProfileDestination.AGENT_CENTER) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Streamer Center",
-                            icon = Icons.Default.Videocam,
-                            iconTint = LalaLuxuryColors.NeonMagenta,
-                            iconFilled = true,
-                            testTag = "profile_menu_streamer_center",
-                            onClick = { onNavigate(ProfileDestination.STREAMER_CENTER) }
-                        )
-                    }
-                }
-            }
-
-            // 10. Pearl-Lavender Card 2: Services Menu (Help Center, Watch History, Level, Bag, My Agency, Authentication, Follow Us)
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = LalaLuxuryColors.PearlSurface,
-                    border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 5.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        MeCompactMenuRow(
-                            label = "Help Center",
-                            icon = Icons.Default.SupportAgent,
-                            iconTint = LalaLuxuryColors.RoyalPurple,
-                            iconFilled = true,
-                            trailingText = "24h",
-                            testTag = "profile_menu_help_center",
-                            onClick = { onNavigate(ProfileDestination.HELP_CENTER) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Watch History",
-                            icon = Icons.Outlined.Schedule,
-                            iconTint = Color(0xFF4F66F5),
-                            iconFilled = true,
-                            testTag = "profile_menu_watch_history",
-                            onClick = { onNavigate(ProfileDestination.WATCH_HISTORY) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Level",
-                            icon = Icons.Outlined.WorkspacePremium,
-                            iconTint = LalaLuxuryColors.ElectricViolet,
-                            iconFilled = true,
-                            testTag = "profile_menu_level",
-                            onClick = { onNavigate(ProfileDestination.LEVEL) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Bag",
-                            icon = Icons.Outlined.Backpack,
-                            iconTint = Color(0xFF7B19F0),
-                            iconFilled = true,
-                            testTag = "profile_menu_bag",
-                            onClick = { onNavigate(ProfileDestination.BAG) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "My Agency",
-                            icon = Icons.Outlined.PersonPin,
-                            iconTint = Color(0xFF6B18F0),
-                            iconFilled = true,
-                            trailingText = agentProfile?.agencyName ?: profile?.agencyName,
-                            testTag = "profile_my_agency_btn",
-                            onClick = { onNavigate(ProfileDestination.MY_AGENCY) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Authentication",
-                            icon = Icons.Outlined.Verified,
-                            iconTint = Color(0xFF3E7BFF),
-                            iconFilled = true,
-                            testTag = "profile_menu_authentication",
-                            onClick = { onNavigate(ProfileDestination.AUTHENTICATION) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Follow Us",
-                            icon = Icons.Default.Favorite,
-                            iconTint = LalaLuxuryColors.RoyalPurple,
-                            iconFilled = true,
-                            showSocialBadges = true,
-                            testTag = "profile_menu_follow_us",
-                            onClick = { onNavigate(ProfileDestination.FOLLOW_US) }
-                        )
-                    }
-                }
-            }
-
-            // 11. Pearl-Lavender Card 3: Social, Gifts, Calls, Coin Sellers & AI Studio
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = LalaLuxuryColors.PearlSurface,
-                    border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 5.dp)
-                ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        MeCompactMenuRow(
-                            label = "Official Coin Sellers",
-                            icon = Icons.Outlined.PointOfSale,
-                            iconTint = Color(0xFFD68A1E),
-                            iconFilled = true,
-                            testTag = "profile_menu_official_coin_sellers",
-                            onClick = { onNavigate(ProfileDestination.COIN_SELLER_PORTAL) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Friends Hub & Requests",
-                            icon = Icons.Outlined.People,
-                            iconTint = Color(0xFF28B5D2),
-                            iconFilled = true,
-                            testTag = "profile_social_hub_btn",
-                            onClick = { onNavigate(ProfileDestination.SOCIAL_HUB) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Gift Center",
-                            icon = Icons.Outlined.CardGiftcard,
-                            iconTint = Color(0xFFFF2E93),
-                            iconFilled = true,
-                            testTag = "profile_gift_center_btn",
-                            onClick = { onNavigate(ProfileDestination.GIFT_CENTER) }
-                        )
-                        HorizontalDivider(color = MeDivider, modifier = Modifier.padding(horizontal = 14.dp))
-                        MeCompactMenuRow(
-                            label = "Call Logs",
-                            icon = Icons.Outlined.Call,
-                            iconTint = Color(0xFF28A96B),
-                            iconFilled = true,
-                            testTag = "profile_call_history_btn",
-                            onClick = { onNavigate(ProfileDestination.CALL_HISTORY) }
-                        )
+                        if (isAuthorizedPayroll || ((isCeo || myStaffRole?.active == true) && !isApprovedAgent && !isActiveCoinSeller)) {
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                if (isAuthorizedPayroll) {
+                                    MeOutlineServiceTile(
+                                        kind = MeLineIconKind.PAYROLL,
+                                        label = "Payroll",
+                                        pillTag = if (myPayrollAgent?.onlineGrabbing == true) "Online" else "Orders",
+                                        testTagName = "me_tile_payroll",
+                                        onClick = { onNavigate(ProfileDestination.PAYROLL) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if ((isCeo || myStaffRole?.active == true) && !isApprovedAgent && !isActiveCoinSeller) {
+                                    MeOutlineServiceTile(
+                                        kind = MeLineIconKind.DEVICE,
+                                        label = "Device",
+                                        testTagName = "me_tile_device",
+                                        onClick = { onNavigate(ProfileDestination.DEVICE_MANAGEMENT) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                val usedSlots = (if (isAuthorizedPayroll) 1 else 0) +
+                                    (if ((isCeo || myStaffRole?.active == true) && !isApprovedAgent && !isActiveCoinSeller) 1 else 0)
+                                repeat((4 - usedSlots).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 
-    // QR Code Modal (pure numeric ID)
-    if (showQrModal) {
-        AlertDialog(
-            onDismissRequest = { showQrModal = false },
-            title = { Text("My Lala Live QR Card") },
-            text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(160.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.QrCode2,
-                                contentDescription = "Profile QR Code",
-                                modifier = Modifier.size(120.dp),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Text(displayName, style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    LalaIdPill(lalaId = numericId, onCopied = onCopyMessage)
-                }
-            },
-            confirmButton = { Button(onClick = { showQrModal = false }) { Text("Done") } }
+    // Coming Soon Modal for VIP, Guardian, and Support Fund
+    comingSoonFeature?.let { feature ->
+        MeComingSoonDialog(
+            feature = feature,
+            onDismiss = { comingSoonFeature = null }
         )
     }
 
+    // Visitors Summary Dialog
     if (visitorsPopup) {
         AlertDialog(
             onDismissRequest = { visitorsPopup = false },
-            title = { Text("Profile Visitors") },
+            title = { Text("Profile Visitors", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    text = "You have ${profile?.visitorsCount ?: 0} recent profile visitors. Upgrade to VIP to unlock full visitor insights and live presence alerts.",
-                    style = MaterialTheme.typography.bodyMedium
+                    "Your profile has ${profile?.visitorsCount ?: 0} recorded visitors. Keep streaming and sharing moments to attract more fans!"
                 )
             },
-            dismissButton = { TextButton(onClick = { visitorsPopup = false }) { Text("Close") } },
             confirmButton = {
-                Button(onClick = {
-                    visitorsPopup = false
-                    onNavigate(ProfileDestination.VIP)
-                }) { Text("View VIP") }
+                TextButton(onClick = { visitorsPopup = false }) {
+                    Text("Close")
+                }
             }
+        )
+    }
+
+    // Exact 0%–100% Wealth / Charm Level Progress Popup
+    levelProgressDialogIsWealth?.let { isWealth ->
+        val charmExp = maxOf(
+            profile?.totalEarnedDiamonds ?: 0L,
+            profile?.rewardPointsBalance ?: 0L
+        ).coerceAtLeast(0L)
+        LevelProgressQuickDialog(
+            isWealth = isWealth,
+            currentLevel = if (isWealth) displayUserLevel else (profile?.charmLevel ?: 1).coerceAtLeast(1),
+            currentExp = if (isWealth) (profile?.totalGiftedCoins ?: 0L).coerceAtLeast(0L) else charmExp,
+            thresholds = if (isWealth) levelConfig.effectiveWealthThresholds() else levelConfig.effectiveCharmThresholds(),
+            onOpenFullDetails = { onNavigate(ProfileDestination.LEVEL) },
+            onDismiss = { levelProgressDialogIsWealth = null }
         )
     }
 }
 
 @Composable
-private fun CompactVipBadge(vipTier: Int) {
-    val active = vipTier > 0
-    Box(modifier = Modifier.padding(end = 2.dp)) {
-        Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = Color.Transparent,
-            modifier = Modifier
-                .height(17.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(
-                    Brush.horizontalGradient(
-                        if (active) listOf(Color(0xFFF2C66D), Color(0xFFD99A32))
-                        else listOf(Color(0xFFD5D9E3), Color(0xFFB9BFCD))
+private fun MeSocialStatColumn(
+    count: Int,
+    label: String,
+    badgeText: String? = null,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+            .testTag(testTag)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = "$count",
+                color = MePrimaryInk,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+            if (!badgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xFFFF4D7D),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 22.dp, y = (-8).dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                     )
-                )
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Diamond,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(10.dp)
-                )
-                Text(
-                    text = if (active) "VIP$vipTier" else "VIP",
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    fontStyle = FontStyle.Italic
-                )
+                }
             }
         }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 2.dp, y = 3.dp)
-                .size(5.dp)
-                .clip(CircleShape)
-                .background(Color(0xFFFF3B5C))
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = label,
+            color = LocalLalaBrand.current.inkSecondary,
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            maxLines = 1
         )
     }
 }
 
-/**
- * Luxury 70.dp Coins (stacked 3D gold coins) & Points (faceted ruby-pink diamond) wallet card
- * matching the royal reference design.
- */
 @Composable
-private fun SmoothPastelWalletCard(
-    title: String,
-    amount: String,
-    gradientColors: List<Color>,
-    borderColor: Color = Color(0xFFFFD15C),
-    isCoinsStar: Boolean,
+private fun MeWalletActionCard(
+    balanceText: String,
+    balanceColor: Color,
+    actionLabel: String,
+    cardGradient: List<Color>,
+    borderColor: Color,
+    buttonGradient: List<Color>,
+    watermarkTint: Color,
+    isGemStyle: Boolean,
+    leadingIcon: @Composable () -> Unit,
     testTag: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1162,552 +1002,208 @@ private fun SmoothPastelWalletCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Color.Transparent,
-        border = BorderStroke(1.2.dp, borderColor),
-        shadowElevation = 3.dp,
+        border = BorderStroke(1.dp, borderColor),
         modifier = modifier
-            .height(70.dp)
+            .height(86.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(Brush.horizontalGradient(gradientColors))
+            .background(Brush.linearGradient(cardGradient))
             .clickable(onClick = onClick)
             .testTag(testTag)
     ) {
-        Row(
+        Box(modifier = Modifier.fillMaxSize()) {
+        // Subtle embossed coin or faceted gem corner watermark matching close-up screenshot
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width * 0.84f
+            val cy = size.height * 0.92f
+            val r = size.height * 0.52f
+            if (isGemStyle) {
+                val poly = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(cx, cy - r)
+                    lineTo(cx + r * 0.88f, cy - r * 0.35f)
+                    lineTo(cx + r * 0.72f, cy + r * 0.65f)
+                    lineTo(cx - r * 0.72f, cy + r * 0.65f)
+                    lineTo(cx - r * 0.88f, cy - r * 0.35f)
+                    close()
+                }
+                drawPath(path = poly, color = watermarkTint)
+                drawLine(
+                    color = Color.White.copy(alpha = 0.28f),
+                    start = Offset(cx, cy - r),
+                    end = Offset(cx, cy + r * 0.65f),
+                    strokeWidth = 2f
+                )
+            } else {
+                drawCircle(
+                    color = watermarkTint,
+                    radius = r,
+                    center = Offset(cx, cy)
+                )
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.32f),
+                    radius = r * 0.74f,
+                    center = Offset(cx, cy),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3f)
+                )
+            }
+        }
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left 3D Gold Coin Stack or Faceted Ruby-Pink Diamond
-            Box(
-                modifier = Modifier.size(42.dp),
-                contentAlignment = Alignment.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    if (isCoinsStar) {
-                        // 3D Gold Coin Stack
-                        val coinBrush = Brush.horizontalGradient(listOf(Color(0xFFD97706), Color(0xFFFFE57F), Color(0xFFF59E0B)))
-                        listOf(0.76f, 0.58f, 0.40f).forEachIndexed { i, ry ->
-                            drawOval(
-                                brush = coinBrush,
-                                topLeft = Offset(w * 0.14f, h * ry),
-                                size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.24f)
-                            )
-                            drawOval(
-                                color = Color(0xFFFFF7CC),
-                                topLeft = Offset(w * 0.14f, h * ry),
-                                size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.24f),
-                                style = Stroke(width = 1.dp.toPx())
-                            )
-                        }
-                        // Top glossy coin face
-                        drawOval(
-                            brush = Brush.radialGradient(listOf(Color(0xFFFFF5B8), Color(0xFFFFC131), Color(0xFFD97706))),
-                            topLeft = Offset(w * 0.14f, h * 0.22f),
-                            size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.24f)
-                        )
-                    } else {
-                        // Faceted Ruby-Pink 3D Diamond
-                        val topPath = Path().apply {
-                            moveTo(w * 0.24f, h * 0.18f)
-                            lineTo(w * 0.76f, h * 0.18f)
-                            lineTo(w * 0.94f, h * 0.42f)
-                            lineTo(w * 0.06f, h * 0.42f)
-                            close()
-                        }
-                        drawPath(
-                            topPath,
-                            brush = Brush.verticalGradient(listOf(Color(0xFFFFA8DC), Color(0xFFFF2E93)))
-                        )
-                        val bottomPath = Path().apply {
-                            moveTo(w * 0.06f, h * 0.42f)
-                            lineTo(w * 0.94f, h * 0.42f)
-                            lineTo(w * 0.50f, h * 0.88f)
-                            close()
-                        }
-                        drawPath(
-                            bottomPath,
-                            brush = Brush.verticalGradient(listOf(Color(0xFFFF1E86), Color(0xFFBA0B66)))
-                        )
-                        // Center specular facet
-                        val centerFacet = Path().apply {
-                            moveTo(w * 0.34f, h * 0.42f)
-                            lineTo(w * 0.66f, h * 0.42f)
-                            lineTo(w * 0.50f, h * 0.86f)
-                            close()
-                        }
-                        drawPath(centerFacet, color = Color.White.copy(alpha = 0.24f))
-                    }
-                }
-            }
+                leadingIcon()
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
-                Text(
-                    text = title,
-                    color = MeInkDark,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = amount,
-                    color = MeInkDark,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MeInkDark.copy(alpha = 0.65f),
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
-
-private data class MeQuickIcon(
-    val label: String,
-    val icon: ImageVector,
-    val color: Color,
-    val badgeText: String?,
-    val destination: ProfileDestination
-)
-
-/**
- * Elevated pearl-white lavender-bordered quick-action tile matching the Me reference grid.
- */
-@Composable
-private fun SmoothQuickActionTile(
-    item: MeQuickIcon,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(modifier = modifier) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = LalaLuxuryColors.PearlSurface,
-            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-            shadowElevation = 2.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .testTag("shortcut_${item.label.lowercase().replace(" ", "_")}")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 10.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(item.color.copy(alpha = 0.14f)),
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Brush.horizontalGradient(buttonGradient))
+                        .padding(horizontal = 14.dp, vertical = 5.5.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = item.label,
-                        tint = item.color,
-                        modifier = Modifier.size(23.dp)
+                    Text(
+                        text = actionLabel,
+                        color = Color.White,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
-                Text(
-                    text = item.label,
-                    color = MeInkDark,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-        if (item.badgeText != null) {
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Color(0xFFFF2B56),
-                border = BorderStroke(1.dp, Color.White),
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 2.dp, y = (-4).dp)
-            ) {
-                Text(
-                    text = item.badgeText,
-                    color = Color.White,
-                    fontSize = 7.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MeSmoothPosterCarousel(
-    activeBanners: List<PromoBanner>,
-    onOpenZeroTolerance: () -> Unit,
-    onOpenBannerTarget: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val totalPages = 2 + activeBanners.size.coerceAtMost(4)
-    val pagerState = rememberPagerState(pageCount = { totalPages })
-
-    LaunchedEffect(totalPages) {
-        if (totalPages > 1) {
-            while (true) {
-                delay(4500L)
-                val next = (pagerState.currentPage + 1) % totalPages
-                pagerState.animateScrollToPage(next)
-            }
-        }
-    }
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = Color.Transparent,
-        border = BorderStroke(1.2.dp, Color(0x99FFE6A3)),
-        shadowElevation = 5.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .height(74.dp)
-            .testTag("profile_poster_carousel")
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
-                when (page) {
-                    0 -> {
-                        // Signature Royal "LaLa Live • Dream Bigger • Earn More" Banner
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color(0xFF420DC2), Color(0xFF8C1CF7), Color(0xFFE01FFF))
-                                    )
-                                )
-                                .clickable { onOpenBannerTarget("reward") }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(Brush.linearGradient(LalaLuxuryColors.GoldGradient)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Default.Campaign, contentDescription = null, tint = Color(0xFF4A2000), modifier = Modifier.size(24.dp))
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally
-                                ) {
-                                    Text(
-                                        text = "LaLa Live",
-                                        color = Color.White,
-                                        fontSize = 20.sp,
-                                        fontWeight = FontWeight.Black,
-                                        fontStyle = FontStyle.Italic,
-                                        maxLines = 1
-                                    )
-                                    Text(
-                                        text = "Dream Bigger • Earn More",
-                                        color = LalaLuxuryColors.GoldBright,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = LalaLuxuryColors.RoyalPurple,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    1 -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color(0xFF1D1E8C), Color(0xFF2E1065), Color(0xFF5D13E8))
-                                    )
-                                )
-                                .clickable(onClick = onOpenZeroTolerance)
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = "STOP",
-                                            color = Color.White,
-                                            fontSize = 17.sp,
-                                            fontWeight = FontWeight.Black,
-                                            letterSpacing = 0.8.sp
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFE63946)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.PanTool,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(11.dp)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "AND LEARN ABOUT OFFICIAL ZERO TOLERANCE POLICY",
-                                        color = Color(0xFFE6EAFF),
-                                        fontSize = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x2EFFFFFF)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.VerifiedUser,
-                                        contentDescription = "Zero Tolerance Safety Policy",
-                                        tint = LalaLuxuryColors.GoldBright,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    else -> {
-                        val banner = activeBanners[page - 2]
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color(0xFF5D13E8), Color(0xFFD91BFF))
-                                    )
-                                )
-                                .clickable { onOpenBannerTarget(banner.actionTarget) }
-                        ) {
-                            if (!banner.mediaUrl.isNullOrBlank()) {
-                                LalaAsyncImage(
-                                    model = banner.mediaUrl,
-                                    contentDescription = banner.title.ifBlank { "Promotional banner" },
-                                    contentScale = ContentScale.Crop,
-                                    allowRetryOnError = false,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Column(
-                                    modifier = Modifier
-                                        .align(Alignment.CenterStart)
-                                        .padding(horizontal = 14.dp)
-                                ) {
-                                    Text(
-                                        text = banner.title,
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (banner.subtitle.isNotBlank()) {
-                                        Text(
-                                            text = banner.subtitle,
-                                            color = Color(0xFFF3EBFF),
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
             }
 
-            if (totalPages > 1) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    repeat(totalPages) { idx ->
-                        Box(
-                            modifier = Modifier
-                                .size(width = if (pagerState.currentPage == idx) 12.dp else 4.dp, height = 4.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (pagerState.currentPage == idx) LalaLuxuryColors.GoldBright else Color.White.copy(alpha = 0.45f)
-                                )
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MeCompactMenuRow(
-    label: String,
-    icon: ImageVector,
-    iconTint: Color,
-    iconFilled: Boolean = false,
-    trailingText: String? = null,
-    showSocialBadges: Boolean = false,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            if (iconFilled) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(iconTint.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = label,
-                        tint = iconTint,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = iconTint,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
             Text(
-                text = label,
-                color = MeInkDark,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                text = balanceText,
+                color = balanceColor,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+        }
+    }
+}
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+@Composable
+private fun MeComingSoonDialog(
+    feature: ComingSoonFeature,
+    onDismiss: () -> Unit
+) {
+    val brand = LocalLalaBrand.current
+    val icon = when (feature) {
+        ComingSoonFeature.VIP -> Icons.Rounded.WorkspacePremium
+        ComingSoonFeature.GUARDIAN -> Icons.Rounded.Shield
+        ComingSoonFeature.SUPPORT_FUND -> Icons.Rounded.VolunteerActivism
+    }
+    val accent = when (feature) {
+        ComingSoonFeature.VIP -> brand.gold
+        ComingSoonFeature.GUARDIAN -> brand.accentPrimary
+        ComingSoonFeature.SUPPORT_FUND -> Color(0xFF0EA5E9)
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = brand.cardSurface,
+            border = BorderStroke(1.dp, brand.cardBorder),
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("coming_soon_dialog_${feature.name.lowercase()}")
         ) {
-            if (!trailingText.isNullOrBlank()) {
-                Text(
-                    text = trailingText,
-                    color = MeInkMuted,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (showSocialBadges) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFFF0000)),
-                        contentAlignment = Alignment.Center
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 22.dp, vertical = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = feature.title,
+                        tint = accent,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = brand.gold.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, brand.gold.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF111111)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF1877F2)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("f", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = brand.gold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "COMING SOON",
+                            color = brand.gold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.8.sp
+                        )
                     }
                 }
+
+                Text(
+                    text = feature.title,
+                    color = brand.inkPrimary,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = feature.subtitle,
+                    color = accent,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = feature.detail,
+                    color = brand.inkMuted,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = brand.accentPrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("coming_soon_dismiss_btn")
+                ) {
+                    Text(
+                        text = "Got It",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = LalaLuxuryColors.RoyalPurple.copy(alpha = 0.65f),
-                modifier = Modifier.size(18.dp)
-            )
         }
     }
 }

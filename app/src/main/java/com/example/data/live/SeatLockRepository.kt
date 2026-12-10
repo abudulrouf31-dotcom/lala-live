@@ -77,7 +77,8 @@ class SeatLockRepository(context: Context) {
         occupantAvatarUri: String?,
         occupantLevel: Int,
         occupantVipTier: Int,
-        videoEnabled: Boolean = false
+        videoEnabled: Boolean = false,
+        sameRoomPreviousSeatId: String? = null
     ): Result<SeatOpResult> {
         val path = "liveRooms/${room.id}/seats/$seatId"
         return safeCall(OperationType.UPDATE, path) {
@@ -103,6 +104,17 @@ class SeatLockRepository(context: Context) {
                         .collection("seats").document(existingOldSeatId!!)
                 } else null
                 val oldSeatSnap = oldSeatRef?.let { tx.get(it) }
+
+                // Extra duplicate-seat guard inside the same room if lock was missing or stale
+                val duplicateSameRoomSeatRef = if (
+                    !sameRoomPreviousSeatId.isNullOrBlank() &&
+                    sameRoomPreviousSeatId != seatId &&
+                    !(hasDifferentOldSeat && existingOldRoomId == room.id && existingOldSeatId == sameRoomPreviousSeatId)
+                ) {
+                    db.collection("liveRooms").document(room.id)
+                        .collection("seats").document(sameRoomPreviousSeatId)
+                } else null
+                val duplicateSameRoomSeatSnap = duplicateSameRoomSeatRef?.let { tx.get(it) }
 
                 val locked = targetSnap.getBoolean("locked") ?: false
                 if (locked && room.hostUid != occupantUid) {
@@ -155,27 +167,76 @@ class SeatLockRepository(context: Context) {
                     )
                 }
 
-                // Occupy target seat
-                val cleanAvatar = WalletEconomyCalculator.sanitizeMediaUri(occupantAvatarUri)
-                val targetUpdates = mutableMapOf<String, Any>(
-                    "occupantUid" to occupantUid,
-                    "occupantName" to occupantName.ifBlank { "Creator" }.take(60),
-                    "occupantLevel" to occupantLevel.coerceIn(1, 100),
-                    "occupantVipTier" to occupantVipTier.coerceIn(0, 10),
-                    "occupantSessionId" to deviceSessionId,
-                    "videoEnabled" to videoEnabled,
-                    "muted" to false,
-                    "hostMuted" to false,
-                    "leaseExpiresAtMillis" to leaseExpires,
-                    "lastHeartbeatMillis" to now,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (cleanAvatar != null) {
-                    targetUpdates["avatarUri"] = cleanAvatar
-                } else {
-                    targetUpdates["avatarUri"] = FieldValue.delete()
+                // Atomically clear any fallback duplicate seat in the same room
+                if (duplicateSameRoomSeatRef != null && duplicateSameRoomSeatSnap != null &&
+                    duplicateSameRoomSeatSnap.exists() &&
+                    duplicateSameRoomSeatSnap.getString("occupantUid") == occupantUid
+                ) {
+                    tx.update(
+                        duplicateSameRoomSeatRef,
+                        mapOf(
+                            "occupantUid" to FieldValue.delete(),
+                            "occupantName" to FieldValue.delete(),
+                            "occupantSessionId" to FieldValue.delete(),
+                            "avatarUri" to FieldValue.delete(),
+                            "occupantLevel" to 1,
+                            "occupantVipTier" to 0,
+                            "videoEnabled" to false,
+                            "muted" to false,
+                            "hostMuted" to false,
+                            "leaseExpiresAtMillis" to 0L,
+                            "lastHeartbeatMillis" to 0L,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
                 }
-                tx.update(targetSeatRef, targetUpdates)
+
+                // Occupy target seat (create atomically if seat doc does not yet exist, e.g. Video Live guest call)
+                val cleanAvatar = WalletEconomyCalculator.sanitizeMediaUri(occupantAvatarUri)
+                if (!targetSnap.exists()) {
+                    val createSeatData = mutableMapOf<String, Any>(
+                        "roomId" to room.id,
+                        "hostUid" to room.hostUid,
+                        "seatNumber" to seatNumber.coerceIn(1, 25),
+                        "occupantUid" to occupantUid,
+                        "occupantName" to occupantName.ifBlank { "Creator" }.take(60),
+                        "occupantLevel" to occupantLevel.coerceIn(0, 300),
+                        "occupantVipTier" to occupantVipTier.coerceIn(0, 10),
+                        "occupantSessionId" to deviceSessionId,
+                        "giftTotal" to 0,
+                        "videoEnabled" to videoEnabled,
+                        "muted" to false,
+                        "hostMuted" to false,
+                        "locked" to false,
+                        "leaseExpiresAtMillis" to leaseExpires,
+                        "lastHeartbeatMillis" to now,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (cleanAvatar != null) {
+                        createSeatData["avatarUri"] = cleanAvatar
+                    }
+                    tx.set(targetSeatRef, createSeatData)
+                } else {
+                    val targetUpdates = mutableMapOf<String, Any>(
+                        "occupantUid" to occupantUid,
+                        "occupantName" to occupantName.ifBlank { "Creator" }.take(60),
+                        "occupantLevel" to occupantLevel.coerceIn(0, 300),
+                        "occupantVipTier" to occupantVipTier.coerceIn(0, 10),
+                        "occupantSessionId" to deviceSessionId,
+                        "videoEnabled" to videoEnabled,
+                        "muted" to false,
+                        "hostMuted" to false,
+                        "leaseExpiresAtMillis" to leaseExpires,
+                        "lastHeartbeatMillis" to now,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (cleanAvatar != null) {
+                        targetUpdates["avatarUri"] = cleanAvatar
+                    } else {
+                        targetUpdates["avatarUri"] = FieldValue.delete()
+                    }
+                    tx.update(targetSeatRef, targetUpdates)
+                }
 
                 // Write global single-seat lock
                 tx.set(
@@ -211,7 +272,8 @@ class SeatLockRepository(context: Context) {
         room: LiveRoom,
         seat: LiveRoomSeat,
         profile: UserProfile,
-        videoEnabled: Boolean = false
+        videoEnabled: Boolean = false,
+        sameRoomPreviousSeatId: String? = null
     ): Result<SeatOpResult> {
         val uid = requireUid()
         return acquireOrSwitchSeatAtomic(
@@ -223,7 +285,8 @@ class SeatLockRepository(context: Context) {
             occupantAvatarUri = profile.avatarUri,
             occupantLevel = profile.userLevel,
             occupantVipTier = profile.vipTier,
-            videoEnabled = videoEnabled
+            videoEnabled = videoEnabled,
+            sameRoomPreviousSeatId = sameRoomPreviousSeatId
         )
     }
 
@@ -380,7 +443,7 @@ class SeatLockRepository(context: Context) {
         seat: LiveRoomSeat
     ): Result<Unit> {
         val myUid = requireUid()
-        val inviteId = "inv_${target.userId.take(12)}_${seat.seatNumber}"
+        val inviteId = "inv_${target.userId.take(10)}_${seat.seatNumber}_${System.currentTimeMillis().toString().takeLast(6)}"
         val path = "liveRooms/${room.id}/seatInvitations/$inviteId"
         return safeCall(OperationType.CREATE, path) {
             db.collection("liveRooms").document(room.id)
@@ -400,6 +463,23 @@ class SeatLockRepository(context: Context) {
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            if (target.userId.isNotBlank() && target.userId != myUid) {
+                runCatching {
+                    db.collection("users").document(target.userId)
+                        .collection("notifications").document("sinv_${inviteId.take(48)}")
+                        .set(
+                            mapOf(
+                                "userId" to target.userId,
+                                "category" to "audio_room_invite",
+                                "title" to "Audio Room Invitation",
+                                "body" to "$hostName invited you to Seat #${seat.seatNumber} in \"${room.title.take(60)}\".",
+                                "verifiedOfficial" to false,
+                                "read" to false,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                }
+            }
         }
     }
 
@@ -407,7 +487,8 @@ class SeatLockRepository(context: Context) {
         invitation: SeatInvitation,
         accept: Boolean,
         room: LiveRoom?,
-        profile: UserProfile?
+        profile: UserProfile?,
+        sameRoomPreviousSeatId: String? = null
     ): Result<SeatOpResult?> {
         val path = "liveRooms/${invitation.roomId}/seatInvitations/${invitation.id}"
         return safeCall(OperationType.UPDATE, path) {
@@ -429,7 +510,8 @@ class SeatLockRepository(context: Context) {
                     occupantAvatarUri = profile.avatarUri,
                     occupantLevel = profile.userLevel,
                     occupantVipTier = profile.vipTier,
-                    videoEnabled = room.videoParty
+                    videoEnabled = room.videoParty || room.roomType.equals("video", ignoreCase = true),
+                    sameRoomPreviousSeatId = sameRoomPreviousSeatId
                 ).getOrThrow()
             } else {
                 null

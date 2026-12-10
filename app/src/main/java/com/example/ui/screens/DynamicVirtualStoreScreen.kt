@@ -48,6 +48,7 @@ fun DynamicVirtualStoreScreen(
     myCollection: List<UserVirtualItem>,
     busy: Boolean,
     onPurchaseItem: (itemId: String, optionId: String) -> Unit,
+    onEquipOwnedItem: ((UserVirtualItem) -> Unit)? = null,
     onOpenMyCollection: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -63,9 +64,21 @@ fun DynamicVirtualStoreScreen(
         myCollection.filter { it.isUsable(nowMs) }.map { it.itemId }.toSet()
     }
 
-    val filteredItems = remember(storeItems, showcaseTab, selectedCategory, searchQuery) {
+    // Strictly use authoritative backend-published Firestore store items (zero dummy/hardcoded store items)
+    val authoritativeItems = remember(storeItems) {
+        VirtualStoreEngine.filterActiveStoreItems(storeItems)
+    }
+
+    val availableCategories = remember(authoritativeItems) {
+        val extras = authoritativeItems.map { it.resolvedCategory() }
+            .filterNot { it in VirtualStoreCategory.primaryStoreCategories }
+            .distinct()
+        VirtualStoreCategory.primaryStoreCategories + extras
+    }
+
+    val filteredItems = remember(authoritativeItems, showcaseTab, selectedCategory, searchQuery) {
         val q = searchQuery.trim().lowercase()
-        storeItems.filter { item ->
+        authoritativeItems.filter { item ->
             val showcaseMatch = when (showcaseTab) {
                 "featured" -> item.featured
                 "new" -> item.newArrival
@@ -77,7 +90,8 @@ fun DynamicVirtualStoreScreen(
             val qMatch = q.isBlank() ||
                 item.name.lowercase().contains(q) ||
                 item.itemId.lowercase().contains(q) ||
-                item.resolvedCategory().label.lowercase().contains(q)
+                item.resolvedCategory().label.lowercase().contains(q) ||
+                item.resolvedType().label.lowercase().contains(q)
             showcaseMatch && catMatch && qMatch
         }
     }
@@ -180,20 +194,22 @@ fun DynamicVirtualStoreScreen(
                 }
             }
 
-            // All 11 Dynamic Store Categories
+            // All 9 Digital Store Categories (plus any active legacy categories)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item {
                     FilterChip(
                         selected = selectedCategory == null,
                         onClick = { selectedCategory = null },
-                        label = { Text("All Categories", fontSize = 11.sp) }
+                        label = { Text("All (${authoritativeItems.size})", fontSize = 11.sp) },
+                        modifier = Modifier.testTag("vstore_cat_all")
                     )
                 }
-                items(VirtualStoreCategory.entries) { cat ->
+                items(availableCategories) { cat ->
                     FilterChip(
                         selected = selectedCategory == cat,
                         onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                        label = { Text(cat.label, fontSize = 11.sp) }
+                        label = { Text(cat.label, fontSize = 11.sp) },
+                        modifier = Modifier.testTag("vstore_cat_${cat.code}")
                     )
                 }
             }
@@ -203,11 +219,15 @@ fun DynamicVirtualStoreScreen(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    ) {
                         Icon(Icons.Rounded.Storefront, contentDescription = null, tint = Color(0xFFFFD700), modifier = Modifier.size(48.dp))
-                        Text("No Store Items in This Category Yet", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("No Published Items Here Yet", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(
-                            "Frames, entry effects, gifts, bags, unique IDs, and badges published by the CEO appear here instantly.",
+                            "Gifts, profile frames, entrance effects, name decorations, badges, chat bubbles, room decorations, special effects, and VIP decorations uploaded in the Admin Panel appear here automatically.",
                             color = Color(0xFFB3A9D1),
                             fontSize = 12.sp
                         )
@@ -278,7 +298,13 @@ fun DynamicVirtualStoreScreen(
                                         .background(Brush.radialGradient(listOf(Color(0xFF2D1E54), Color(0xFF140F26)))),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (item.resolvedType() == VirtualItemType.PROFILE_FRAME || item.resolvedType() == VirtualItemType.LIVE_FRAME) {
+                                    if (item.assetUrl.startsWith("lala_luxury://")) {
+                                        com.example.ui.components.AnimatedLuxuryCosmeticPreview(
+                                            assetUrl = item.assetUrl,
+                                            userInitial = profile?.displayName ?: "L",
+                                            size = 76.dp
+                                        )
+                                    } else if (item.resolvedType() == VirtualItemType.PROFILE_FRAME || item.resolvedType() == VirtualItemType.LIVE_FRAME) {
                                         FramedUserAvatar(
                                             avatarUri = profile?.avatarUri,
                                             displayName = profile?.displayName ?: "L",
@@ -306,8 +332,11 @@ fun DynamicVirtualStoreScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = item.resolvedCategory().label,
-                                    color = Color(0xFFB3A9D1),
+                                    text = buildString {
+                                        append(item.resolvedCategory().label)
+                                        if (item.minVipTier > 0) append(" • VIP ${item.minVipTier}+")
+                                    },
+                                    color = if (item.minVipTier > 0) Color(0xFFFFD700) else Color(0xFFB3A9D1),
                                     fontSize = 10.sp,
                                     maxLines = 1
                                 )
@@ -339,6 +368,8 @@ fun DynamicVirtualStoreScreen(
         val activeOptions = remember(item) { item.activeOptions() }
         var selectedOptionId by remember(item.itemId) { mutableStateOf(activeOptions.firstOrNull()?.optionId.orEmpty()) }
         val chosenOption = activeOptions.firstOrNull { it.optionId == selectedOptionId }
+        val userVipTier = profile?.vipTier ?: 0
+        val vipEligible = item.minVipTier <= 0 || userVipTier >= item.minVipTier
         val canAfford = chosenOption != null && (profile?.coinsBalance ?: 0L) >= chosenOption.priceCoins
 
         AlertDialog(
@@ -362,7 +393,13 @@ fun DynamicVirtualStoreScreen(
                             .padding(16.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        when (item.resolvedType()) {
+                        if (item.assetUrl.startsWith("lala_luxury://")) {
+                            com.example.ui.components.AnimatedLuxuryCosmeticPreview(
+                                assetUrl = item.assetUrl,
+                                userInitial = profile?.displayName ?: "LALA",
+                                size = 94.dp
+                            )
+                        } else when (item.resolvedType()) {
                             VirtualItemType.PROFILE_FRAME, VirtualItemType.LIVE_FRAME -> {
                                 FramedUserAvatar(
                                     avatarUri = profile?.avatarUri,
@@ -418,30 +455,61 @@ fun DynamicVirtualStoreScreen(
                     }
 
                     Text(
-                        text = if (canAfford) "Your balance: ${profile?.coinsBalance ?: 0} Coins"
-                        else "Insufficient coins (Balance: ${profile?.coinsBalance ?: 0} Coins)",
-                        color = if (canAfford) Color(0xFF4ADE80) else Color(0xFFF87171),
+                        text = when {
+                            !vipEligible -> "Requires VIP ${item.minVipTier}+ (Your VIP: $userVipTier)"
+                            canAfford -> "Your balance: ${profile?.coinsBalance ?: 0} Coins"
+                            else -> "Insufficient coins (Balance: ${profile?.coinsBalance ?: 0} Coins)"
+                        },
+                        color = if (vipEligible && canAfford) Color(0xFF4ADE80) else Color(0xFFF87171),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
             },
             confirmButton = {
-                Button(
-                    onClick = {
-                        if (chosenOption != null) {
-                            onPurchaseItem(item.itemId, chosenOption.optionId)
-                            inspectingItem = null
+                val ownedRecord = remember(myCollection, item.itemId, nowMs) {
+                    myCollection.firstOrNull { it.itemId == item.itemId && it.isUsable(nowMs) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (ownedRecord != null && onEquipOwnedItem != null) {
+                        Button(
+                            onClick = {
+                                onEquipOwnedItem(ownedRecord)
+                                inspectingItem = null
+                            },
+                            enabled = !busy && !ownedRecord.equipped,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (ownedRecord.equipped) Color(0xFF10B981) else Color(0xFF8B5CF6),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier.testTag("vstore_apply_owned_btn")
+                        ) {
+                            Text(
+                                text = if (ownedRecord.equipped) "Applied ✓" else "Apply Now",
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
-                    },
-                    enabled = !busy && canAfford && chosenOption != null,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD700), contentColor = Color(0xFF120C21)),
-                    modifier = Modifier.testTag("vstore_confirm_buy_btn")
-                ) {
-                    Text(
-                        text = if (chosenOption != null) "Buy (${chosenOption.priceCoins})" else "Unavailable",
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    }
+                    Button(
+                        onClick = {
+                            if (chosenOption != null && vipEligible) {
+                                onPurchaseItem(item.itemId, chosenOption.optionId)
+                                inspectingItem = null
+                            }
+                        },
+                        enabled = !busy && vipEligible && canAfford && chosenOption != null,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD700), contentColor = Color(0xFF120C21)),
+                        modifier = Modifier.testTag("vstore_confirm_buy_btn")
+                    ) {
+                        Text(
+                            text = when {
+                                !vipEligible -> "VIP ${item.minVipTier}+ Required"
+                                chosenOption != null -> if (ownedRecord != null) "Extend (${chosenOption.priceCoins})" else "Buy (${chosenOption.priceCoins})"
+                                else -> "Unavailable"
+                            },
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
             },
             dismissButton = {

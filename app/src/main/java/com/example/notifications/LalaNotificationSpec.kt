@@ -57,11 +57,35 @@ enum class LalaNotificationType(
         importance = NotificationManager.IMPORTANCE_HIGH,
         groupKey = "com.example.group.HOST_LIVE"
     ),
+    FOLLOWER(
+        wireKey = "new_follower",
+        channelId = "lala_followers",
+        channelName = "New Followers",
+        channelDescription = "Alerts when someone starts following your profile.",
+        importance = NotificationManager.IMPORTANCE_DEFAULT,
+        groupKey = "com.example.group.FOLLOWERS"
+    ),
+    ROOM_INVITE(
+        wireKey = "audio_room_invite",
+        channelId = "lala_room_invites",
+        channelName = "Room Invitations",
+        channelDescription = "Audio party seat invitations and live room join invites.",
+        importance = NotificationManager.IMPORTANCE_HIGH,
+        groupKey = "com.example.group.ROOM_INVITES"
+    ),
+    VIP(
+        wireKey = "vip_notification",
+        channelId = "lala_vip",
+        channelName = "VIP Membership",
+        channelDescription = "VIP activations, renewals, upgrades, and expiration alerts.",
+        importance = NotificationManager.IMPORTANCE_DEFAULT,
+        groupKey = "com.example.group.VIP"
+    ),
     SYSTEM(
         wireKey = "system",
         channelId = "lala_system",
         channelName = "System & Official",
-        channelDescription = "Official announcements, security, verification, and account updates.",
+        channelDescription = "Official admin announcements, security, verification, and account updates.",
         importance = NotificationManager.IMPORTANCE_DEFAULT,
         groupKey = "com.example.group.SYSTEM"
     );
@@ -71,9 +95,12 @@ enum class LalaNotificationType(
             val normalized = raw?.trim()?.lowercase().orEmpty()
             return when (normalized) {
                 "message", "chat", "dm", "voice_message" -> MESSAGE
-                "call", "audio_call", "video_call", "incoming_call" -> CALL
+                "call", "audio_call", "video_call", "incoming_call", "video_call_request", "call_request" -> CALL
                 "gift", "diamond", "gift_received" -> GIFT
-                "host_live", "live", "party_live", "go_live" -> HOST_LIVE
+                "host_live", "live", "party_live", "go_live", "live_started" -> HOST_LIVE
+                "new_follower", "follower", "follow", "new_follow" -> FOLLOWER
+                "audio_room_invite", "room_invite", "seat_invite", "party_invite" -> ROOM_INVITE
+                "vip", "vip_notification", "vip_activated", "vip_expired" -> VIP
                 else -> SYSTEM
             }
         }
@@ -110,6 +137,9 @@ data class LalaNotificationPayload(
             LalaNotificationType.MESSAGE -> "msg:${convId ?: eventId}"
             LalaNotificationType.HOST_LIVE -> "live:${roomId ?: eventId}"
             LalaNotificationType.GIFT -> "gift:$eventId"
+            LalaNotificationType.FOLLOWER -> "follow:${senderUid ?: eventId}"
+            LalaNotificationType.ROOM_INVITE -> "invite:${roomId ?: eventId}"
+            LalaNotificationType.VIP -> "vip:$eventId"
             LalaNotificationType.SYSTEM -> "sys:$eventId"
         }
         return (anchor.hashCode() and 0x7FFFFFFF).coerceAtLeast(1001)
@@ -230,6 +260,9 @@ data class LalaNotificationPayload(
             LalaNotificationType.CALL -> "Incoming Call"
             LalaNotificationType.GIFT -> "Gift Received"
             LalaNotificationType.HOST_LIVE -> "Host is Live Now"
+            LalaNotificationType.FOLLOWER -> "New Follower"
+            LalaNotificationType.ROOM_INVITE -> "Audio Room Invitation"
+            LalaNotificationType.VIP -> "VIP Membership"
             LalaNotificationType.SYSTEM -> "LALA LIVE"
         }
 
@@ -238,6 +271,9 @@ data class LalaNotificationPayload(
             LalaNotificationType.CALL -> "Tap to answer call."
             LalaNotificationType.GIFT -> "Someone sent you a luxury gift."
             LalaNotificationType.HOST_LIVE -> "Tap to join the live stream."
+            LalaNotificationType.FOLLOWER -> "Someone started following you on LALA LIVE."
+            LalaNotificationType.ROOM_INVITE -> "You were invited to join a microphone seat."
+            LalaNotificationType.VIP -> "Your VIP membership status has been updated."
             LalaNotificationType.SYSTEM -> "Open LALA LIVE to view details."
         }
     }
@@ -250,7 +286,12 @@ object LalaNotificationChannels {
         LalaNotificationType.entries.forEach { type ->
             val channel = NotificationChannel(type.channelId, type.channelName, type.importance).apply {
                 description = type.channelDescription
-                enableVibration(type == LalaNotificationType.CALL || type == LalaNotificationType.MESSAGE || type == LalaNotificationType.HOST_LIVE)
+                enableVibration(
+                    type == LalaNotificationType.CALL ||
+                        type == LalaNotificationType.MESSAGE ||
+                        type == LalaNotificationType.HOST_LIVE ||
+                        type == LalaNotificationType.ROOM_INVITE
+                )
                 setShowBadge(true)
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 if (type == LalaNotificationType.CALL) {
@@ -268,8 +309,13 @@ object LalaNotificationChannels {
 
     fun compatPriorityFor(type: LalaNotificationType): Int = when (type) {
         LalaNotificationType.CALL -> NotificationCompat.PRIORITY_MAX
-        LalaNotificationType.MESSAGE, LalaNotificationType.HOST_LIVE -> NotificationCompat.PRIORITY_HIGH
-        LalaNotificationType.GIFT, LalaNotificationType.SYSTEM -> NotificationCompat.PRIORITY_DEFAULT
+        LalaNotificationType.MESSAGE,
+        LalaNotificationType.HOST_LIVE,
+        LalaNotificationType.ROOM_INVITE -> NotificationCompat.PRIORITY_HIGH
+        LalaNotificationType.GIFT,
+        LalaNotificationType.FOLLOWER,
+        LalaNotificationType.VIP,
+        LalaNotificationType.SYSTEM -> NotificationCompat.PRIORITY_DEFAULT
     }
 }
 

@@ -1,27 +1,77 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Chat
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.outlined.LocalFlorist
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -32,22 +82,36 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.data.*
-import com.example.ui.components.*
-import com.example.ui.theme.LalaLiveTheme
+import com.example.data.GiftCenterItem
+import com.example.data.LiveRoom
+import com.example.data.PromoBanner
+import com.example.data.PublicProfile
+import com.example.data.SocialEconomyCatalogs
+import com.example.data.SquareComment
+import com.example.data.SquarePost
+import com.example.ui.components.FramedUserAvatar
+import com.example.ui.components.LalaAsyncImage
+import com.example.ui.components.LalaFullScreenVideoDialog
+import com.example.ui.components.LalaVideoThumbnailCard
+import com.example.ui.components.PoppoPalette
+import com.example.ui.components.UniversalDiscoverySearchScreen
+import com.example.ui.components.cleanNumericLalaId
+import com.example.ui.components.formatCompactCount
+import com.example.ui.theme.LocalLalaBrand
+import com.example.ui.theme.lalaScreenCanvasBrush
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private data class MomentTopicCard(
-    val tag: String,
-    val title: String,
-    val baseHeat: Int,
-    val isHot: Boolean,
-    val emoji: String,
-    val gradient: List<Color>
-)
-
+/**
+ * Crisp HD Moments Screen matching Reference Screenshot 3:
+ * - Soft pastel-lavender top fade onto pure crisp white canvas
+ * - Header: Follow | Popular (bold + short purple underline) + subtle Search
+ * - Airy crisp white feed cards: framed avatar + author name + subtle Follow + 👋 Hi pill + ...
+ *   edge-to-edge sharp photo/video with mute toggle, date stamp, and clean ♡ / 💬 / ↪ / 🌷 action row
+ * - Expandable bottom-right circular white FAB (+/×) that fans out 3 colorful quick-create buttons
+ *   (Pink Video, Orange Gallery, Indigo Camera)
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SquareScreen(
@@ -60,6 +124,7 @@ fun SquareScreen(
     rooms: List<LiveRoom> = emptyList(),
     giftCatalog: List<GiftCenterItem> = emptyList(),
     effectiveCoins: Long = 0L,
+    isSendingGift: Boolean = false,
     onBannerClick: (PromoBanner) -> Unit = {},
     onBannerImpression: (PromoBanner) -> Unit = {},
     bannerAudienceContext: com.example.data.banner.BannerAudienceContext = com.example.data.banner.BannerAudienceContext(),
@@ -78,10 +143,13 @@ fun SquareScreen(
     onOpenRoom: (LiveRoom) -> Unit = {},
     onOpenRanking: () -> Unit
 ) {
-    var selectedFeedTab by remember { mutableIntStateOf(1) } // 0 Following, 1 Moments
-    var selectedTopic by remember { mutableStateOf<String?>(null) }
+    @Suppress("UNUSED_EXPRESSION")
+    promoBanners; onBannerClick; onBannerImpression; bannerAudienceContext; onOpenRanking
+
+    var selectedFeedTab by remember { mutableIntStateOf(1) } // 0 Follow, 1 Popular
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showComposer by remember { mutableStateOf(false) }
+    var fabExpanded by remember { mutableStateOf(false) }
     var commentsPost by remember { mutableStateOf<SquarePost?>(null) }
     var giftTargetPost by remember { mutableStateOf<SquarePost?>(null) }
     var shareTargetPost by remember { mutableStateOf<SquarePost?>(null) }
@@ -90,401 +158,208 @@ fun SquareScreen(
 
     val profileByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
 
-    val topicCards = remember {
-        listOf(
-            MomentTopicCard("#MySignatureMove", "#MySignatureMove", 65894, false, "💃", listOf(Color(0xFF8E54E9), Color(0xFFFF6B9D))),
-            MomentTopicCard("#Present Life", "#Present Life", 6146, true, "✨", listOf(Color(0xFF42C2FF), Color(0xFF6BCB77))),
-            MomentTopicCard("#Affordable GRWM", "#Affordable GRWM", 4280, true, "💄", listOf(Color(0xFFFF9A8B), Color(0xFFFF6A88))),
-            MomentTopicCard("#LalaCreator", "#LalaCreator", 3190, false, "🎬", listOf(Color(0xFF5B6CF6), Color(0xFF8C52FF)))
-        )
-    }
-
-    val defaultMomentsBanners = remember {
-        listOf(
-            PoppoDefaultBannerSlide(
-                id = "m_1",
-                title = "MySignatureMove",
-                dateRange = "16/11/2026 - 30/11/2026 (UTC+8)",
-                rewardLine = "Win up to 🪙 73,000 rewards",
-                badgeEmoji = "🎤",
-                gradientColors = listOf(Color(0xFF4C11C8), Color(0xFF9C1BF7), Color(0xFFFF2E93)),
-                actionTarget = "ranking"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "m_2",
-                title = "Lala Moments Creator Star",
-                dateRange = "Weekly Reels & Photo Challenge",
-                rewardLine = "Top Creators win VIP + 🪙 50,000",
-                badgeEmoji = "👑",
-                gradientColors = listOf(Color(0xFF390B9E), Color(0xFF7B19F0), Color(0xFFD91BFF)),
-                actionTarget = "ranking"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "m_3",
-                title = "Gift Shower on Moments",
-                dateRange = "Send Gifts on Any Post",
-                rewardLine = "70% Creator Reward Points Live!",
-                badgeEmoji = "🎁",
-                gradientColors = listOf(Color(0xFF8C14E8), Color(0xFFFF2E93), Color(0xFFFF9636)),
-                actionTarget = "ranking"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "m_4",
-                title = "Global Voice & Video Party",
-                dateRange = "Join Friends Live Anytime",
-                rewardLine = "Explore Top Trending Rooms",
-                badgeEmoji = "✨",
-                gradientColors = listOf(Color(0xFF2B0770), Color(0xFF6B14EC), Color(0xFFE0870B)),
-                actionTarget = "ranking"
-            )
-        )
-    }
-
-    val filteredPosts = remember(posts, selectedFeedTab, selectedTopic, followingUids, currentUid) {
+    val filteredPosts = remember(posts, selectedFeedTab, followingUids, currentUid) {
         posts.filter { post ->
-            val tabOk = when (selectedFeedTab) {
+            when (selectedFeedTab) {
                 0 -> post.authorUid == currentUid || post.authorUid in followingUids
                 else -> true
             }
-            val topicOk = selectedTopic == null || post.topicTag.equals(selectedTopic, ignoreCase = true)
-            tabOk && topicOk
         }
     }
 
-    LalaLiveTheme(darkTheme = false) {
-        if (showSearchOverlay) {
-            UniversalDiscoverySearchScreen(
-                currentUid = currentUid,
-                publicProfiles = publicProfiles,
-                posts = posts,
-                rooms = rooms,
-                followingUids = followingUids,
-                onToggleFollow = onToggleFollow,
-                onStartChat = { target ->
-                    showSearchOverlay = false
-                    onStartChatWithProfile(target)
-                },
-                onOpenRoom = { room ->
-                    showSearchOverlay = false
-                    onOpenRoom(room)
-                },
-                onBack = { showSearchOverlay = false }
-            )
-            return@LalaLiveTheme
-        }
+    val brand = LocalLalaBrand.current
+    val accent = MaterialTheme.colorScheme.primary
+    val activeHighlight = if (brand.isDark) brand.gold else accent
 
-        if (showComposer) {
-            PostMomentsScreen(
-                publicProfiles = publicProfiles,
-                onPublish = { topic, content, mediaType, uris, vis ->
-                    if (onPublishMediaPost != null && (uris.isNotEmpty() || mediaType == "reel")) {
-                        onPublishMediaPost(topic, content, mediaType, uris, vis)
-                    } else {
-                        onPublishPost(content, topic.ifBlank { null }, mediaType, vis)
-                    }
-                },
-                onBack = { showComposer = false }
-            )
-            return@LalaLiveTheme
-        }
+    if (showSearchOverlay) {
+        UniversalDiscoverySearchScreen(
+            currentUid = currentUid,
+            publicProfiles = publicProfiles,
+            posts = posts,
+            rooms = rooms,
+            followingUids = followingUids,
+            onToggleFollow = onToggleFollow,
+            onStartChat = { target ->
+                showSearchOverlay = false
+                onStartChatWithProfile(target)
+            },
+            onOpenRoom = { room ->
+                showSearchOverlay = false
+                onOpenRoom(room)
+            },
+            onBack = { showSearchOverlay = false }
+        )
+        return
+    }
+
+    if (showComposer) {
+        PostMomentsScreen(
+            publicProfiles = publicProfiles,
+            onPublish = { topic, content, mediaType, uris, vis ->
+                if (onPublishMediaPost != null && (uris.isNotEmpty() || mediaType == "reel")) {
+                    onPublishMediaPost(topic, content, mediaType, uris, vis)
+                } else {
+                    onPublishPost(content, topic.ifBlank { null }, mediaType, vis)
+                }
+            },
+            onBack = { showComposer = false }
+        )
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lalaScreenCanvasBrush())
+    ) {
+        // Refined Pro ambient top sheen
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to brand.headerMid.copy(alpha = if (brand.isDark) 0.34f else 0.10f),
+                        0.60f to brand.headerEnd.copy(alpha = if (brand.isDark) 0.10f else 0.03f),
+                        1.0f to Color.Transparent
+                    )
+                )
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(LalaLuxuryColors.LavenderPageBrush)
+                .statusBarsPadding()
         ) {
-            // Royal Purple → Electric Magenta Wave Header with Crowned LaLa Logo
-            LalaRoyalWaveHeader(bottomCornerRadius = 24.dp) {
+            // 1. Clean Pro Header: Follow | Popular
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    LalaCrownedLogoMark(compact = true)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    listOf("Follow", "Popular").forEachIndexed { idx, label ->
+                        val selected = selectedFeedTab == idx
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedFeedTab = idx }
+                                .padding(vertical = 2.dp)
+                                .testTag("moments_tab_${label.lowercase()}")
+                        ) {
+                            Text(
+                                text = label,
+                                style = if (selected) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
+                                color = if (selected) brand.inkPrimary else brand.inkMuted,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(if (selected) 22.dp else 0.dp)
+                                    .height(3.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.horizontalGradient(listOf(accent, brand.gold)))
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = { showSearchOverlay = true },
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("moments_search_btn")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(brand.cardSurface)
+                            .border(1.dp, brand.cardBorder, CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        LalaGlassCircleIconButton(
-                            icon = Icons.Default.Search,
-                            contentDescription = "Search users and moments",
-                            onClick = { showSearchOverlay = true },
-                            modifier = Modifier.testTag("moments_search_btn")
-                        )
-                        LalaGlassCircleIconButton(
-                            icon = Icons.Default.PhotoCamera,
-                            contentDescription = "Post Moment or Reel",
-                            onClick = { showComposer = true },
-                            modifier = Modifier.testTag("moments_compose_btn")
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search Moments",
+                            tint = brand.inkPrimary,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
             }
 
+            // 2. Elevated Pro Moments Feed
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 28.dp)
+                    .fillMaxWidth()
+                    .testTag("moments_feed_list"),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 100.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Following | Moments Luxury Tab Row
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(24.dp)
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable { selectedFeedTab = 0 }
-                                .testTag("moments_tab_following")
-                        ) {
-                            Text(
-                                text = "Following",
-                                color = if (selectedFeedTab == 0) LalaLuxuryColors.RoyalPurple else LalaLuxuryColors.InkMuted,
-                                fontSize = if (selectedFeedTab == 0) 20.sp else 16.sp,
-                                fontWeight = if (selectedFeedTab == 0) FontWeight.ExtraBold else FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selectedFeedTab == 0) 36.dp else 0.dp)
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selectedFeedTab == 0) Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                        else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                                    )
-                            )
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable { selectedFeedTab = 1 }
-                                .testTag("moments_tab_moments")
-                        ) {
-                            Text(
-                                text = "Moments",
-                                color = if (selectedFeedTab == 1) LalaLuxuryColors.RoyalPurple else LalaLuxuryColors.InkMuted,
-                                fontSize = if (selectedFeedTab == 1) 20.sp else 16.sp,
-                                fontWeight = if (selectedFeedTab == 1) FontWeight.ExtraBold else FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selectedFeedTab == 1) 42.dp else 0.dp)
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selectedFeedTab == 1) Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                        else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                                    )
-                            )
-                        }
-                    }
-                }
-
-                // CEO-Controlled Event Poster Carousel (square_top) with 4 smooth dots
-                item {
-                    PoppoPromoBannerCarousel(
-                        banners = promoBanners,
-                        placement = "square_top",
-                        defaultSlides = defaultMomentsBanners,
-                        audienceContext = bannerAudienceContext,
-                        onBannerImpression = onBannerImpression,
-                        onRemoteBannerClick = { banner -> onBannerClick(banner) },
-                        onDefaultSlideClick = { onOpenRanking() },
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
-                    )
-                }
-
-                // Topics Section Header + Elevated Pearl-Lavender Horizontal Topic Cards
-                item {
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.LocalFireDepartment,
-                                contentDescription = null,
-                                tint = Color(0xFFFF6B2B),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Topics",
-                                color = LalaLuxuryColors.InkPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.clickable { selectedTopic = null }
-                        ) {
-                            Text(
-                                text = if (selectedTopic != null) "All Topics" else "More",
-                                color = LalaLuxuryColors.RoyalPurple,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = LalaLuxuryColors.RoyalPurple,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(9.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(topicCards) { tc ->
-                            val isSelected = selectedTopic == tc.tag
-                            val liveHeat = tc.baseHeat + posts.count { it.topicTag.equals(tc.tag, ignoreCase = true) } * 12
-                            Box(modifier = Modifier.padding(top = 5.dp)) {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = if (isSelected) Color(0xFFF0E4FF) else LalaLuxuryColors.PearlSurface,
-                                    border = BorderStroke(
-                                        width = if (isSelected) 1.4.dp else 1.dp,
-                                        color = if (isSelected) LalaLuxuryColors.RoyalPurple else LalaLuxuryColors.LavenderBorder
-                                    ),
-                                    shadowElevation = 2.dp,
-                                    modifier = Modifier
-                                        .width(172.dp)
-                                        .height(68.dp)
-                                        .clickable {
-                                            selectedTopic = if (isSelected) null else tc.tag
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(54.dp)
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(Brush.linearGradient(tc.gradient)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(tc.emoji, fontSize = 23.sp)
-                                        }
-                                        Column(
-                                            modifier = Modifier.weight(1f),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Text(
-                                                text = tc.title,
-                                                color = LalaLuxuryColors.InkPrimary,
-                                                fontSize = 12.2.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 2,
-                                                lineHeight = 14.5.sp,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                            ) {
-                                                Icon(
-                                                    Icons.Default.LocalFireDepartment,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFFFF6B2B),
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Text(
-                                                    text = liveHeat.toString(),
-                                                    color = Color(0xFFE0521B),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                if (tc.isHot) {
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = Color.Transparent,
-                                        shadowElevation = 3.dp,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .offset(x = 2.dp, y = (-5).dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Brush.horizontalGradient(listOf(Color(0xFFFF2E93), Color(0xFFFF5E6C))))
-                                    ) {
-                                        Text(
-                                            text = "Hot",
-                                            color = Color.White,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-
-                // Feed Posts
                 if (filteredPosts.isEmpty()) {
-                    item {
+                    item(key = "moments_empty") {
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = LalaLuxuryColors.PearlSurface,
-                            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                            shadowElevation = 2.dp,
+                            shape = RoundedCornerShape(20.dp),
+                            color = brand.cardSurface,
+                            border = BorderStroke(1.dp, brand.cardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .padding(vertical = 12.dp)
                         ) {
                             Column(
                                 modifier = Modifier.padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = LalaLuxuryColors.RoyalPurple, modifier = Modifier.size(30.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = activeHighlight,
+                                    modifier = Modifier.size(32.dp)
+                                )
                                 Text(
-                                    text = if (selectedFeedTab == 0) "No Moments from followed creators yet" else "Be the first to share a Moment!",
-                                    color = LalaLuxuryColors.InkPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
+                                    text = if (selectedFeedTab == 0) "No Moments from followed creators yet"
+                                    else "Be the first to share a Moment",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = brand.inkPrimary
                                 )
-                                LalaRoyalGradientPillButton(
-                                    text = "Post a Moment / Reel",
+                                Button(
                                     onClick = { showComposer = true },
-                                    height = 38.dp,
-                                    fontSize = 12.5.sp
-                                )
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = accent)
+                                ) {
+                                    Text("Post Moment", color = Color.White, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
                 } else {
                     items(filteredPosts, key = { it.id }) { post ->
                         val authorProfile = profileByUid[post.authorUid]
-                        MomentFeedPostCard(
+                        val isFollowingAuthor = post.authorUid in followingUids
+                        CrispMomentPostCard(
                             post = post,
                             authorProfile = authorProfile,
                             currentUid = currentUid,
+                            isFollowingAuthor = isFollowingAuthor,
+                            onToggleFollow = {
+                                val target = authorProfile ?: PublicProfile(
+                                    userId = post.authorUid,
+                                    lalaId = cleanNumericLalaId(post.authorLalaId),
+                                    displayName = post.authorName,
+                                    countryName = post.authorCountry,
+                                    avatarUri = post.authorAvatarUri
+                                )
+                                onToggleFollow(target)
+                            },
                             onLike = { onLikePost(post) },
                             onOpenComments = {
                                 onOpenComments(post.id)
@@ -514,39 +389,163 @@ fun SquareScreen(
             }
         }
 
+            // 3. Expandable Bottom-Right Arc Composer FAB (Exact Screenshot 3)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 18.dp),
+                contentAlignment = Alignment.BottomEnd
+            ) {
+                // Top-left Pink Video FAB
+                AnimatedVisibility(
+                    visible = fabExpanded,
+                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier.offset(x = (-14).dp, y = (-88).dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFFF4D9E),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clickable {
+                                fabExpanded = false
+                                showComposer = true
+                            }
+                            .testTag("moments_fab_video")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.Movie,
+                                contentDescription = "Post Video",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Mid-left Orange Gallery FAB
+                AnimatedVisibility(
+                    visible = fabExpanded,
+                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier.offset(x = (-74).dp, y = (-42).dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFFF9547),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clickable {
+                                fabExpanded = false
+                                showComposer = true
+                            }
+                            .testTag("moments_fab_gallery")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = "Post Photo",
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Bottom-left Indigo Camera FAB
+                AnimatedVisibility(
+                    visible = fabExpanded,
+                    enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
+                    exit = scaleOut() + fadeOut(),
+                    modifier = Modifier.offset(x = (-66).dp, y = 26.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF6B78FF),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clickable {
+                                fabExpanded = false
+                                showComposer = true
+                            }
+                            .testTag("moments_fab_camera")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoCamera,
+                                contentDescription = "Open Camera",
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Main Pro Circular + / × FAB
+                Surface(
+                    shape = CircleShape,
+                    color = accent,
+                    shadowElevation = 8.dp,
+                    border = BorderStroke(1.2.dp, brand.gold.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clickable { fabExpanded = !fabExpanded }
+                        .testTag("moments_compose_btn")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (fabExpanded) Icons.Default.Close else Icons.Default.Add,
+                            contentDescription = if (fabExpanded) "Close menu" else "Create Moment",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         // Comments Bottom Sheet
         commentsPost?.let { post ->
             var commentInput by remember { mutableStateOf("") }
             ModalBottomSheet(
                 onDismissRequest = { commentsPost = null },
-                containerColor = Color.White,
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                containerColor = brand.cardSurface,
+                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 20.dp),
+                        .padding(horizontal = 18.dp)
+                        .padding(bottom = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         "Comments (${activeComments.size})",
-                        color = PoppoPalette.InkDark,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.titleMedium,
+                        color = brand.inkPrimary
                     )
                     if (activeComments.isEmpty()) {
-                        Text("No comments yet. Say something nice!", color = PoppoPalette.InkMuted, fontSize = 12.5.sp)
+                        Text("No comments yet. Say something nice!", style = MaterialTheme.typography.bodyMedium, color = brand.inkMuted)
                     } else {
                         LazyColumn(
                             modifier = Modifier.heightIn(max = 240.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(activeComments, key = { it.id }) { c ->
-                                Surface(shape = RoundedCornerShape(10.dp), color = PoppoPalette.PageBg, modifier = Modifier.fillMaxWidth()) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        Text(c.authorName, color = PoppoPalette.InkDark, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                        Text(c.text, color = PoppoPalette.InkSecondary, fontSize = 12.5.sp)
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = brand.subtleSurface,
+                                    border = BorderStroke(1.dp, brand.cardBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(c.authorName, style = MaterialTheme.typography.labelMedium, color = brand.inkPrimary, fontWeight = FontWeight.Bold)
+                                        Text(c.text, style = MaterialTheme.typography.bodyMedium, color = brand.inkSecondary)
                                     }
                                 }
                             }
@@ -560,7 +559,7 @@ fun SquareScreen(
                         OutlinedTextField(
                             value = commentInput,
                             onValueChange = { commentInput = it },
-                            placeholder = { Text("Add a comment...", fontSize = 13.sp) },
+                            placeholder = { Text("Add a comment...", style = MaterialTheme.typography.bodyMedium) },
                             singleLine = true,
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.weight(1f)
@@ -573,9 +572,9 @@ fun SquareScreen(
                                 }
                             },
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(42.dp)
                                 .clip(CircleShape)
-                                .background(PoppoPalette.IndigoPill)
+                                .background(accent)
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send comment", tint = Color.White, modifier = Modifier.size(18.dp))
                         }
@@ -590,6 +589,7 @@ fun SquareScreen(
                 post = post,
                 gifts = giftCatalog.ifEmpty { SocialEconomyCatalogs.defaultGiftCatalog },
                 myCoins = effectiveCoins,
+                isSendingGift = isSendingGift,
                 onSendGift = { gift, qty -> onSendPostGift(post, gift, qty) },
                 onDismiss = { giftTargetPost = null }
             )
@@ -605,7 +605,7 @@ fun SquareScreen(
             )
         }
 
-        // Full-screen Moments Photo Lightbox
+        // Full-screen Photo Lightbox
         previewPhotoUri?.let { uri ->
             Dialog(
                 onDismissRequest = { previewPhotoUri = null },
@@ -640,22 +640,24 @@ fun SquareScreen(
                 }
             }
         }
-        // Full-screen Moments Video / Reel Player
+
+        // Full-screen Video / Reel Player
         previewVideoData?.let { (videoUrl, videoTitle) ->
-            com.example.ui.components.LalaFullScreenVideoDialog(
+            LalaFullScreenVideoDialog(
                 videoUrl = videoUrl,
                 title = videoTitle,
                 onDismiss = { previewVideoData = null }
             )
         }
-    }
 }
 
 @Composable
-private fun MomentFeedPostCard(
+private fun CrispMomentPostCard(
     post: SquarePost,
     authorProfile: PublicProfile?,
     currentUid: String,
+    isFollowingAuthor: Boolean,
+    onToggleFollow: () -> Unit,
     onLike: () -> Unit,
     onOpenComments: () -> Unit,
     onOpenGift: () -> Unit,
@@ -664,152 +666,189 @@ private fun MomentFeedPostCard(
     onDelete: () -> Unit,
     onReport: () -> Unit,
     onPreviewPhoto: (String) -> Unit,
-    onPlayVideo: (String) -> Unit = {}
+    onPlayVideo: (String) -> Unit
 ) {
+    val brand = LocalLalaBrand.current
+    val accent = MaterialTheme.colorScheme.primary
     var showMenu by remember { mutableStateOf(false) }
+    var videoMuted by remember { mutableStateOf(true) }
     val hasLiked = currentUid in post.likedByUids
-    val hasShared = currentUid in post.sharedByUids
     val avatarModel = authorProfile?.avatarUri?.takeIf { it.isNotBlank() }
         ?: post.authorAvatarUri?.takeIf { it.isNotBlank() }
-    val flag = LalaCatalogs.countryFlags[post.authorCountry] ?: LalaCatalogs.countryFlags[authorProfile?.countryCode ?: ""] ?: "🌐"
     val dateLabel = remember(post.createdAt) {
         val ms = (post.createdAt?.seconds ?: (System.currentTimeMillis() / 1000L)) * 1000L
         SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(ms))
     }
+    val likeScale by animateFloatAsState(
+        targetValue = if (hasLiked) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "moment_like_scale"
+    )
 
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = LalaLuxuryColors.PearlSurface,
-        border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-        shadowElevation = 2.5.dp,
+        color = brand.cardSurface,
+        border = BorderStroke(1.dp, brand.cardBorder),
+        shadowElevation = if (brand.isDark) 0.dp else 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp)
+            .testTag("moment_card_${post.id}")
     ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        // Header Row: Avatar, Name + Flag, Level pills, 3-dot Menu
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp)
         ) {
-            FramedUserAvatar(
-                avatarUri = avatarModel,
-                displayName = post.authorName,
-                frameId = authorProfile?.equippedFrameId,
-                size = 44.dp
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+            // Author Header Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FramedUserAvatar(
+                    avatarUri = avatarModel,
+                    displayName = post.authorName,
+                    frameId = authorProfile?.equippedFrameId,
+                    size = 44.dp,
+                    userLevel = authorProfile?.userLevel ?: 1,
+                    vipTier = authorProfile?.vipTier ?: 0
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = post.authorName,
-                        color = PoppoPalette.InkDark,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(text = flag, fontSize = 12.sp)
-                    if ((authorProfile?.userLevel ?: 0) > 1) {
-                        CompactLevelBadge(level = authorProfile!!.userLevel)
-                    }
-                    if ((authorProfile?.streamingLevel ?: 0) > 1) {
-                        CompactStreamingLevelBadge(streamingLevel = authorProfile!!.streamingLevel)
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val isFemale = post.authorGender.equals("female", ignoreCase = true)
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isFemale) Color(0xFFFF6E9F) else Color(0xFF39C5FF)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (isFemale) "♀ 22" else "♂ 25",
-                            color = Color.White,
-                            fontSize = 9.5.sp,
+                            text = post.authorName.ifBlank { "Lala Creator" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = brand.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (post.authorUid != currentUid) {
+                            Text(
+                                text = if (isFollowingAuthor) "• Following" else "• Follow",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isFollowingAuthor) brand.inkMuted else (if (brand.isDark) brand.gold else accent),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = onToggleFollow)
+                                    .padding(horizontal = 2.dp)
+                            )
+                        }
+                    }
+                    val isFemale = post.authorGender.equals("female", ignoreCase = true)
+                    val level = (authorProfile?.userLevel ?: 1).coerceAtLeast(1)
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (isFemale) brand.roseContainer else brand.accentPillBg
+                    ) {
+                        Text(
+                            text = if (isFemale) "♀ $level" else "♂ $level",
+                            color = if (isFemale) brand.rose else brand.cyan,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
+                }
+
+                if (post.authorUid != currentUid) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = brand.accentPillBg,
+                        border = BorderStroke(1.dp, brand.cardBorder),
+                        modifier = Modifier.clickable(onClick = onMessageAuthor)
+                    ) {
+                        Text(
+                            text = "👋 Hi",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = brand.accentPillText,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+
+                Box {
+                    IconButton(onClick = { showMenu = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.MoreHoriz,
+                            contentDescription = "Options",
+                            tint = brand.inkMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        if (post.authorUid != currentUid) {
+                            DropdownMenuItem(
+                                text = { Text("Message ${post.authorName}") },
+                                onClick = { showMenu = false; onMessageAuthor() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Report Moment") },
+                                onClick = { showMenu = false; onReport() }
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("Delete Moment", color = MaterialTheme.colorScheme.error) },
+                                onClick = { showMenu = false; onDelete() }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Caption
+            if (post.content.isNotBlank()) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     Text(
-                        text = "ID ${cleanNumericLalaId(post.authorLalaId)}",
-                        color = PoppoPalette.InkMuted,
-                        fontSize = 10.5.sp
+                        text = post.content,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = brand.inkPrimary
                     )
-                }
-            }
-            Box {
-                IconButton(onClick = { showMenu = true }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "Options", tint = PoppoPalette.InkMuted, modifier = Modifier.size(18.dp))
-                }
-                DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                    if (post.authorUid != currentUid) {
-                        DropdownMenuItem(
-                            text = { Text("Message ${post.authorName}") },
-                            onClick = { showMenu = false; onMessageAuthor() }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Report Moment") },
-                            onClick = { showMenu = false; onReport() }
-                        )
-                    } else {
-                        DropdownMenuItem(
-                            text = { Text("Delete Moment", color = MaterialTheme.colorScheme.error) },
-                            onClick = { showMenu = false; onDelete() }
+                    if (!post.topicTag.isNullOrBlank()) {
+                        Text(
+                            text = post.topicTag,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (brand.isDark) brand.gold else accent,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
             }
-        }
 
-        // Indented Content Body matching Poppo clean timeline style
-        Column(
-            modifier = Modifier.padding(start = 50.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (!post.topicTag.isNullOrBlank()) {
-                Text(
-                    text = post.topicTag,
-                    color = PoppoPalette.IndigoPill,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Text(
-                text = post.content,
-                color = PoppoPalette.InkDark,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp
-            )
-
-            // Photo / Multi-Photo / Video / Reel preview (supports Cloud Storage URLs & Base64 data URIs)
+            // Smooth Rounded Framed Media Showcase
             val validMedia = remember(post.mediaUris) { post.mediaUris.filter { it.isNotBlank() } }
             if (validMedia.isNotEmpty() || post.mediaType == "reel" || post.mediaType == "video") {
                 val isVideoOrReel = post.mediaType == "video" || post.mediaType == "reel"
                 if (!isVideoOrReel && validMedia.size > 1) {
                     val displayPhotos = validMedia.take(3)
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         displayPhotos.forEach { photoUri ->
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(if (displayPhotos.size == 2) 152.dp else 112.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFF0F1F8))
+                                    .height(if (displayPhotos.size == 2) 190.dp else 135.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(brand.subtleSurface)
+                                    .border(1.dp, brand.cardBorder, RoundedCornerShape(14.dp))
                                     .clickable { onPreviewPhoto(photoUri) }
                             ) {
                                 LalaAsyncImage(
@@ -823,27 +862,53 @@ private fun MomentFeedPostCard(
                     }
                 } else if (isVideoOrReel) {
                     val firstMedia = validMedia.firstOrNull()
-                    com.example.ui.components.LalaVideoThumbnailCard(
-                        videoSource = firstMedia,
-                        badgeLabel = if (post.mediaType == "reel") "REEL" else "VIDEO",
-                        onPlayClick = if (!firstMedia.isNullOrBlank()) {
-                            { onPlayVideo(firstMedia) }
-                        } else null,
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.86f)
-                            .height(220.dp)
-                            .testTag("moment_video_card_${post.id}")
-                    )
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .height(312.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color(0xFF101422))
+                            .border(1.dp, brand.cardBorder, RoundedCornerShape(16.dp))
+                    ) {
+                        LalaVideoThumbnailCard(
+                            videoSource = firstMedia,
+                            badgeLabel = if (post.mediaType == "reel") "REEL" else "VIDEO",
+                            onPlayClick = if (!firstMedia.isNullOrBlank()) {
+                                { onPlayVideo(firstMedia) }
+                            } else null,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("moment_video_card_${post.id}")
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(12.dp)
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.5f))
+                                .clickable { videoMuted = !videoMuted },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (videoMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                                contentDescription = if (videoMuted) "Muted" else "Unmuted",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 } else {
                     val firstMedia = validMedia.firstOrNull()
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.86f)
-                            .height(204.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                Brush.linearGradient(listOf(Color(0xFF282442), Color(0xFF4F3B78)))
-                            )
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .height(292.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(brand.subtleSurface)
+                            .border(1.dp, brand.cardBorder, RoundedCornerShape(16.dp))
                             .clickable(enabled = !firstMedia.isNullOrBlank()) {
                                 firstMedia?.let(onPreviewPhoto)
                             },
@@ -861,115 +926,116 @@ private fun MomentFeedPostCard(
                 }
             }
 
-            // Date stamp
-            Text(text = dateLabel, color = PoppoPalette.InkMuted, fontSize = 11.sp)
+            // Subtle Date Stamp
+            Text(
+                text = dateLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = brand.inkMuted,
+                modifier = Modifier.padding(horizontal = 14.dp)
+            )
 
-            // Sleek Bottom Action Row: Share (1/UID) | Gift | Comment | Like (1/UID)
+            // Clean Action Bar
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onOpenShare)
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                        .testTag("moment_share_${post.id}")
+                    horizontalArrangement = Arrangement.spacedBy(26.dp)
                 ) {
-                    Icon(
-                        Icons.Default.Share,
-                        contentDescription = "Share to user",
-                        tint = if (hasShared) PoppoPalette.IndigoPill else PoppoPalette.InkSecondary,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    if (post.sharesCount > 0) {
-                        Text(
-                            formatCompactCount(post.sharesCount),
-                            color = if (hasShared) PoppoPalette.IndigoPill else PoppoPalette.InkSecondary,
-                            fontSize = 11.5.sp
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    // Gift on Post
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenGift)
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                            .testTag("moment_gift_${post.id}")
-                    ) {
-                        Icon(
-                            Icons.Default.CardGiftcard,
-                            contentDescription = "Send gift on post",
-                            tint = Color(0xFFFF7B3D),
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Text(
-                            text = if (post.giftsCount > 0) formatCompactCount(post.giftsCount) else "Gift",
-                            color = Color(0xFFFF7B3D),
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    // Comment
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClick = onOpenComments)
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Chat,
-                            contentDescription = "Comments",
-                            tint = PoppoPalette.InkSecondary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Text(
-                            text = formatCompactCount(post.commentsCount),
-                            color = PoppoPalette.InkSecondary,
-                            fontSize = 11.5.sp
-                        )
-                    }
-
-                    // Like (Strictly 1 like per UID/Gmail)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(onClick = onLike)
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                            .padding(vertical = 4.dp)
                             .testTag("moment_like_${post.id}")
                     ) {
                         Icon(
                             imageVector = if (hasLiked) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
-                            contentDescription = "Like moment",
-                            tint = if (hasLiked) PoppoPalette.HeartRed else PoppoPalette.InkSecondary,
-                            modifier = Modifier.size(18.dp)
+                            contentDescription = "Like",
+                            tint = if (hasLiked) brand.rose else brand.inkMuted,
+                            modifier = Modifier
+                                .size(22.dp)
+                                .scale(likeScale)
                         )
                         Text(
                             text = formatCompactCount(post.likesCount),
-                            color = if (hasLiked) PoppoPalette.HeartRed else PoppoPalette.InkSecondary,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (hasLiked) FontWeight.Bold else FontWeight.Normal
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasLiked) brand.rose else brand.inkMuted
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenComments)
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                            contentDescription = "Comments",
+                            tint = brand.inkMuted,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = formatCompactCount(post.commentsCount),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = brand.inkMuted
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onOpenShare)
+                            .padding(vertical = 4.dp)
+                            .testTag("moment_share_${post.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Reply,
+                            contentDescription = "Share",
+                            tint = brand.inkMuted,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = formatCompactCount(post.sharesCount),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = brand.inkMuted
                         )
                     }
                 }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenGift)
+                        .padding(vertical = 4.dp)
+                        .testTag("moment_gift_${post.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.LocalFlorist,
+                        contentDescription = "Send Gift",
+                        tint = brand.gold,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = formatCompactCount(post.giftsCount),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = brand.inkSecondary
+                    )
+                }
             }
         }
-    }
     }
 }

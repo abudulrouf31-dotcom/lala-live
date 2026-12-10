@@ -7,6 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,25 +24,30 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,19 +62,13 @@ import com.example.data.chat.ChatDeliveryStatus
 import com.example.notifications.AppForegroundTracker
 import com.example.notifications.LalaNotificationDispatcher
 import com.example.ui.components.*
-import com.example.ui.theme.LalaLiveTheme
+import com.example.ui.theme.LocalLalaBrand
+import com.example.ui.theme.lalaScreenCanvasBrush
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.tasks.await
 
-private val MsgInkPrimary = LalaLuxuryColors.InkPrimary
-private val MsgInkSecondary = LalaLuxuryColors.InkSecondary
-private val MsgOfficialPillBg = Color(0xFFEDE2FF)
-private val MsgOfficialPillText = LalaLuxuryColors.RoyalPurple
 private val MsgBadgeRed = Color(0xFFFF2B56)
-private val MsgOrangeCircle = Color(0xFFFFA524)
-private val MsgCoralCircle = Color(0xFFFF4D67)
-private val MsgBrandAccent = LalaLuxuryColors.RoyalPurple
-private val MsgChatCanvas = LalaLuxuryColors.LavenderCanvas
 
 private enum class MessageSubView {
     NONE,
@@ -105,19 +111,37 @@ fun MessageScreen(
     onNavigateAnnouncementTarget: (String) -> Unit,
     onOpenHelpCenter: () -> Unit,
     initialOpenConvId: String? = null,
-    onConsumedInitialOpenConv: () -> Unit = {}
+    onConsumedInitialOpenConv: () -> Unit = {},
+    mutualFriendUids: Set<String> = emptySet(),
+    newFollowersCount: Int = 0,
+    activePartyCount: Int = 0,
+    onOpenFriendsList: () -> Unit = {},
+    onOpenEventCenter: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onOpenPartyTab: () -> Unit = {}
 ) {
     var activeConversation by remember { mutableStateOf<Conversation?>(null) }
+    var activeConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var subView by remember { mutableStateOf(MessageSubView.NONE) }
-    var showPlusMenu by remember { mutableStateOf(false) }
-    var showMoreSheet by remember { mutableStateOf(false) }
-    var showEmptyConfirm by remember { mutableStateOf(false) }
-    var showNotificationsSheet by remember { mutableStateOf(false) }
-    var batchDeleteMode by remember { mutableStateOf(false) }
-    var selectedConvIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var inspectedPeerProfile by remember { mutableStateOf<PublicProfile?>(null) }
 
     val profilesByUid = remember(allPublicProfiles) {
         allPublicProfiles.associateBy { it.userId }
+    }
+
+    // Lazily resolve freshest PublicProfile (live DP, Frame, Levels) when inspecting a user from Inbox/Chat
+    val msgContext = LocalContext.current
+    LaunchedEffect(inspectedPeerProfile?.userId) {
+        val targetUid = inspectedPeerProfile?.userId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val fresh = runCatching {
+            val dbId = msgContext.getString(com.example.R.string.firestore_database_id)
+            val fs = com.google.firebase.firestore.FirebaseFirestore.getInstance(dbId)
+            val snap = fs.collection("publicProfiles").document(targetUid).get().await()
+            snap.toObject(PublicProfile::class.java)
+        }.getOrNull()
+        if (fresh != null && inspectedPeerProfile?.userId == targetUid) {
+            inspectedPeerProfile = fresh.copy(userId = targetUid)
+        }
     }
 
     LaunchedEffect(initialOpenConvId, conversations) {
@@ -125,44 +149,104 @@ fun MessageScreen(
         val match = conversations.firstOrNull { it.id == targetId }
         if (match != null) {
             activeConversation = match
+            activeConversationId = match.id
             onOpenConversation(match.id)
             onConsumedInitialOpenConv()
         }
     }
 
+    // Restore open chat automatically if configuration changes recreated Compose state
+    LaunchedEffect(activeConversationId, conversations) {
+        val savedId = activeConversationId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        if (activeConversation == null) {
+            conversations.firstOrNull { it.id == savedId }?.let { restored ->
+                activeConversation = restored
+                onOpenConversation(restored.id)
+            }
+        }
+    }
+
     val activeConvLive = activeConversation?.let { selected ->
         conversations.firstOrNull { it.id == selected.id } ?: selected
+    } ?: activeConversationId?.let { savedId ->
+        conversations.firstOrNull { it.id == savedId }
     }
 
     if (activeConvLive != null) {
         BackHandler {
             onTypingChanged(activeConvLive.id, false)
             activeConversation = null
+            activeConversationId = null
         }
-        val peerUid = activeConvLive.participantUids.firstOrNull { it != currentUid } ?: "peer"
+    }
+
+    if (activeConvLive != null) {
+        val currentConv = activeConvLive
+        val peerUid = currentConv.participantUids.firstOrNull { it != currentUid } ?: "peer"
         val peerProfile = profilesByUid[peerUid]
         DirectChatView(
             currentUid = currentUid,
-            conversation = activeConvLive,
+            conversation = currentConv,
             peerProfile = peerProfile,
             messages = activeMessages,
             onBack = {
-                onTypingChanged(activeConvLive.id, false)
+                onTypingChanged(currentConv.id, false)
                 activeConversation = null
+                activeConversationId = null
             },
-            onSend = { text -> onSendDirectMessage(activeConvLive, text) },
+            onSend = { text -> onSendDirectMessage(currentConv, text) },
             onSendRich = { text, type, uri, durationSec ->
-                onSendRichMessage(activeConvLive, text, type, uri, durationSec)
+                onSendRichMessage(currentConv, text, type, uri, durationSec)
             },
-            onDeleteMessage = { msgId -> onDeleteMessage(activeConvLive.id, msgId) },
-            onTypingChanged = { typing -> onTypingChanged(activeConvLive.id, typing) },
-            onMarkDelivered = { ids -> onMarkDelivered(activeConvLive.id, ids) },
-            onMarkRead = { unreadIds -> onMarkRead(activeConvLive, unreadIds) },
-            onStartAudioCall = { onStartAudioCall(peerUid, activeConvLive.peerName) },
-            onStartVideoCall = { onStartVideoCall(peerUid, activeConvLive.peerName) },
-            onBlock = { onBlockUser(peerUid, activeConvLive.peerName, activeConvLive.peerLalaId) },
+            onDeleteMessage = { msgId -> onDeleteMessage(currentConv.id, msgId) },
+            onTypingChanged = { typing -> onTypingChanged(currentConv.id, typing) },
+            onMarkDelivered = { ids -> onMarkDelivered(currentConv.id, ids) },
+            onMarkRead = { unreadIds -> onMarkRead(currentConv, unreadIds) },
+            onStartAudioCall = { onStartAudioCall(peerUid, currentConv.peerName) },
+            onStartVideoCall = { onStartVideoCall(peerUid, currentConv.peerName) },
+            onInspectPeerProfile = {
+                if (!currentConv.isGroup && peerUid.isNotBlank() && peerUid != "peer") {
+                    inspectedPeerProfile = peerProfile ?: PublicProfile(
+                        userId = peerUid,
+                        displayName = currentConv.peerName.ifBlank { "Lala User" },
+                        lalaId = currentConv.peerLalaId.orEmpty()
+                    )
+                }
+            },
+            onBlock = { onBlockUser(peerUid, currentConv.peerName, currentConv.peerLalaId) },
             onReport = { onReportUser(peerUid, "Reported from Direct Message") }
         )
+        inspectedPeerProfile?.let { target ->
+            val liveTarget = profilesByUid[target.userId]?.takeIf { !it.avatarUri.isNullOrBlank() || target.avatarUri.isNullOrBlank() } ?: target
+            LiveUserProfileCardSheet(
+                displayName = liveTarget.displayName.ifBlank { "Lala User" },
+                numericId = liveTarget.lalaId,
+                avatarUri = liveTarget.avatarUri,
+                frameId = liveTarget.equippedFrameId,
+                countryCode = liveTarget.countryCode,
+                countryLabel = liveTarget.countryName ?: "Global",
+                wealthLevel = liveTarget.wealthLevel.coerceAtLeast(liveTarget.userLevel),
+                charmLevel = liveTarget.charmLevel,
+                vipTier = liveTarget.vipTier,
+                role = when {
+                    liveTarget.bdBadge -> "admin"
+                    liveTarget.agencyBadge -> "agent"
+                    else -> "user"
+                },
+                agencyName = liveTarget.agencyName,
+                followersCount = liveTarget.followersCount,
+                receivedGiftsCount = liveTarget.receivedGiftsCount,
+                verified = liveTarget.hasActiveBlueTick(),
+                isSelf = liveTarget.userId == currentUid,
+                isFollowing = liveTarget.userId in mutualFriendUids,
+                isHostViewer = false,
+                onToggleFollow = {},
+                onReportUser = { onReportUser(liveTarget.userId, "Reported from profile") },
+                onSendGift = {},
+                onOpenChat = { inspectedPeerProfile = null },
+                onDismiss = { inspectedPeerProfile = null }
+            )
+        }
         return
     }
 
@@ -202,11 +286,13 @@ fun MessageScreen(
                     onStartChatWithProfile(profile) { openedConv ->
                         subView = MessageSubView.NONE
                         activeConversation = openedConv
+                        activeConversationId = openedConv.id
                     }
                 },
                 onOpenConversation = { conv ->
                     subView = MessageSubView.NONE
                     activeConversation = conv
+                    activeConversationId = conv.id
                     onOpenConversation(conv.id)
                 },
                 onBack = { subView = MessageSubView.NONE }
@@ -221,6 +307,7 @@ fun MessageScreen(
                     onCreateGroupChat(name, members) { openedConv ->
                         subView = MessageSubView.NONE
                         activeConversation = openedConv
+                        activeConversationId = openedConv.id
                     }
                 },
                 onBack = { subView = MessageSubView.NONE }
@@ -230,687 +317,76 @@ fun MessageScreen(
         MessageSubView.NONE -> Unit
     }
 
-    val unreadAnnCount = remember(officialAnnouncements, readAnnouncementIds) {
-        officialAnnouncements.count { it.id !in readAnnouncementIds }
-    }
-    val latestAnn = officialAnnouncements.firstOrNull()
-    val latestAnnTime = latestAnn?.let { ann ->
-        val raw = ann.dateLabel.trim()
-        val timePart = raw.substringAfter(" ", "").take(5)
-        timePart.ifBlank { formatClockTime(ann.createdAt) }
-    }.orEmpty()
-    val latestAnnPreview = buildString {
-        append(latestAnn?.title ?: "Welcome to Lala Live!")
-        if (latestAnnTime.isNotBlank()) append(" · $latestAnnTime")
-    }
-
-    val securityNotifs = remember(notifications) {
-        notifications.filter { it.category == "account_security" }
-    }
-    val unreadSecCount = remember(securityNotifs) { securityNotifs.count { !it.read } }
-    val latestSec = securityNotifs.firstOrNull()
-    val latestSecTime = formatClockTime(latestSec?.createdAt)
-    val latestSecHeadline = latestSec?.body?.lineSequence()?.firstOrNull()?.take(34)
-        ?: "Your account has been logged in. P..."
-    val latestSecPreview = buildString {
-        append(latestSecHeadline)
-        if (latestSecTime.isNotBlank()) append(" · $latestSecTime")
-    }
-
-    val totalUnreadCount = unreadAnnCount + unreadSecCount + conversations.count {
-        it.lastSenderUid != null && it.lastSenderUid != currentUid && !it.lastReadBy.contains(currentUid)
-    }
-
-    LalaLiveTheme(darkTheme = false) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(LalaLuxuryColors.LavenderPageBrush)
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Royal Purple → Electric Magenta Wave Header
-                LalaRoyalWaveHeader(bottomCornerRadius = 26.dp) {
-                    if (batchDeleteMode) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    batchDeleteMode = false
-                                    selectedConvIds = emptySet()
-                                }
-                            ) {
-                                Text("Cancel", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            Text(
-                                text = "Select Chats (${selectedConvIds.size})",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            TextButton(
-                                onClick = {
-                                    selectedConvIds = if (selectedConvIds.size == conversations.size) {
-                                        emptySet()
-                                    } else {
-                                        conversations.map { it.id }.toSet()
-                                    }
-                                }
-                            ) {
-                                Text(
-                                    text = if (selectedConvIds.size == conversations.size && conversations.isNotEmpty()) "Clear" else "Select All",
-                                    color = LalaLuxuryColors.GoldBright,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 10.dp, top = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            LalaCrownedLogoMark(compact = true)
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                LalaGlassCircleIconButton(
-                                    icon = Icons.Rounded.Search,
-                                    contentDescription = "Search users by ID",
-                                    onClick = { subView = MessageSubView.USER_SEARCH },
-                                    modifier = Modifier.testTag("message_search_btn")
-                                )
-
-                                Box {
-                                    LalaGlassCircleIconButton(
-                                        icon = Icons.Rounded.Add,
-                                        contentDescription = "Create Group or More",
-                                        onClick = { showPlusMenu = true },
-                                        modifier = Modifier.testTag("message_plus_btn")
-                                    )
-
-                                    // Sleek Floating Popover Menu
-                                    DropdownMenu(
-                                        expanded = showPlusMenu,
-                                        onDismissRequest = { showPlusMenu = false },
-                                        offset = DpOffset(x = (-6).dp, y = 2.dp),
-                                        shape = RoundedCornerShape(16.dp),
-                                        containerColor = Color.White,
-                                        shadowElevation = 10.dp,
-                                        modifier = Modifier
-                                            .width(164.dp)
-                                            .testTag("message_plus_dropdown")
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "Create Group",
-                                                    fontSize = 13.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MsgInkPrimary
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Outlined.Group,
-                                                    contentDescription = null,
-                                                    tint = LalaLuxuryColors.RoyalPurple,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                showPlusMenu = false
-                                                subView = MessageSubView.CREATE_GROUP
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            modifier = Modifier.height(44.dp).testTag("menu_create_group")
-                                        )
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "More",
-                                                    fontSize = 13.5.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MsgInkPrimary
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    Icons.Rounded.MoreHoriz,
-                                                    contentDescription = null,
-                                                    tint = LalaLuxuryColors.RoyalPurple,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = {
-                                                showPlusMenu = false
-                                                showMoreSheet = true
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                            modifier = Modifier.height(44.dp).testTag("menu_more_actions")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Message Title + Decorative Floating Heart-Envelope Emblem
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "Message",
-                                    fontSize = 23.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White,
-                                    modifier = Modifier.testTag("message_screen_title")
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(86.dp)
-                                        .height(3.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.horizontalGradient(
-                                                listOf(Color.White, LalaLuxuryColors.GoldBright, Color.Transparent)
-                                            )
-                                        )
-                                )
-                            }
-
-                            // Luminous Envelope-Heart Badge Accent
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color.White.copy(alpha = 0.22f),
-                                border = BorderStroke(1.dp, LalaLuxuryColors.GoldBright.copy(alpha = 0.65f)),
-                                modifier = Modifier
-                                    .graphicsLayer { rotationZ = -9f }
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .background(
-                                            Brush.linearGradient(
-                                                listOf(Color(0xFFFFF4FA), Color(0xFFFAD7FF))
-                                            )
-                                        )
-                                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.MarkEmailRead,
-                                            contentDescription = null,
-                                            tint = LalaLuxuryColors.RoyalPurple,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Icon(
-                                            Icons.Rounded.Favorite,
-                                            contentDescription = null,
-                                            tint = LalaLuxuryColors.HotPink,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+    MessageInboxBody(
+        currentUid = currentUid,
+        notifications = notifications,
+        officialAnnouncements = officialAnnouncements,
+        readAnnouncementIds = readAnnouncementIds,
+        allPublicProfiles = allPublicProfiles,
+        profilesByUid = profilesByUid,
+        conversations = conversations,
+        mutualFriendUids = mutualFriendUids,
+        newFollowersCount = newFollowersCount,
+        activePartyCount = activePartyCount,
+        messageNotificationsEnabled = messageNotificationsEnabled,
+        onMarkNotificationRead = onMarkNotificationRead,
+        onMarkAnnouncementsRead = onMarkAnnouncementsRead,
+        onMarkAllUnreadRead = onMarkAllUnreadRead,
+        onEmptyMessageList = onEmptyMessageList,
+        onDeleteConversations = onDeleteConversations,
+        onToggleMessageNotifications = onToggleMessageNotifications,
+        onStartChatWithProfile = onStartChatWithProfile,
+        onOpenConversationObj = { conv ->
+            activeConversation = conv
+            activeConversationId = conv.id
+            onOpenConversation(conv.id)
+        },
+        onOpenOfficialAnnouncements = { subView = MessageSubView.OFFICIAL_ANNOUNCEMENT },
+        onOpenAccountSecurity = { subView = MessageSubView.ACCOUNT_SECURITY },
+        onOpenCreateGroup = { subView = MessageSubView.CREATE_GROUP },
+        onOpenFriendsList = onOpenFriendsList,
+        onOpenEventCenter = onOpenEventCenter,
+        onOpenSettings = onOpenSettings,
+        onOpenPartyTab = onOpenPartyTab,
+        onInspectUserProfile = { target -> inspectedPeerProfile = target }
+    )
+    inspectedPeerProfile?.let { target ->
+        val liveTarget = profilesByUid[target.userId]?.takeIf { !it.avatarUri.isNullOrBlank() || target.avatarUri.isNullOrBlank() } ?: target
+        LiveUserProfileCardSheet(
+            displayName = liveTarget.displayName.ifBlank { "Lala User" },
+            numericId = liveTarget.lalaId,
+            avatarUri = liveTarget.avatarUri,
+            frameId = liveTarget.equippedFrameId,
+            countryCode = liveTarget.countryCode,
+            countryLabel = liveTarget.countryName ?: "Global",
+            wealthLevel = liveTarget.wealthLevel.coerceAtLeast(liveTarget.userLevel),
+            charmLevel = liveTarget.charmLevel,
+            vipTier = liveTarget.vipTier,
+            role = when {
+                liveTarget.bdBadge -> "admin"
+                liveTarget.agencyBadge -> "agent"
+                else -> "user"
+            },
+            agencyName = liveTarget.agencyName,
+            followersCount = liveTarget.followersCount,
+            receivedGiftsCount = liveTarget.receivedGiftsCount,
+            verified = liveTarget.hasActiveBlueTick(),
+            isSelf = liveTarget.userId == currentUid,
+            isFollowing = liveTarget.userId in mutualFriendUids,
+            isHostViewer = false,
+            onToggleFollow = {},
+            onReportUser = { onReportUser(liveTarget.userId, "Reported from inbox profile") },
+            onSendGift = {},
+            onOpenChat = {
+                inspectedPeerProfile = null
+                onStartChatWithProfile(liveTarget) { openedConv ->
+                    activeConversation = openedConv
+                    activeConversationId = openedConv.id
+                    onOpenConversation(openedConv.id)
                 }
-
-                // Luminous Pearl-White Lavender-Bordered Message List
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item(key = "pinned_official_announcement") {
-                        OfficialInboxRow(
-                            iconGradient = listOf(Color(0xFFFFC131), Color(0xFFFF8F1F)),
-                            icon = Icons.Rounded.Notifications,
-                            title = "Official Announcement",
-                            subtitle = latestAnnPreview,
-                            unreadCount = unreadAnnCount,
-                            onClick = { subView = MessageSubView.OFFICIAL_ANNOUNCEMENT },
-                            modifier = Modifier.testTag("message_row_official_announcement")
-                        )
-                    }
-
-                    item(key = "pinned_account_security") {
-                        OfficialInboxRow(
-                            iconGradient = listOf(Color(0xFFFF5F7E), Color(0xFFE62E5C)),
-                            icon = Icons.Rounded.HealthAndSafety,
-                            title = "Account Security Center",
-                            subtitle = latestSecPreview,
-                            unreadCount = unreadSecCount,
-                            onClick = { subView = MessageSubView.ACCOUNT_SECURITY },
-                            modifier = Modifier.testTag("message_row_account_security")
-                        )
-                    }
-
-                    items(conversations, key = { it.id }) { conv ->
-                        val isUnread = conv.lastSenderUid != null &&
-                            conv.lastSenderUid != currentUid &&
-                            !conv.lastReadBy.contains(currentUid)
-                        val checked = conv.id in selectedConvIds
-                        val timeLabel = formatClockTime(conv.updatedAt)
-                        val initials = conv.peerName
-                            .trim()
-                            .split(" ")
-                            .filter { it.isNotBlank() }
-                            .take(2)
-                            .joinToString("") { it.first().uppercase() }
-                            .ifBlank { "L" }
-
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = LalaLuxuryColors.PearlSurface,
-                            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                            shadowElevation = 2.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    if (batchDeleteMode) {
-                                        selectedConvIds = if (checked) selectedConvIds - conv.id else selectedConvIds + conv.id
-                                    } else {
-                                        activeConversation = conv
-                                        onOpenConversation(conv.id)
-                                    }
-                                }
-                                .testTag("conversation_row_${conv.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                if (batchDeleteMode) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = {
-                                            selectedConvIds = if (it) selectedConvIds + conv.id else selectedConvIds - conv.id
-                                        },
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = MsgBrandAccent,
-                                            uncheckedColor = Color(0xFFB4A8D6),
-                                            checkmarkColor = Color.White
-                                        )
-                                    )
-                                }
-
-                                // Vivid Royal-Purple → Magenta Circular Avatar with optional Unread Dot
-                                Box(contentAlignment = Alignment.Center) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                Brush.linearGradient(
-                                                    if (conv.isGroup) {
-                                                        listOf(Color(0xFF5D13E8), Color(0xFFB31DFF))
-                                                    } else {
-                                                        listOf(Color(0xFF6B18F0), Color(0xFFD91BFF))
-                                                    }
-                                                )
-                                            )
-                                            .border(1.2.dp, LalaLuxuryColors.LavenderBorderStrong, CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (conv.isGroup) {
-                                            Text(
-                                                text = initials,
-                                                color = Color.White,
-                                                fontSize = 15.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
-                                        } else {
-                                            Text(
-                                                text = initials.take(1),
-                                                color = Color.White,
-                                                fontSize = 17.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
-                                        }
-                                    }
-                                    val convPeerUid = conv.participantUids.firstOrNull { it != currentUid }
-                                    val convPeerOnline = !conv.isGroup && convPeerUid != null && profilesByUid[convPeerUid]?.online == true
-                                    if (convPeerOnline && !batchDeleteMode) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomEnd)
-                                                .size(13.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFF22C55E))
-                                                .border(2.dp, Color.White, CircleShape)
-                                        )
-                                    }
-                                    if (isUnread && !batchDeleteMode) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .offset(x = 2.dp, y = (-2).dp)
-                                                .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                                                .clip(CircleShape)
-                                                .background(MsgBadgeRed)
-                                                .border(1.2.dp, Color.White, CircleShape)
-                                                .padding(horizontal = 4.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text("1", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
-                                        }
-                                    }
-                                }
-
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = conv.peerName,
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MsgInkPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (conv.isGroup) {
-                                            Surface(
-                                                shape = RoundedCornerShape(999.dp),
-                                                color = MsgOfficialPillBg
-                                            ) {
-                                                Text(
-                                                    text = "Group",
-                                                    color = MsgOfficialPillText,
-                                                    fontSize = 9.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    val convPeerTypingPreview = conv.typingUids.any { it != currentUid }
-                                    Text(
-                                        text = if (convPeerTypingPreview) "Typing..." else conv.lastMessage.ifBlank { "Tap to chat" },
-                                        fontSize = 12.2.sp,
-                                        fontWeight = if (convPeerTypingPreview) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (convPeerTypingPreview) MsgBrandAccent else MsgInkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    if (timeLabel.isNotBlank()) {
-                                        Text(
-                                            text = timeLabel,
-                                            fontSize = 11.5.sp,
-                                            color = LalaLuxuryColors.InkMuted,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = LalaLuxuryColors.RoyalPurple.copy(alpha = 0.65f),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Bottom "Chat Freely • Connect • Share • Enjoy" Royal Promo Card
-                    item(key = "chat_freely_banner") {
-                        Spacer(Modifier.height(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = Color.Transparent,
-                            border = BorderStroke(1.2.dp, Color(0xAAFFE6A3)),
-                            shadowElevation = 6.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color(0xFF4C11C8), Color(0xFF8B1EF5), Color(0xFFD91BFF))
-                                    )
-                                )
-                                .clickable { subView = MessageSubView.USER_SEARCH }
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White.copy(alpha = 0.18f))
-                                        .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Send,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(21.dp)
-                                    )
-                                }
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = "Chat Freely",
-                                        color = Color.White,
-                                        fontSize = 16.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = "Connect • Share • Enjoy",
-                                        color = Color.White.copy(alpha = 0.90f),
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(Brush.linearGradient(listOf(Color(0xFFFF66B2), Color(0xFFFF2E93))))
-                                            .border(1.2.dp, Color.White.copy(alpha = 0.7f), CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Rounded.Forum, contentDescription = null, tint = Color.White, modifier = Modifier.size(17.dp))
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(Brush.linearGradient(listOf(Color(0xFF9B4DFF), Color(0xFF5D13E8))))
-                                            .border(1.2.dp, Color.White.copy(alpha = 0.7f), CircleShape),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Rounded.ChatBubble, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (batchDeleteMode) {
-                    Surface(
-                        color = Color.White,
-                        shadowElevation = 6.dp,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                        ) {
-                            Button(
-                                enabled = selectedConvIds.isNotEmpty(),
-                                onClick = {
-                                    onDeleteConversations(selectedConvIds.toList())
-                                    selectedConvIds = emptySet()
-                                    batchDeleteMode = false
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = MsgBadgeRed),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(44.dp)
-                                    .testTag("batch_delete_confirm_btn")
-                            ) {
-                                Text(
-                                    text = "Delete Selected (${selectedConvIds.size})",
-                                    color = Color.White,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Sleek Compact White "More" Bottom Sheet
-        if (showMoreSheet) {
-            ModalBottomSheet(
-                onDismissRequest = { showMoreSheet = false },
-                containerColor = Color.White,
-                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                dragHandle = null
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                ) {
-                    MoreSheetActionItem(
-                        label = "Empty the message list",
-                        testTag = "more_empty_list",
-                        onClick = {
-                            showMoreSheet = false
-                            showEmptyConfirm = true
-                        }
-                    )
-                    HorizontalDivider(color = Color(0xFFF2F3F7), thickness = 0.8.dp)
-                    MoreSheetActionItem(
-                        label = "Set unread messages as read",
-                        testTag = "more_mark_all_read",
-                        onClick = {
-                            showMoreSheet = false
-                            onMarkAllUnreadRead()
-                        }
-                    )
-                    HorizontalDivider(color = Color(0xFFF2F3F7), thickness = 0.8.dp)
-                    MoreSheetActionItem(
-                        label = "Delete chat history in batches",
-                        testTag = "more_batch_delete",
-                        onClick = {
-                            showMoreSheet = false
-                            selectedConvIds = emptySet()
-                            batchDeleteMode = true
-                        }
-                    )
-                    HorizontalDivider(color = Color(0xFFF2F3F7), thickness = 0.8.dp)
-                    MoreSheetActionItem(
-                        label = "New Message Notifications",
-                        testTag = "more_new_msg_notifs",
-                        onClick = {
-                            showMoreSheet = false
-                            showNotificationsSheet = true
-                        }
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .background(Color(0xFFF5F6FA))
-                    )
-                    MoreSheetActionItem(
-                        label = "Cancel",
-                        testTag = "more_cancel",
-                        onClick = { showMoreSheet = false }
-                    )
-                }
-            }
-        }
-
-        if (showEmptyConfirm) {
-            AlertDialog(
-                onDismissRequest = { showEmptyConfirm = false },
-                containerColor = Color.White,
-                title = { Text("Empty the message list?", fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = MsgInkPrimary) },
-                text = {
-                    Text(
-                        "All direct and group conversations will be cleared from your message list.",
-                        fontSize = 13.sp,
-                        color = MsgInkSecondary
-                    )
-                },
-                dismissButton = {
-                    TextButton(onClick = { showEmptyConfirm = false }) {
-                        Text("Cancel", color = MsgInkPrimary, fontSize = 13.sp)
-                    }
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            showEmptyConfirm = false
-                            onEmptyMessageList()
-                        }
-                    ) {
-                        Text("Empty", color = MsgBadgeRed, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            )
-        }
-
-        if (showNotificationsSheet) {
-            NewMessageNotificationsSheet(
-                notificationsEnabled = messageNotificationsEnabled,
-                unreadCount = totalUnreadCount,
-                onToggleNotifications = onToggleMessageNotifications,
-                onMarkAllRead = onMarkAllUnreadRead,
-                onDismiss = { showNotificationsSheet = false }
-            )
-        }
+            },
+            onDismiss = { inspectedPeerProfile = null }
+        )
     }
 }
 
@@ -925,10 +401,10 @@ private fun OfficialInboxRow(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = LalaLuxuryColors.PearlSurface,
-        border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-        shadowElevation = 2.dp,
+        border = BorderStroke(0.8.dp, LalaLuxuryColors.LavenderBorder),
+        shadowElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
@@ -936,24 +412,24 @@ private fun OfficialInboxRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Box(
                     modifier = Modifier
-                        .size(46.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .background(Brush.linearGradient(iconGradient))
-                        .border(1.2.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+                        .border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = icon,
                         contentDescription = title,
                         tint = Color.White,
-                        modifier = Modifier.size(23.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 if (unreadCount > 0) {
@@ -990,18 +466,18 @@ private fun OfficialInboxRow(
                         text = title,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
-                        color = MsgInkPrimary,
+                        color = LocalLalaBrand.current.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MsgOfficialPillBg
+                        color = LocalLalaBrand.current.accentPillBg
                     ) {
                         Text(
                             text = "Official",
-                            color = MsgOfficialPillText,
+                            color = LocalLalaBrand.current.accentPillText,
                             fontSize = 9.5.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.5.dp)
@@ -1012,7 +488,7 @@ private fun OfficialInboxRow(
                 Text(
                     text = subtitle,
                     fontSize = 12.sp,
-                    color = MsgInkSecondary,
+                    color = LocalLalaBrand.current.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1021,7 +497,7 @@ private fun OfficialInboxRow(
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = LalaLuxuryColors.RoyalPurple.copy(alpha = 0.65f),
+                tint = LocalLalaBrand.current.accentPrimary.copy(alpha = 0.72f),
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -1046,7 +522,7 @@ private fun MoreSheetActionItem(
             text = label,
             fontSize = 14.sp,
             fontWeight = FontWeight.Medium,
-            color = MsgInkPrimary,
+            color = LocalLalaBrand.current.inkPrimary,
             textAlign = TextAlign.Center
         )
     }
@@ -1067,6 +543,7 @@ private fun DirectChatView(
     onMarkRead: (List<String>) -> Unit,
     onStartAudioCall: () -> Unit,
     onStartVideoCall: () -> Unit,
+    onInspectPeerProfile: () -> Unit = {},
     onBlock: () -> Unit,
     onReport: () -> Unit
 ) {
@@ -1133,25 +610,38 @@ private fun DirectChatView(
         }
     }
 
-    // Debounced typing indicator with 3.5s inactivity auto-clear
-    LaunchedEffect(input) {
+    // Debounced typing indicator with zero unnecessary writes on mount/keystrokes
+    var isLocallyTyping by remember(conversation.id) { mutableStateOf(false) }
+    LaunchedEffect(conversation.id, input) {
         if (input.isNotBlank()) {
-            onTypingChanged(true)
+            if (!isLocallyTyping) {
+                isLocallyTyping = true
+                onTypingChanged(true)
+            }
             delay(3500L)
-            onTypingChanged(false)
-        } else {
+            if (isLocallyTyping) {
+                isLocallyTyping = false
+                onTypingChanged(false)
+            }
+        } else if (isLocallyTyping) {
+            isLocallyTyping = false
             onTypingChanged(false)
         }
     }
 
+    // Phase 9: Keep normal chat conversation interface free of unnecessary system messages & duplicates
+    val visibleMessages = remember(messages) {
+        ChatDeliveryStateMachine.filterUserVisibleChatMessages(messages)
+    }
+
     // Monotonic Delivered -> Seen acknowledgement for incoming peer messages
-    LaunchedEffect(conversation.id, messages) {
-        val toDeliver = ChatDeliveryStateMachine.messagesNeedingDeliveredAck(messages, currentUid)
+    LaunchedEffect(conversation.id, visibleMessages) {
+        val toDeliver = ChatDeliveryStateMachine.messagesNeedingDeliveredAck(visibleMessages, currentUid)
         if (toDeliver.isNotEmpty()) {
             onMarkDelivered(toDeliver)
         }
-        val toRead = ChatDeliveryStateMachine.messagesNeedingReadAck(messages, currentUid)
-        if (toRead.isNotEmpty() || currentUid !in conversation.lastReadBy) {
+        val toRead = ChatDeliveryStateMachine.messagesNeedingReadAck(visibleMessages, currentUid)
+        if (toRead.isNotEmpty() || ChatDeliveryStateMachine.isConversationUnread(conversation, currentUid)) {
             onMarkRead(toRead)
         }
     }
@@ -1169,6 +659,9 @@ private fun DirectChatView(
 
     val peerIsTyping = conversation.typingUids.any { it != currentUid }
     val peerHasRead = conversation.lastReadBy.any { it != currentUid }
+    val isPeerOnline = remember(peerProfile, conversation.isGroup) {
+        !conversation.isGroup && ChatDeliveryStateMachine.isEffectivelyOnline(peerProfile)
+    }
     val presenceLabel = remember(peerProfile, peerIsTyping, conversation.isGroup) {
         if (conversation.isGroup) {
             if (peerIsTyping) "Someone is typing..." else "${conversation.participantUids.size} members"
@@ -1176,20 +669,26 @@ private fun DirectChatView(
             ChatDeliveryStateMachine.formatPresenceLabel(peerProfile, peerIsTyping)
         }
     }
-    val isPeerOnline = !conversation.isGroup && peerProfile?.online == true
 
-    LalaLiveTheme(darkTheme = false) {
+    val brand = LocalLalaBrand.current
+    val canvasBrush = lalaScreenCanvasBrush()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(canvasBrush)
+    ) {
         Scaffold(
-            containerColor = MsgChatCanvas,
+            containerColor = Color.Transparent,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                Surface(color = Color.White, shadowElevation = 0.5.dp) {
+                Surface(color = brand.cardSurface, shadowElevation = 1.dp) {
                     Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .height(54.dp)
+                                .height(56.dp)
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1200,16 +699,57 @@ private fun DirectChatView(
                                 Icon(
                                     Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                     contentDescription = "Back",
-                                    tint = MsgInkPrimary,
+                                    tint = brand.inkPrimary,
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            if (conversation.isGroup) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 10.dp)
+                                        .size(36.dp)
+                                        .clip(CircleShape)
+                                        .background(Brush.linearGradient(listOf(brand.accentPrimary, brand.accentSecondary))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Group, contentDescription = "Group chat", tint = Color.White, modifier = Modifier.size(19.dp))
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 10.dp)
+                                        .clickable(onClick = onInspectPeerProfile)
+                                        .testTag("chat_peer_avatar_tap")
+                                ) {
+                                    com.example.ui.components.FramedUserAvatar(
+                                        avatarUri = peerProfile?.avatarUri,
+                                        displayName = conversation.peerName,
+                                        frameId = peerProfile?.equippedFrameId,
+                                        size = 36.dp,
+                                        userLevel = peerProfile?.wealthLevel ?: peerProfile?.userLevel ?: 1,
+                                        vipTier = peerProfile?.vipTier ?: 0
+                                    )
+                                    if (isPeerOnline) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF22C55E))
+                                                .border(1.5.dp, brand.cardSurface, CircleShape)
+                                        )
+                                    }
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(enabled = !conversation.isGroup, onClick = onInspectPeerProfile)
+                            ) {
                                 Text(
                                     text = conversation.peerName,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MsgInkPrimary,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = brand.inkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1222,17 +762,17 @@ private fun DirectChatView(
                                             modifier = Modifier
                                                 .size(7.dp)
                                                 .clip(CircleShape)
-                                                .background(if (peerIsTyping) MsgBrandAccent else Color(0xFF22C55E))
+                                                .background(if (peerIsTyping) brand.accentPrimary else Color(0xFF22C55E))
                                         )
                                     }
                                     Text(
                                         text = presenceLabel,
-                                        fontSize = 11.sp,
+                                        style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (isPeerOnline || peerIsTyping) FontWeight.SemiBold else FontWeight.Normal,
                                         color = when {
-                                            peerIsTyping -> MsgBrandAccent
-                                            isPeerOnline -> Color(0xFF159A57)
-                                            else -> MsgInkSecondary
+                                            peerIsTyping -> brand.accentPrimary
+                                            isPeerOnline -> Color(0xFF22C55E)
+                                            else -> brand.inkMuted
                                         },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -1243,37 +783,37 @@ private fun DirectChatView(
                             if (!conversation.isGroup) {
                                 IconButton(
                                     onClick = onStartAudioCall,
-                                    modifier = Modifier.size(44.dp).testTag("chat_audio_call_btn")
+                                    modifier = Modifier.size(46.dp).testTag("chat_audio_call_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Call, contentDescription = "Start Audio Call", tint = Color(0xFF159A57), modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Call, contentDescription = "Start Audio Call", tint = Color(0xFF22C55E), modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(
                                     onClick = onStartVideoCall,
-                                    modifier = Modifier.size(44.dp).testTag("chat_video_call_btn")
+                                    modifier = Modifier.size(46.dp).testTag("chat_video_call_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Videocam, contentDescription = "Start Video Call", tint = MsgBrandAccent, modifier = Modifier.size(21.dp))
+                                    Icon(Icons.Rounded.Videocam, contentDescription = "Start Video Call", tint = brand.accentPrimary, modifier = Modifier.size(21.dp))
                                 }
                             }
                             Box {
-                                IconButton(onClick = { showMenu = true }, modifier = Modifier.size(44.dp)) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Chat options", tint = MsgInkPrimary, modifier = Modifier.size(20.dp))
+                                IconButton(onClick = { showMenu = true }, modifier = Modifier.size(46.dp)) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Chat options", tint = brand.inkPrimary, modifier = Modifier.size(20.dp))
                                 }
                                 DropdownMenu(
                                     expanded = showMenu,
                                     onDismissRequest = { showMenu = false },
-                                    containerColor = Color.White,
-                                    shape = RoundedCornerShape(12.dp)
+                                    containerColor = brand.cardSurface,
+                                    shape = RoundedCornerShape(14.dp)
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("Report User", fontSize = 13.5.sp, color = MsgInkPrimary) },
-                                        leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = MsgInkSecondary, modifier = Modifier.size(18.dp)) },
+                                        text = { Text("Report User", style = MaterialTheme.typography.bodyMedium, color = brand.inkPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = brand.inkMuted, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             showMenu = false
                                             onReport()
                                         }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Block User", fontSize = 13.5.sp, color = MsgBadgeRed) },
+                                        text = { Text("Block User", style = MaterialTheme.typography.bodyMedium, color = MsgBadgeRed) },
                                         leadingIcon = { Icon(Icons.Default.Block, contentDescription = null, tint = MsgBadgeRed, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             showMenu = false
@@ -1283,7 +823,7 @@ private fun DirectChatView(
                                 }
                             }
                         }
-                        HorizontalDivider(color = Color(0xFFEDF0F6), thickness = 0.8.dp)
+                        HorizontalDivider(color = brand.cardBorder, thickness = 0.8.dp)
                     }
                 }
             }
@@ -1297,30 +837,36 @@ private fun DirectChatView(
             ) {
                 if (peerIsTyping) {
                     Surface(
-                        color = Color(0xFFEDEFFF),
+                        color = brand.accentPillBg,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("chat_typing_banner")
                     ) {
                         Text(
                             "${conversation.peerName} is typing...",
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = MsgBrandAccent,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            style = MaterialTheme.typography.labelMedium,
+                            color = brand.accentPillText,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                         )
                     }
                 }
 
+                val chatScrollState = androidx.compose.foundation.lazy.rememberLazyListState()
+                LaunchedEffect(conversation.id, visibleMessages.size) {
+                    if (visibleMessages.isNotEmpty()) {
+                        chatScrollState.scrollToItem(visibleMessages.lastIndex)
+                    }
+                }
                 LazyColumn(
+                    state = chatScrollState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 10.dp)
+                        .padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp)
                 ) {
-                    items(messages, key = { it.id }) { msg ->
+                    items(visibleMessages, key = { it.id }) { msg ->
                         val mine = msg.senderUid == currentUid
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1335,24 +881,40 @@ private fun DirectChatView(
                                     Icon(
                                         Icons.Default.DeleteOutline,
                                         contentDescription = "Delete message",
-                                        tint = MsgInkSecondary,
+                                        tint = brand.inkMuted,
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
                             }
+                            val bubbleShape = if (mine) {
+                                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 5.dp)
+                            } else {
+                                RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 5.dp, bottomEnd = 18.dp)
+                            }
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (mine) MsgBrandAccent else Color.White,
-                                border = if (mine) null else BorderStroke(0.8.dp, Color(0xFFE9EDF5)),
-                                modifier = Modifier.widthIn(max = 268.dp)
+                                shape = bubbleShape,
+                                color = if (mine) Color.Transparent else brand.cardSurface,
+                                border = if (mine) null else BorderStroke(0.9.dp, brand.cardBorder),
+                                shadowElevation = if (mine) 2.dp else 0.5.dp,
+                                modifier = Modifier
+                                    .widthIn(max = 268.dp)
+                                    .then(
+                                        if (mine) {
+                                            Modifier.background(
+                                                Brush.linearGradient(
+                                                    listOf(brand.accentPrimary, brand.accentSecondary)
+                                                ),
+                                                bubbleShape
+                                            )
+                                        } else Modifier
+                                    )
                             ) {
-                                Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                                     if (conversation.isGroup && !mine) {
                                         Text(
                                             text = msg.senderName,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MsgBrandAccent
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = brand.accentPrimary
                                         )
                                         Spacer(Modifier.height(2.dp))
                                     }
@@ -1372,7 +934,7 @@ private fun DirectChatView(
                                                 )
                                                 Spacer(Modifier.height(5.dp))
                                             }
-                                            Text(msg.text, color = if (mine) Color.White else MsgInkPrimary, fontSize = 12.5.sp)
+                                            Text(msg.text, color = if (mine) Color.White else brand.inkPrimary, style = MaterialTheme.typography.bodyMedium)
                                         }
                                         "video" -> {
                                             if (!msg.mediaUri.isNullOrBlank()) {
@@ -1395,8 +957,8 @@ private fun DirectChatView(
                                                     playingChatVideoUrl = msg.mediaUri
                                                 }
                                             ) {
-                                                Icon(Icons.Default.PlayCircleFilled, contentDescription = null, tint = if (mine) Color(0xFFFFDF8E) else MsgBrandAccent, modifier = Modifier.size(20.dp))
-                                                Text(msg.text, color = if (mine) Color.White else MsgInkPrimary, fontSize = 12.5.sp)
+                                                Icon(Icons.Default.PlayCircleFilled, contentDescription = null, tint = if (mine) brand.gold else brand.accentPrimary, modifier = Modifier.size(20.dp))
+                                                Text(msg.text, color = if (mine) Color.White else brand.inkPrimary, style = MaterialTheme.typography.bodyMedium)
                                             }
                                         }
                                         "voice" -> {
@@ -1414,9 +976,8 @@ private fun DirectChatView(
                                         else -> {
                                             Text(
                                                 text = msg.text,
-                                                color = if (mine) Color.White else MsgInkPrimary,
-                                                fontSize = 13.5.sp,
-                                                lineHeight = 18.sp
+                                                color = if (mine) Color.White else brand.inkPrimary,
+                                                style = MaterialTheme.typography.bodyMedium
                                             )
                                         }
                                     }
@@ -1427,7 +988,7 @@ private fun DirectChatView(
                                     ) {
                                         Text(
                                             text = formatTimestamp(msg.createdAt),
-                                            color = if (mine) Color.White.copy(alpha = 0.78f) else MsgInkSecondary,
+                                            color = if (mine) Color.White.copy(alpha = 0.78f) else brand.inkMuted,
                                             fontSize = 10.sp
                                         )
                                         if (mine) {
@@ -1453,7 +1014,7 @@ private fun DirectChatView(
                 }
 
                 if (showStickers) {
-                    Surface(color = Color.White) {
+                    Surface(color = brand.cardSurface) {
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1461,7 +1022,8 @@ private fun DirectChatView(
                             items(SocialEconomyCatalogs.chatStickers) { sticker ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = Color(0xFFF3F5FA),
+                                    color = brand.subtleSurface,
+                                    border = BorderStroke(0.7.dp, brand.cardBorder),
                                     modifier = Modifier.clickable {
                                         onSendRich(sticker, "sticker", null, 0)
                                         showStickers = false
@@ -1475,18 +1037,22 @@ private fun DirectChatView(
                 }
 
                 if (!voiceErrorHint.isNullOrBlank()) {
-                    Surface(color = Color(0xFFFFF1F2), modifier = Modifier.fillMaxWidth()) {
+                    Surface(color = MsgBadgeRed.copy(alpha = 0.14f), modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = voiceErrorHint.orEmpty(),
-                            fontSize = 11.5.sp,
+                            style = MaterialTheme.typography.labelMedium,
                             color = MsgBadgeRed,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
                         )
                     }
                 }
 
-                // Crisp Light Composer & Media Bar (with Real Voice Recorder)
-                Surface(color = Color.White, shadowElevation = 4.dp) {
+                // Pro Composer & Media Bar (with Real Voice Recorder)
+                Surface(
+                    color = brand.cardSurface,
+                    border = BorderStroke(0.8.dp, brand.cardBorder),
+                    shadowElevation = 4.dp
+                ) {
                     Column {
                         if (isRecordingVoice) {
                             Row(
@@ -1504,9 +1070,9 @@ private fun DirectChatView(
                                         recordingSeconds = 0
                                     },
                                     modifier = Modifier
-                                        .size(42.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFFFFE4E6))
+                                        .background(MsgBadgeRed.copy(alpha = 0.16f))
                                         .testTag("chat_voice_cancel_btn")
                                 ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Cancel voice recording", tint = MsgBadgeRed)
@@ -1519,11 +1085,9 @@ private fun DirectChatView(
                                 )
                                 Text(
                                     text = "Recording ${ChatDeliveryStateMachine.formatVoiceDuration(recordingSeconds)}",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MsgInkPrimary
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = brand.inkPrimary
                                 )
-                                // Live amplitude bars
                                 Row(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1559,7 +1123,7 @@ private fun DirectChatView(
                                         contentColor = Color.White
                                     ),
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(46.dp)
                                         .testTag("chat_voice_send_btn")
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice message", modifier = Modifier.size(18.dp))
@@ -1574,13 +1138,13 @@ private fun DirectChatView(
                             ) {
                                 IconButton(
                                     onClick = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                    modifier = Modifier.size(42.dp).testTag("chat_pick_photo_btn")
+                                    modifier = Modifier.size(44.dp).testTag("chat_pick_photo_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Image, contentDescription = "Send photo", tint = MsgBrandAccent, modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Image, contentDescription = "Send photo", tint = brand.accentPrimary, modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(
                                     onClick = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                                    modifier = Modifier.size(42.dp).testTag("chat_pick_video_btn")
+                                    modifier = Modifier.size(44.dp).testTag("chat_pick_video_btn")
                                 ) {
                                     Icon(Icons.Rounded.VideoLibrary, contentDescription = "Send video", tint = Color(0xFFF04E78), modifier = Modifier.size(20.dp))
                                 }
@@ -1596,22 +1160,22 @@ private fun DirectChatView(
                                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         }
                                     },
-                                    modifier = Modifier.size(42.dp).testTag("chat_record_voice_btn")
+                                    modifier = Modifier.size(44.dp).testTag("chat_record_voice_btn")
                                 ) {
-                                    Icon(Icons.Rounded.Mic, contentDescription = "Record voice message", tint = Color(0xFF159A57), modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.Mic, contentDescription = "Record voice message", tint = Color(0xFF22C55E), modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(
                                     onClick = { showStickers = !showStickers },
-                                    modifier = Modifier.size(42.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
-                                    Icon(Icons.Rounded.EmojiEmotions, contentDescription = "Emojis and stickers", tint = Color(0xFFF59E0B), modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Rounded.EmojiEmotions, contentDescription = "Emojis and stickers", tint = brand.gold, modifier = Modifier.size(20.dp))
                                 }
                             }
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                                    .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 OutlinedTextField(
@@ -1622,17 +1186,18 @@ private fun DirectChatView(
                                             voiceErrorHint = null
                                         }
                                     },
-                                    placeholder = { Text("Write a message...", fontSize = 13.sp, color = MsgInkSecondary) },
+                                    placeholder = { Text("Write a message...", style = MaterialTheme.typography.bodyMedium, color = brand.inkMuted) },
                                     singleLine = true,
-                                    textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, color = MsgInkPrimary),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = brand.inkPrimary),
                                     shape = RoundedCornerShape(22.dp),
                                     colors = OutlinedTextFieldDefaults.colors(
-                                        focusedContainerColor = Color(0xFFF3F5FA),
-                                        unfocusedContainerColor = Color(0xFFF3F5FA),
-                                        focusedBorderColor = MsgBrandAccent,
-                                        unfocusedBorderColor = Color.Transparent,
-                                        focusedTextColor = MsgInkPrimary,
-                                        unfocusedTextColor = MsgInkPrimary
+                                        focusedContainerColor = brand.subtleSurface,
+                                        unfocusedContainerColor = brand.subtleSurface,
+                                        focusedBorderColor = brand.accentPrimary,
+                                        unfocusedBorderColor = brand.cardBorder,
+                                        focusedTextColor = brand.inkPrimary,
+                                        unfocusedTextColor = brand.inkPrimary,
+                                        cursorColor = brand.accentPrimary
                                     ),
                                     modifier = Modifier.weight(1f).testTag("chat_message_input")
                                 )
@@ -1646,10 +1211,10 @@ private fun DirectChatView(
                                         }
                                     },
                                     colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = MsgBrandAccent,
+                                        containerColor = brand.accentPrimary,
                                         contentColor = Color.White
                                     ),
-                                    modifier = Modifier.size(44.dp).testTag("chat_send_btn")
+                                    modifier = Modifier.size(46.dp).testTag("chat_send_btn")
                                 ) {
                                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send direct message", modifier = Modifier.size(18.dp))
                                 }
@@ -1673,4 +1238,10 @@ private fun DirectChatView(
             )
         }
     }
+}
+
+@Composable
+private fun MessageInboxContentPlaceholder() {
+    // Lightweight empty slot used while AnimatedContent transitions out of DirectChatView
+    Spacer(modifier = Modifier.size(0.dp))
 }

@@ -46,6 +46,12 @@
         "monthlyValidSessions": { "type": "integer", "description": "Count of verified live sessions this month" },
         "equippedFrameId": { "type": "string", "description": "Equipped profile avatar frame ID" },
         "equippedEntryEffectId": { "type": "string", "description": "Equipped live room entry effect ID" },
+        "equippedNameDecorationId": { "type": "string", "description": "Equipped name decoration item ID" },
+        "equippedBadgeId": { "type": "string", "description": "Equipped store badge item ID" },
+        "equippedChatBubbleId": { "type": "string", "description": "Equipped live chat bubble item ID" },
+        "equippedRoomDecorationId": { "type": "string", "description": "Equipped live room decoration item ID" },
+        "equippedSpecialEffectId": { "type": "string", "description": "Equipped special effect item ID" },
+        "equippedVipDecorationId": { "type": "string", "description": "Equipped VIP decoration item ID" },
         "wealthLevel": { "type": "integer", "description": "User wealth level" },
         "charmLevel": { "type": "integer", "description": "User charm/host level" },
         "coinsBalance": { "type": "integer", "description": "Current coin balance" },
@@ -723,6 +729,36 @@
     "/admin_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuditLog" },
       "description": "Strictly immutable administrative audit trail recording timestamps, admin UID, action type, affected user ID, and previous/new values for every administrative and financial operation."
+    },
+    "/coinPackages/{pkgId}": {
+      "description": "Centralized Admin-configured official coin recharge packages synchronized in real time to Wallet and Coin Seller portals."
+    },
+    "/configVersions/{versionId}": {
+      "description": "Immutable centralized configuration version snapshots enabling version tracking, cache invalidation, and rollback."
+    },
+    "/virtual_items/{itemId}": {
+      "description": "Authoritative Admin-managed digital store items across all 9 categories (gifts, profile_frame, entry_animation, name_decoration, badge, chat_bubble, room_decoration, effect, vip_decoration) with unique ID, asset/animation URL, duration pricing, displayOrder, minVipTier, and active/inactive/removed lifecycle status."
+    },
+    "/user_virtual_items/{assignmentId}": {
+      "description": "User-owned digital item inventory preserving purchased items and validity expiration rules even after catalog removal, supporting equip/unequip across all cosmetic slots."
+    },
+    "/financialFreezeRecords/{freezeId}": {
+      "description": "Owner-authorized financial freeze and unfreeze ledger tracking frozen recharge coins, frozen withdrawal diamonds, complete financial freezes, and release history without destroying assets."
+    },
+    "/financialInvestigations/{caseId}": {
+      "description": "Strictly Owner-only fraud investigation cases with private internal notes, evidence URLs, investigation categories, and mandatory human-review status."
+    },
+    "/financialRecoveryRecords/{recoveryId}": {
+      "description": "Owner-only coin and diamond recovery records linking original transaction IDs, full or partial recovered amounts, unrecoverable spent amounts, and transfer progress."
+    },
+    "/financialRecoveryPool/{poolId}": {
+      "description": "Owner-only recovered coin and diamond holding pool awaiting verified transfer to compatible recipient wallets."
+    },
+    "/suspiciousTransactions/{alertId}": {
+      "description": "Owner-only automated risk alerts identifying suspicious coin transfers, unusual issuance, or high-value withdrawals for human review."
+    },
+    "/ownerFinancialAuditLogs/{auditId}": {
+      "description": "Strictly append-only, immutable Owner Financial Security audit trail recording actionId, ownerUid, targetUid, targetAppId, actionType, assetType, amount, previousStatus, newStatus, reason, relatedTransactionId, idempotencyKey, and server timestamp."
     }
   }
 }

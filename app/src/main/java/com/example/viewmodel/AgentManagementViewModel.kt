@@ -684,7 +684,10 @@ class AgentManagementViewModel(
     }
 
     fun agentReviewHostRemoval(request: HostRemovalRequest, accept: Boolean, note: String) {
-        launchGuarded(if (accept) "Host removal accepted — forwarded to CEO" else "Host removal request rejected") {
+        launchGuarded(
+            if (accept) "Host quit approved — ${request.hostName} released from agency"
+            else "Host quit request declined"
+        ) {
             repo.agentReviewHostRemovalRequest(request, accept, note)
         }
     }
@@ -745,8 +748,14 @@ class AgentManagementViewModel(
     }
 
     fun hostRequestRemoval(hostRecord: HostRecord, reason: String) {
-        launchGuarded("Host removal request submitted to your agency") {
+        launchGuarded("Quit agency request sent to your Agency Owner") {
             repo.hostSubmitRemovalRequest(hostRecord, reason)
+        }
+    }
+
+    fun hostRequestQuitAgency(me: UserProfile, reason: String) {
+        launchGuarded("Quit agency request sent to your Agency Owner") {
+            repo.hostSubmitQuitAgencyRequest(me, reason)
         }
     }
 

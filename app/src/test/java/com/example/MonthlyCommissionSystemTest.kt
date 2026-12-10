@@ -299,7 +299,7 @@ class MonthlyCommissionSystemTest {
         ).getOrThrow()
         assertEquals(700, giftSplit.receiverRewardPoints)
         assertEquals(300, giftSplit.platformShareCoins)
-        assertEquals(40, giftSplit.agencyCommissionPoints)
+        assertEquals(28, giftSplit.agencyCommissionPoints)
         assertEquals(9_000, giftSplit.senderBalanceAfter)
 
         // Agent V1/V2 dynamic parent-child commission difference still exact

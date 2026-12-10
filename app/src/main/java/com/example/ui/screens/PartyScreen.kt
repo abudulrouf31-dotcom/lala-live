@@ -4,36 +4,83 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.outlined.FilterAlt
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
+import com.example.R
 import com.example.core.AppPreferences
-import com.example.data.*
+import com.example.data.CountryCatalog
+import com.example.data.LiveRoom
+import com.example.data.PromoBanner
+import com.example.data.PublicProfile
+import com.example.data.SquarePost
 import com.example.data.live.LiveRoomLifecycleEngine
-import com.example.ui.components.*
-import com.example.ui.theme.LalaLiveTheme
+import com.example.ui.components.LalaAsyncImage
+import com.example.ui.components.UniversalDiscoverySearchScreen
+import com.example.ui.theme.LocalLalaBrand
+import com.example.ui.theme.lalaScreenCanvasBrush
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * LALA LIVE Party Discovery Hub:
+ * - Bold larger selected top tab (Me | Party) with crisp purple underline + Search & Gold Trophy
+ * - Filter strip: Popular | PK Battle (strict PK rooms) | Event (all CEO/Admin event posters + event rooms)
+ *   | Selected Country Pill FIRST right after Event | All 8 Regional Flag Cluster pills | Filter funnel picker
+ * - Multi-poster CEO banner carousel displaying EVERY active poster uploaded from CEO Panel
+ * - Clean, smooth horizontal Party room cards + floating warm-orange PARTY pill FAB
+ */
 @Composable
 fun PartyScreen(
     currentUid: String = "",
@@ -54,478 +101,749 @@ fun PartyScreen(
     onOpenInvite: () -> Unit,
     onHoldParty: () -> Unit
 ) {
-    var selectedTopTab by remember { mutableIntStateOf(1) } // 0 Following, 1 Party
-    var selectedCountry by remember(preferences.savedPartyCountry) { mutableStateOf(preferences.savedPartyCountry.ifBlank { "Popular" }) }
-    var selectedLanguage by remember(preferences.savedPartyLanguage) { mutableStateOf(preferences.savedPartyLanguage) }
-    var selectedCategory by remember(preferences.savedPartyCategory) { mutableStateOf(preferences.savedPartyCategory) }
-    var showFilterSheet by remember { mutableStateOf(false) }
+    @Suppress("UNUSED_EXPRESSION")
+    onBannerImpression; bannerAudienceContext
+
+    var selectedTopTab by remember { mutableIntStateOf(1) } // 0 Me/Following, 1 Party
+    var selectedChip by remember { mutableIntStateOf(0) } // 0 Popular, 1 PK Battle, 2 Event
+    var regionFilter by remember(preferences.savedPartyCountry) {
+        mutableStateOf(DiscoveryRegionCatalog.fromStoredKey(preferences.savedPartyCountry))
+    }
+    var showCountryPicker by remember { mutableStateOf(false) }
     var showSearchOverlay by remember { mutableStateOf(false) }
 
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(15_000L)
+            kotlinx.coroutines.delay(10_000L)
             nowTick = System.currentTimeMillis()
         }
     }
 
     val profileByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
 
-    // Strict AUDIO PARTY-only discovery: NEVER leaks Video Live rooms, ended rooms, or stale ghost rooms
-    val partyRooms = remember(rooms, selectedTopTab, selectedCountry, selectedLanguage, selectedCategory, followingUids, currentUid, nowTick) {
+    val allActivePartyRooms = remember(rooms, nowTick) {
         LiveRoomLifecycleEngine.filterActiveAudioPartyRooms(rooms, nowTick)
+    }
+
+    val livePartyRoomByHostUid = remember(allActivePartyRooms) {
+        allActivePartyRooms.associateBy { it.hostUid }
+    }
+
+    val activePartyUsers = remember(publicProfiles, livePartyRoomByHostUid, nowTick) {
+        val byUid = linkedMapOf<String, PublicProfile>()
+        livePartyRoomByHostUid.values.forEach { r ->
+            val known = profileByUid[r.hostUid]
+            byUid[r.hostUid] = known?.copy(online = true) ?: PublicProfile(
+                userId = r.hostUid,
+                lalaId = r.hostLalaId,
+                displayName = r.hostName.ifBlank { "Host" },
+                avatarUri = r.coverUri,
+                countryName = r.hostCountry,
+                online = true
+            )
+        }
+        publicProfiles.forEach { p ->
+            if (!byUid.containsKey(p.userId) &&
+                com.example.data.chat.ChatDeliveryStateMachine.isEffectivelyOnline(p, nowTick)
+            ) {
+                byUid[p.userId] = p
+            }
+        }
+        byUid.values.sortedWith(
+            compareByDescending<PublicProfile> { livePartyRoomByHostUid.containsKey(it.userId) }
+                .thenByDescending { it.vipTier }
+                .thenByDescending { it.wealthLevel }
+        ).take(24)
+    }
+
+    val partyRooms = remember(allActivePartyRooms, selectedTopTab, selectedChip, regionFilter, followingUids, currentUid) {
+        allActivePartyRooms
             .filter { r ->
                 val isMine = r.hostUid == currentUid
                 val tabOk = selectedTopTab == 1 || isMine || r.hostUid in followingUids
-                val countryOk = isMine || selectedCountry == "Popular" || r.hostCountry.equals(selectedCountry, ignoreCase = true)
-                val langOk = isMine || selectedLanguage == "All" || r.language.equals(selectedLanguage, ignoreCase = true)
-                val catOk = isMine || selectedCategory == "All" || r.category.equals(selectedCategory, ignoreCase = true)
-                tabOk && countryOk && langOk && catOk
+                val regionOk = regionFilter is DiscoveryRegionFilter.All || regionFilter.matchesRoom(r)
+                val chipOk = when (selectedChip) {
+                    1 -> r.pkActive
+                    2 -> r.featured || r.boosted ||
+                        r.category.contains("event", ignoreCase = true) ||
+                        r.title.contains("event", ignoreCase = true)
+                    else -> true
+                }
+                tabOk && regionOk && chipOk
             }
             .sortedWith(
                 compareByDescending<LiveRoom> { it.hostUid == currentUid }
                     .thenByDescending { it.boosted }
+                    .thenByDescending { it.pointsEarned }
                     .thenByDescending { it.viewerCount }
             )
     }
 
-    val defaultPartyBanners = remember {
-        listOf(
-            PoppoDefaultBannerSlide(
-                id = "pt_1",
-                title = "Blessed Friday Fest",
-                dateRange = "25/11/2026 - 01/12/2026 (UTC+8)",
-                rewardLine = "Double Rewards, Exclusive Deals!",
-                badgeEmoji = "👑",
-                gradientColors = listOf(Color(0xFF4A0E9E), Color(0xFFB5179E), Color(0xFFF59E0B)),
-                actionTarget = "ranking"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "pt_2",
-                title = "Voice Party Super Seats",
-                dateRange = "4 / 6 / 9 / 12 / 16 Seat Rooms Open",
-                rewardLine = "Hold A Party & Invite Friends",
-                badgeEmoji = "🎙️",
-                gradientColors = listOf(Color(0xFF5D13E8), Color(0xFFD91BFF)),
-                actionTarget = "invite"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "pt_3",
-                title = "Invite Friends Bonus",
-                dateRange = "Earn Instant Rewards Per Invite",
-                rewardLine = "Share Room Code • Earn Coins",
-                badgeEmoji = "🎉",
-                gradientColors = listOf(Color(0xFF7B22F5), Color(0xFFFF2E93)),
-                actionTarget = "invite"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "pt_4",
-                title = "Weekend Karaoke Party",
-                dateRange = "Every Fri - Sun Night",
-                rewardLine = "Top Voice Hosts Win Medal Wall",
-                badgeEmoji = "🎵",
-                gradientColors = listOf(Color(0xFF3A0CA3), Color(0xFF9E1DF7)),
-                actionTarget = "ranking"
-            )
-        )
+    val partyPromoBanners = remember(promoBanners) {
+        promoBanners.filter { b ->
+            b.active && b.published && (
+                b.placement in setOf("all", "party_banner", "party_top", "event", "event_center") ||
+                    b.placements.any { it in setOf("all", "party_banner", "party_top", "event", "event_center") }
+                )
+        }
+    }
+
+    val allActiveEventPosters = remember(promoBanners) {
+        promoBanners.filter { it.active && it.published }
     }
 
     val topFour = remember(partyRooms) { partyRooms.take(4) }
     val remaining = remember(partyRooms) { partyRooms.drop(4) }
 
-    LalaLiveTheme(darkTheme = false) {
-        if (showSearchOverlay) {
-            UniversalDiscoverySearchScreen(
-                currentUid = currentUid,
-                publicProfiles = publicProfiles,
-                posts = posts,
-                rooms = rooms,
-                followingUids = followingUids,
-                onToggleFollow = onToggleFollow,
-                onStartChat = { target ->
-                    showSearchOverlay = false
-                    onStartChatWithProfile(target)
-                },
-                onOpenRoom = { room ->
-                    showSearchOverlay = false
-                    onOpenRoom(room)
-                },
-                onBack = { showSearchOverlay = false }
-            )
-            return@LalaLiveTheme
-        }
+    val brand = LocalLalaBrand.current
+    val accent = MaterialTheme.colorScheme.primary
+    val activeHighlight = if (brand.isDark) brand.gold else accent
 
+    if (showSearchOverlay) {
+        UniversalDiscoverySearchScreen(
+            currentUid = currentUid,
+            publicProfiles = publicProfiles,
+            posts = posts,
+            rooms = rooms,
+            followingUids = followingUids,
+            onToggleFollow = onToggleFollow,
+            onStartChat = { target ->
+                showSearchOverlay = false
+                onStartChatWithProfile(target)
+            },
+            onOpenRoom = { room ->
+                showSearchOverlay = false
+                onOpenRoom(room)
+            },
+            onBack = { showSearchOverlay = false }
+        )
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lalaScreenCanvasBrush())
+    ) {
+        // Refined Pro ambient top wash
         Box(
             modifier = Modifier
+                .fillMaxWidth()
+                .height(172.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to brand.headerMid.copy(alpha = if (brand.isDark) 0.34f else 0.11f),
+                        0.58f to brand.headerEnd.copy(alpha = if (brand.isDark) 0.12f else 0.04f),
+                        1.0f to Color.Transparent
+                    )
+                )
+        )
+
+        LazyColumn(
+            modifier = Modifier
                 .fillMaxSize()
-                .background(LalaLuxuryColors.LavenderPageBrush)
+                .statusBarsPadding()
+                .testTag("party_room_list"),
+            contentPadding = PaddingValues(bottom = 98.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // 1. Royal Purple → Electric Magenta Wave Header
-                item {
-                    LalaRoyalWaveHeader(bottomCornerRadius = 24.dp) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            LalaCrownedLogoMark(compact = false)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                LalaGlassCircleIconButton(
-                                    icon = Icons.Default.Search,
-                                    contentDescription = "Search",
-                                    onClick = { showSearchOverlay = true },
-                                    modifier = Modifier.testTag("party_search_btn")
-                                )
-                                LalaGoldTrophyButton(
-                                    onClick = onOpenRanking,
-                                    modifier = Modifier.testTag("party_rank_btn")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 2. Following | Party 🎉 Sub-Tabs
-                item {
+                // 1. Header: Me | Party (bold larger selected + purple underline) + Search & Gold Trophy
+                item(key = "party_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(22.dp)
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable { selectedTopTab = 0 }
-                                .testTag("party_tab_following")
-                        ) {
-                            Text(
-                                text = "Following",
-                                color = if (selectedTopTab == 0) LalaLuxuryColors.RoyalPurple else LalaLuxuryColors.InkMuted,
-                                fontSize = if (selectedTopTab == 0) 20.sp else 16.5.sp,
-                                fontWeight = if (selectedTopTab == 0) FontWeight.ExtraBold else FontWeight.SemiBold
-                            )
-                            Spacer(Modifier.height(3.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selectedTopTab == 0) 32.dp else 0.dp)
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                                    .background(LalaLuxuryColors.RoyalPurple)
-                            )
-                        }
-
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clickable { selectedTopTab = 1 }
-                                .testTag("party_tab_party")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = "Party",
-                                    color = if (selectedTopTab == 1) LalaLuxuryColors.RoyalPurple else LalaLuxuryColors.InkMuted,
-                                    fontSize = if (selectedTopTab == 1) 21.sp else 16.5.sp,
-                                    fontWeight = if (selectedTopTab == 1) FontWeight.ExtraBold else FontWeight.SemiBold
-                                )
-                                Text("🎉", fontSize = 18.sp)
-                            }
-                            Spacer(Modifier.height(3.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(if (selectedTopTab == 1) 36.dp else 0.dp)
-                                    .height(3.dp)
-                                    .clip(CircleShape)
-                                    .background(LalaLuxuryColors.RoyalPurple)
-                            )
-                        }
-                    }
-                }
-
-                // 3. Country Chips Row + Filter Chevron Circle
-                item {
-                    val quickCountries = listOf("Popular", "Pakistan", "Philippines", "Nepal", "India", "United States")
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(end = 10.dp),
+                            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            listOf("Me", "Party").forEachIndexed { idx, label ->
+                                val selected = selectedTopTab == idx
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedTopTab = idx }
+                                        .padding(vertical = 2.dp)
+                                        .testTag("party_tab_${label.lowercase()}")
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = if (selected) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
+                                        color = if (selected) brand.inkPrimary else brand.inkMuted,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(if (selected) 24.dp else 0.dp)
+                                            .height(3.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(accent, brand.gold)
+                                                )
+                                            )
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { showSearchOverlay = true },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("party_search_btn")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(brand.cardSurface)
+                                    .border(1.dp, brand.cardBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = "Search Party Rooms",
+                                    tint = brand.inkPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(4.dp))
+
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(Color(0xFFF9E2A2), brand.gold))
+                                )
+                                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                                .clickable(onClick = onOpenRanking)
+                                .testTag("party_rank_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.EmojiEvents,
+                                contentDescription = "Party Ranking",
+                                tint = Color(0xFF4A2E00),
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                }
+
+                // 2. Filter Strip: Popular | PK Battle | Event | Selected Country FIRST | 8 Regional Flag Clusters | Filter Funnel
+                item(key = "party_filter_pills") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(quickCountries) { country ->
-                                val selected = selectedCountry == country
-                                val flag = LalaCatalogs.countryFlags[country]
-                                Box(
+                            // Popular Pill
+                            val popActive = selectedChip == 0 && regionFilter is DiscoveryRegionFilter.All
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (popActive) brand.accentPillBg else brand.cardSurface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (popActive) activeHighlight.copy(alpha = 0.65f) else brand.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .clickable {
+                                        selectedChip = 0
+                                        regionFilter = DiscoveryRegionFilter.All
+                                        onSaveFilters("ALL", preferences.savedPartyLanguage, preferences.savedPartyCategory)
+                                    }
+                                    .testTag("party_chip_popular")
+                            ) {
+                                Text(
+                                    text = "Popular",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (popActive) activeHighlight else brand.inkSecondary,
+                                    fontWeight = if (popActive) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 7.dp)
+                                )
+                            }
+
+                            // PK Battle Pill
+                            val pkActive = selectedChip == 1
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (pkActive) brand.accentPillBg else brand.cardSurface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (pkActive) activeHighlight.copy(alpha = 0.65f) else brand.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .clickable { selectedChip = if (pkActive) 0 else 1 }
+                                    .testTag("party_chip_pk")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "PK",
+                                        color = brand.rose,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        fontStyle = FontStyle.Italic
+                                    )
+                                    Text(
+                                        text = "Battle",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (pkActive) activeHighlight else brand.inkSecondary,
+                                        fontWeight = if (pkActive) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+
+                            // Event Pill
+                            val eventActive = selectedChip == 2
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (eventActive) brand.accentPillBg else brand.cardSurface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (eventActive) activeHighlight.copy(alpha = 0.65f) else brand.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .clickable { selectedChip = if (eventActive) 0 else 2 }
+                                    .testTag("party_chip_event")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Flag,
+                                        contentDescription = null,
+                                        tint = brand.gold,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Event",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (eventActive) activeHighlight else brand.inkSecondary,
+                                        fontWeight = if (eventActive) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                }
+                            }
+
+                            // Selected Single Country Pill placed FIRST right next to Event
+                            val singleCountry = (regionFilter as? DiscoveryRegionFilter.SingleCountry)?.country
+                            if (singleCountry != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = brand.accentPillBg,
+                                    border = BorderStroke(1.dp, activeHighlight.copy(alpha = 0.65f)),
                                     modifier = Modifier
-                                        .height(34.dp)
-                                        .shadow(
-                                            elevation = if (selected) 5.dp else 1.5.dp,
-                                            shape = RoundedCornerShape(999.dp),
-                                            ambientColor = LalaLuxuryColors.RoyalPurple
-                                        )
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(
-                                            if (selected) {
-                                                Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                            } else {
-                                                Brush.horizontalGradient(listOf(Color.White, Color(0xFFFAF5FF)))
-                                            }
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (selected) Color(0xCCFFE78F) else LalaLuxuryColors.LavenderBorder,
-                                            shape = RoundedCornerShape(999.dp)
-                                        )
-                                        .clickable {
-                                            selectedCountry = country
-                                            onSaveFilters(country, selectedLanguage, selectedCategory)
-                                        }
-                                        .padding(horizontal = 13.dp),
-                                    contentAlignment = Alignment.Center
+                                        .clickable { showCountryPicker = true }
+                                        .testTag("party_selected_country_pill")
                                 ) {
                                     Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        if (country == "Popular") {
-                                            Text("🔥", fontSize = 12.sp)
-                                        } else if (flag != null) {
-                                            Text(flag, fontSize = 13.sp)
-                                        }
+                                        Text(text = singleCountry.flag, fontSize = 15.sp)
                                         Text(
-                                            text = country,
-                                            color = if (selected) Color.White else LalaLuxuryColors.InkPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                            text = singleCountry.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = activeHighlight,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Change country",
+                                            tint = activeHighlight,
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
                             }
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White,
-                            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                            shadowElevation = 2.dp,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clickable { showFilterSheet = true }
-                                .testTag("party_filter_btn")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "Filter party rooms",
-                                    tint = LalaLuxuryColors.RoyalPurple,
-                                    modifier = Modifier.size(20.dp)
+
+                            // All 8 Regional Flag Cluster Pills
+                            DiscoveryRegionCatalog.clusters.forEach { cluster ->
+                                val isSelected = regionFilter is DiscoveryRegionFilter.Cluster &&
+                                    (regionFilter as DiscoveryRegionFilter.Cluster).cluster.id == cluster.id
+                                RegionFlagClusterChip(
+                                    cluster = cluster,
+                                    selected = isSelected,
+                                    onClick = {
+                                        val next = if (isSelected) DiscoveryRegionFilter.All
+                                        else DiscoveryRegionFilter.Cluster(cluster)
+                                        regionFilter = next
+                                        onSaveFilters(next.storageKey(), preferences.savedPartyLanguage, preferences.savedPartyCategory)
+                                    }
                                 )
+                            }
+                        }
+
+                        // Right-edge Filter Funnel button
+                        IconButton(
+                            onClick = { showCountryPicker = true },
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("party_country_filter_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FilterAlt,
+                                contentDescription = "Filter by country",
+                                tint = if (regionFilter !is DiscoveryRegionFilter.All) activeHighlight else brand.inkSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // 2.5. Real-Time Active Now Users & Live Party Hosts Strip
+                if (activePartyUsers.isNotEmpty() && selectedChip != 2) {
+                    item(key = "party_active_users_strip") {
+                        DiscoveryActiveUsersStrip(
+                            users = activePartyUsers,
+                            liveRoomByHostUid = livePartyRoomByHostUid,
+                            liveCount = allActivePartyRooms.size,
+                            onOpenRoom = onOpenRoom,
+                            onSelectUser = onStartChatWithProfile
+                        )
+                    }
+                }
+
+                // 3. Dedicated Event Posters Section when Event tab is active
+                if (selectedChip == 2) {
+                    if (allActiveEventPosters.isNotEmpty()) {
+                        item(key = "party_event_posters_hdr") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Official Event Posters",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = brand.inkPrimary
+                                )
+                                Text(
+                                    text = "${allActiveEventPosters.size} Active",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = activeHighlight,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        items(allActiveEventPosters, key = { "event_poster_${it.id}" }) { banner ->
+                            PartyCeoEventPosterCard(
+                                banner = banner,
+                                onClick = { onBannerClick(banner) }
+                            )
+                        }
+                    } else {
+                        item(key = "party_event_posters_empty") {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = brand.cardSurface,
+                                border = BorderStroke(1.dp, brand.cardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Flag,
+                                        contentDescription = null,
+                                        tint = brand.gold,
+                                        modifier = Modifier.size(30.dp)
+                                    )
+                                    Text(
+                                        text = "No official event posters right now",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = brand.inkPrimary
+                                    )
+                                    Text(
+                                        text = "Event posters published from the CEO Panel appear here automatically.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = brand.inkMuted
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // 4. Party Rooms List + Inline Promo Banner
+                // 4. Party Room List + Multi-Poster CEO Banner Carousel
                 if (partyRooms.isEmpty()) {
-                    item {
-                        PoppoPromoBannerCarousel(
-                            banners = promoBanners,
-                            placement = "party_banner",
-                            defaultSlides = defaultPartyBanners,
-                            audienceContext = bannerAudienceContext,
-                            onBannerImpression = onBannerImpression,
-                            onRemoteBannerClick = { b -> onBannerClick(b) },
-                            onDefaultSlideClick = { target ->
-                                if (target == "invite") onOpenInvite() else onOpenRanking()
-                            },
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
+                    if (selectedChip != 2) {
+                        item(key = "party_mid_banner_empty") {
+                            CeoMultiPosterBannerCarousel(
+                                banners = partyPromoBanners,
+                                fallbackDrawableRes = R.drawable.img_banner_lucky_blessing,
+                                fallbackTitle = "Lucky Blessing",
+                                fallbackBadge = "x1000 Bonus",
+                                fallbackBgColor = brand.headerStart,
+                                onBannerClick = onBannerClick,
+                                onFallbackClick = onOpenInvite,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                            )
+                        }
                     }
-                    item {
+                    item(key = "party_empty_card") {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                            shadowElevation = 3.dp,
+                            color = brand.cardSurface,
+                            border = BorderStroke(1.dp, brand.cardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
                         ) {
                             Column(
-                                modifier = Modifier.padding(26.dp),
+                                modifier = Modifier.padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(CircleShape)
-                                        .background(Brush.linearGradient(LalaLuxuryColors.MagentaVioletGradient)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Default.Celebration, contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+                                Icon(
+                                    imageVector = Icons.Rounded.GraphicEq,
+                                    contentDescription = null,
+                                    tint = brand.gold,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        selectedTopTab == 0 -> "No followed voice party rooms live"
+                                        selectedChip == 1 -> "No PK Battle party rooms live right now"
+                                        selectedChip == 2 -> "No event party rooms live right now"
+                                        regionFilter !is DiscoveryRegionFilter.All && allActivePartyRooms.isNotEmpty() ->
+                                            "${allActivePartyRooms.size} party room(s) live in other regions"
+                                        regionFilter !is DiscoveryRegionFilter.All -> "No party rooms live in this region"
+                                        else -> "No party rooms active right now"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = brand.inkPrimary
+                                )
+                                Text(
+                                    text = "Start a Party room and invite friends to chat on stage.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = brand.inkMuted
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (regionFilter !is DiscoveryRegionFilter.All || selectedChip != 0) {
+                                        Button(
+                                            onClick = {
+                                                selectedChip = 0
+                                                regionFilter = DiscoveryRegionFilter.All
+                                                onSaveFilters("ALL", preferences.savedPartyLanguage, preferences.savedPartyCategory)
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = brand.accentPillBg)
+                                        ) {
+                                            Text("Show All", color = brand.accentPillText, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = onHoldParty,
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent)
+                                    ) {
+                                        Text("Start a Party", color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                Text(
-                                    text = "No voice parties live in $selectedCountry yet",
-                                    color = LalaLuxuryColors.InkPrimary,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Tap PARTY below to launch a 4, 6, 9, 12, or 16-seat party stage!",
-                                    color = LalaLuxuryColors.InkSecondary,
-                                    fontSize = 12.sp
-                                )
                             }
                         }
                     }
                 } else {
-                    items(topFour, key = { it.id }) { room ->
+                    itemsIndexed(topFour, key = { _, room -> room.id }) { idx, room ->
                         PartyHorizontalRoomCard(
                             room = room,
-                            isMyPartyRoom = room.hostUid == currentUid,
                             hostProfile = profileByUid[room.hostUid],
-                            onClick = { onOpenRoom(room) },
-                            modifier = Modifier.padding(horizontal = 14.dp)
+                            index = idx,
+                            onClick = { onOpenRoom(room) }
                         )
                     }
 
-                    item {
-                        PoppoPromoBannerCarousel(
-                            banners = promoBanners,
-                            placement = "party_banner",
-                            defaultSlides = defaultPartyBanners,
-                            audienceContext = bannerAudienceContext,
-                            onBannerImpression = onBannerImpression,
-                            onRemoteBannerClick = { b -> onBannerClick(b) },
-                            onDefaultSlideClick = { target ->
-                                if (target == "invite") onOpenInvite() else onOpenRanking()
-                            },
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
-                        )
+                    // Mid-List Multi-Poster CEO Banner Carousel
+                    if (selectedChip != 2) {
+                        item(key = "party_mid_banner") {
+                            CeoMultiPosterBannerCarousel(
+                                banners = partyPromoBanners,
+                                fallbackDrawableRes = R.drawable.img_banner_lucky_blessing,
+                                fallbackTitle = "Lucky Blessing",
+                                fallbackBadge = "x1000 Bonus",
+                                fallbackBgColor = Color(0xFF3B0E78),
+                                onBannerClick = onBannerClick,
+                                onFallbackClick = onOpenInvite,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                            )
+                        }
                     }
 
-                    items(remaining, key = { it.id }) { room ->
+                    itemsIndexed(remaining, key = { _, room -> room.id }) { idx, room ->
                         PartyHorizontalRoomCard(
                             room = room,
-                            isMyPartyRoom = room.hostUid == currentUid,
                             hostProfile = profileByUid[room.hostUid],
-                            onClick = { onOpenRoom(room) },
-                            modifier = Modifier.padding(horizontal = 14.dp)
+                            index = idx + 4,
+                            onClick = { onOpenRoom(room) }
                         )
                     }
                 }
             }
 
-            // Floating Glowing Neon-Magenta PARTY Pill FAB
-            LalaRoyalGradientPillButton(
-                text = "PARTY",
-                leadingIcon = Icons.Default.Videocam,
-                gradient = listOf(Color(0xFFE024FF), Color(0xFFFF2E93)),
-                borderColor = Color(0xCCFFE9A3),
-                height = 44.dp,
-                onClick = onHoldParty,
+            // 5. Floating Champagne-Gold "PARTY" Pill FAB
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)),
+                shadowElevation = 8.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 14.dp)
-                    .testTag("party_hold_party_fab")
-            )
-        }
-
-        // Refined Luxury Filter Sheet
-        if (showFilterSheet) {
-            ModalBottomSheet(
-                onDismissRequest = { showFilterSheet = false },
-                containerColor = Color.White,
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+                    .padding(end = 16.dp, bottom = 18.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(listOf(Color(0xFFE8BE63), Color(0xFFC89632)))
+                    )
+                    .clickable(onClick = onHoldParty)
+                    .testTag("party_hold_fab")
             ) {
-                Column(
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.GraphicEq,
+                        contentDescription = "Start Party",
+                        tint = Color(0xFF1F1400),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "PARTY",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color(0xFF1F1400),
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.7.sp
+                    )
+                }
+            }
+
+            if (showCountryPicker) {
+                DiscoveryCountryPickerSheet(
+                    currentFilter = regionFilter,
+                    onSelectFilter = { chosen ->
+                        regionFilter = chosen
+                        onSaveFilters(chosen.storageKey(), preferences.savedPartyLanguage, preferences.savedPartyCategory)
+                    },
+                    onDismiss = { showCountryPicker = false }
+                )
+            }
+        }
+}
+
+@Composable
+private fun PartyCeoEventPosterCard(
+    banner: PromoBanner,
+    onClick: () -> Unit
+) {
+    val brand = LocalLalaBrand.current
+    val imgUrl = banner.mediaUrl?.takeIf { it.isNotBlank() } ?: banner.thumbnailUrl
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = brand.cardSurface,
+        border = BorderStroke(1.dp, brand.cardBorder),
+        shadowElevation = if (brand.isDark) 0.dp else 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .clickable(onClick = onClick)
+            .testTag("party_event_poster_${banner.id}")
+    ) {
+        Column {
+            if (!imgUrl.isNullOrBlank()) {
+                LalaAsyncImage(
+                    model = imgUrl,
+                    contentDescription = banner.title.ifBlank { "Official Event Poster" },
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
-                        .padding(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .height(142.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp)
+                        .background(
+                            Brush.horizontalGradient(listOf(brand.headerStart, brand.headerMid, brand.headerEnd))
+                        ),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        "Filter Party Rooms",
-                        color = LalaLuxuryColors.InkPrimary,
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        text = banner.title.ifBlank { "LALA LIVE Official Event" },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = brand.gold,
+                        fontWeight = FontWeight.Bold
                     )
-
-                    Text("Country", color = LalaLuxuryColors.InkSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(LalaCatalogs.countries) { c ->
-                            FilterChip(
-                                selected = selectedCountry == c,
-                                onClick = { selectedCountry = c },
-                                label = { Text(c, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-
-                    Text("Category", color = LalaLuxuryColors.InkSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(LalaCatalogs.roomCategories) { cat ->
-                            FilterChip(
-                                selected = selectedCategory == cat,
-                                onClick = { selectedCategory = cat },
-                                label = { Text(cat, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-
-                    Text("Language", color = LalaLuxuryColors.InkSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(LalaCatalogs.languages) { lang ->
-                            FilterChip(
-                                selected = selectedLanguage == lang,
-                                onClick = { selectedLanguage = lang },
-                                label = { Text(lang, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        OutlinedButton(
-                            onClick = {
-                                selectedCountry = "Popular"
-                                selectedLanguage = "All"
-                                selectedCategory = "All"
-                                onSaveFilters("Popular", "All", "All")
-                                showFilterSheet = false
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorderStrong),
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Reset", color = LalaLuxuryColors.RoyalPurple) }
-                        LalaRoyalGradientPillButton(
-                            text = "Apply",
-                            height = 42.dp,
-                            onClick = {
-                                onSaveFilters(selectedCountry, selectedLanguage, selectedCategory)
-                                showFilterSheet = false
-                            },
-                            modifier = Modifier.weight(1f)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = banner.title.ifBlank { "LALA LIVE Official Event" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = brand.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (banner.subtitle.isNotBlank()) {
+                        Text(
+                            text = banner.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = brand.inkMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = brand.accentPillBg
+                ) {
+                    Text(
+                        text = "Join",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = brand.accentPillText,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
@@ -535,231 +853,207 @@ fun PartyScreen(
 @Composable
 private fun PartyHorizontalRoomCard(
     room: LiveRoom,
-    isMyPartyRoom: Boolean = false,
     hostProfile: PublicProfile?,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    index: Int,
+    onClick: () -> Unit
 ) {
+    val brand = LocalLalaBrand.current
     val coverUri = room.coverUri?.takeIf { it.isNotBlank() }
         ?: hostProfile?.avatarUri?.takeIf { it.isNotBlank() }
-        ?: hostProfile?.coverUri?.takeIf { it.isNotBlank() }
-    val resolvedCover = remember(coverUri) { resolveLalaImageModel(coverUri) }
-    val flag = LalaCatalogs.countryFlags[room.hostCountry] ?: LalaCatalogs.countryFlags[hostProfile?.countryCode ?: ""] ?: "🌐"
-    val isSpecialTag = room.category.equals("Chatting", ignoreCase = true) || room.category.equals("Beauty", ignoreCase = true)
-    val badgeBg = if (isSpecialTag) Color(0xFFEDE2FF) else Color(0xFFFFF0C7)
-    val badgeFg = if (isSpecialTag) Color(0xFF6B1BE8) else Color(0xFFB46900)
-    val badgeText = when {
-        room.category.equals("Beauty", ignoreCase = true) -> "💜 Special party is here"
-        room.category.equals("Music", ignoreCase = true) || room.category.equals("Singing", ignoreCase = true) -> "🎵 Music & Singing"
-        room.category.equals("PK", ignoreCase = true) -> "🔥 Party PK Battle"
-        else -> "🎮 ${room.category.ifBlank { "Chat Party" }}"
+    val flag = CountryCatalog.flagFor(
+        room.hostCountry.ifBlank { hostProfile?.countryCode.orEmpty() }
+    )
+    val hostLevel = (hostProfile?.userLevel ?: 2).coerceAtLeast(1)
+
+    val subtleAccentTint = when (index % 4) {
+        0 -> brand.gold.copy(alpha = if (brand.isDark) 0.11f else 0.10f)
+        1 -> brand.emerald.copy(alpha = if (brand.isDark) 0.11f else 0.09f)
+        2 -> MaterialTheme.colorScheme.primary.copy(alpha = if (brand.isDark) 0.14f else 0.09f)
+        else -> brand.rose.copy(alpha = if (brand.isDark) 0.11f else 0.08f)
     }
 
-    val avatarPalette = remember(room.hostUid) {
-        val list = listOf(
-            listOf(Color(0xFF6314EB), Color(0xFFE024FF)),
-            listOf(Color(0xFF8B2CF5), Color(0xFFFF2E93)),
-            listOf(Color(0xFF4C0FB8), Color(0xFFF59E0B)),
-            listOf(Color(0xFF7B22F5), Color(0xFF3CCBFF))
-        )
-        list[(room.hostUid.hashCode() and 0x7fffffff) % list.size]
+    val (lvBg, catBg, catText) = when (index % 4) {
+        0 -> Triple(Color(0xFFD97706), brand.goldContainer, brand.gold)
+        1 -> Triple(Color(0xFF0E9F6E), brand.subtleSurface, brand.emerald)
+        2 -> Triple(MaterialTheme.colorScheme.primary, brand.accentPillBg, brand.accentPillText)
+        else -> Triple(Color(0xFFBE295A), brand.roseContainer, brand.rose)
+    }
+
+    val avatarBorder = when (index % 4) {
+        0 -> Brush.linearGradient(listOf(brand.gold, Color(0xFFC89632)))
+        1 -> Brush.linearGradient(listOf(brand.emerald, brand.cyan))
+        2 -> Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary, brand.gold))
+        else -> Brush.linearGradient(listOf(brand.rose, MaterialTheme.colorScheme.primary))
     }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = Color.White,
-        shadowElevation = if (isMyPartyRoom) 6.dp else 3.dp,
-        border = BorderStroke(
-            width = if (isMyPartyRoom) 1.5.dp else 1.dp,
-            color = if (isMyPartyRoom) LalaLuxuryColors.NeonMagenta else LalaLuxuryColors.LavenderBorder
-        ),
-        modifier = modifier
+        color = brand.cardSurface,
+        border = BorderStroke(1.dp, brand.cardBorder),
+        shadowElevation = if (brand.isDark) 0.dp else 2.dp,
+        modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 14.dp)
             .clickable(onClick = onClick)
             .testTag("party_room_card_${room.id}")
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(
-                    Brush.horizontalGradient(listOf(Color.White, Color(0xFFFCF9FF)))
+                    Brush.horizontalGradient(
+                        0.0f to Color.Transparent,
+                        0.55f to Color.Transparent,
+                        1.0f to subtleAccentTint
+                    )
                 )
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Left: Square Rounded Host Cover (78.dp) with Top-Left Royal Party Tag
-            Box(
+            Row(
                 modifier = Modifier
-                    .size(78.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Brush.linearGradient(avatarPalette))
-                    .border(1.dp, LalaLuxuryColors.LavenderBorderStrong, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (resolvedCover != null) {
-                    AsyncImage(
-                        model = resolvedCover,
-                        contentDescription = room.hostName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Text(
-                        room.hostName.take(1).uppercase(),
-                        color = Color.White,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .clip(RoundedCornerShape(bottomEnd = 10.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                if (isMyPartyRoom) listOf(Color(0xFFFF2E63), Color(0xFFFF6B3D))
-                                else listOf(Color(0xFF6B14EC), Color(0xFFB81BF7))
-                            )
+                        .size(74.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(brand.subtleSurface)
+                        .border(1.8.dp, avatarBorder, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (!coverUri.isNullOrBlank()) {
+                        LalaAsyncImage(
+                            model = coverUri,
+                            contentDescription = room.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        .padding(horizontal = 7.dp, vertical = 2.5.dp)
-                ) {
-                    Text(
-                        text = if (isMyPartyRoom) "● LIVE" else "🎉 Party",
-                        color = Color.White,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-
-            // Middle: Title + Flag, Pastel Category Pill, Participant Avatar Cluster + Purple Seat Count
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = room.title.ifBlank { room.hostName },
-                        color = LalaLuxuryColors.InkPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Text(text = flag, fontSize = 13.sp)
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = badgeBg
-                ) {
-                    Text(
-                        text = badgeText,
-                        color = badgeFg,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                    )
-                }
-
-                // Overlapping participant avatars + vivid purple seat count circle
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy((-6).dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val seatColors = listOf(Color(0xFF7B22F5), Color(0xFFD91BFF), Color(0xFFFF2E93))
-                    seatColors.forEachIndexed { idx, col ->
+                    } else {
                         Box(
                             modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(col)
-                                .border(1.5.dp, Color.White, CircleShape),
+                                .fillMaxSize()
+                                .background(
+                                    Brush.linearGradient(listOf(brand.headerMid, brand.headerEnd))
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (idx == 0) room.hostName.take(1).uppercase() else "${idx + 1}",
+                                text = room.hostName.take(2).uppercase(),
                                 color = Color.White,
-                                fontSize = 9.5.sp,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(74.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(end = if (room.pkActive) 44.dp else 0.dp)
+                        ) {
+                            Text(text = flag, fontSize = 14.sp)
+                            Text(
+                                text = room.title.ifBlank { "${room.hostName}'s room" },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = brand.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = room.description.orEmpty().ifBlank { "Welcome to ${room.hostName}'s voice party" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = brand.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = lvBg
+                            ) {
+                                Text(
+                                    text = "Lv.$hostLevel",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = catBg
+                            ) {
+                                Text(
+                                    text = room.category.ifBlank { "Music Party" },
+                                    color = catText,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Equalizer,
+                                contentDescription = "Active participants",
+                                tint = brand.gold,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = "${(room.viewerCount.coerceAtLeast(0) + 1)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = brand.inkPrimary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(Color(0xFF6B14EC), Color(0xFFA855F7))))
-                            .border(1.5.dp, Color.White, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${room.seatCount.coerceAtLeast(4)}",
-                            color = Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
                 }
             }
 
-            // Right Column: Top Animated Equalizer + Viewer Count, Bottom Vivid Magenta-Violet "Join" Pill
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.height(74.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    LiveEqualizerBars(tint = LalaLuxuryColors.RoyalPurple)
-                    Text(
-                        text = formatCompactCount(room.viewerCount.coerceAtLeast(1)),
-                        color = LalaLuxuryColors.RoyalPurple,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-
+            if (room.pkActive) {
                 Box(
                     modifier = Modifier
-                        .shadow(4.dp, RoundedCornerShape(999.dp), ambientColor = LalaLuxuryColors.NeonMagenta)
-                        .clip(RoundedCornerShape(999.dp))
+                        .align(Alignment.TopEnd)
+                        .clip(RoundedCornerShape(bottomStart = 10.dp, topEnd = 18.dp))
                         .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFFE024FF), Color(0xFFFF2E93))
-                            )
+                            Brush.horizontalGradient(listOf(MaterialTheme.colorScheme.primary, brand.rose))
                         )
-                        .border(0.8.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                        .clickable(onClick = onClick)
-                        .padding(horizontal = 13.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Groups,
-                            contentDescription = "Join party",
-                            tint = Color.White,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Join",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
+                    Text(
+                        text = "PK",
+                        color = Color.White,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Black,
+                        fontStyle = FontStyle.Italic
+                    )
                 }
             }
         }

@@ -57,9 +57,9 @@ class WalletEconomyTest {
         assertEquals(7_000, split.receiverRewardPoints)
         // Platform share is 30% (3,000 coins)
         assertEquals(3_000, split.platformShareCoins)
-        // Active approved agency receives separate 4% (400 pts)
+        // Active approved agency receives separate 4% of 70% host receiving amount (7,000 * 4% = 280 pts)
         assertEquals(4, split.agencyCommissionRate)
-        assertEquals(400, split.agencyCommissionPoints)
+        assertEquals(280, split.agencyCommissionPoints)
     }
 
     @Test

@@ -26,9 +26,11 @@ class MediaStorageAndMigrationTest {
         // Extension fallback when MIME is omitted
         assertTrue(MediaStorageEngine.validateImageInput(null, "upload.webp", 120_000) is MediaValidationResult.Valid)
 
+        assertTrue(MediaStorageEngine.validateImageInput("image/gif", "anim.gif", 40_000) is MediaValidationResult.Valid)
+
         // Rejected formats
         assertTrue(MediaStorageEngine.validateImageInput("image/svg+xml", "exploit.svg", 12_000) is MediaValidationResult.Invalid)
-        assertTrue(MediaStorageEngine.validateImageInput("image/gif", "anim.gif", 40_000) is MediaValidationResult.Invalid)
+        assertTrue(MediaStorageEngine.validateImageInput("application/pdf", "doc.pdf", 40_000) is MediaValidationResult.Invalid)
         assertTrue(MediaStorageEngine.validateImageInput("application/octet-stream", "payload.apk", 40_000) is MediaValidationResult.Invalid)
 
         // Rejected empty & oversized (>10 MB)

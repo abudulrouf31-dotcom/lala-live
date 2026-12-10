@@ -1350,20 +1350,55 @@ class AgentManagementRepository(context: Context) {
 
     suspend fun agentReviewHostRemovalRequest(
         request: HostRemovalRequest,
-        acceptAndForwardToCeo: Boolean,
+        acceptAndRelease: Boolean,
         note: String
     ): Result<String> {
         val myUid = requireUid()
-        if (request.agentUid != myUid) {
-            return Result.failure(IllegalAccessException("Only the assigned Agent can review this host removal request"))
+        if (request.agentUid != myUid && request.agencyUid != myUid) {
+            return Result.failure(IllegalAccessException("Only the Agency Owner can review this host quit request"))
         }
-        val nextStatus = AgentHierarchyAndCommissionEngine.validateRemovalTransition(
-            currentStatus = request.status,
-            actorRole = "agent",
-            approve = acceptAndForwardToCeo
-        ).getOrElse { return Result.failure(it) }
+        if (request.status != "pending_agent") {
+            return Result.failure(IllegalStateException("This quit request is already finalized (${request.status})"))
+        }
+        val nextStatus = if (acceptAndRelease) "approved" else "rejected_by_agent"
 
         return safeCall(OperationType.UPDATE, "hostRemovalRequests/${request.id}") {
+            if (acceptAndRelease) {
+                runCatching {
+                    db.collection("users").document(request.hostUid).update(
+                        mapOf(
+                            "hostAgencyUid" to "",
+                            "agencyName" to "",
+                            "agencyCode" to "",
+                            "hostVerified" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                runCatching {
+                    db.collection("publicProfiles").document(request.hostUid).update(
+                        mapOf(
+                            "agencyUid" to "",
+                            "agencyName" to "",
+                            "agencyCode" to "",
+                            "hostVerified" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                runCatching {
+                    val hostRef = db.collection("hosts").document(request.hostUid)
+                    if (hostRef.get().await().exists()) {
+                        hostRef.update(
+                            mapOf(
+                                "agencyUid" to "",
+                                "agencyName" to "",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
             db.collection("hostRemovalRequests").document(request.id).update(
                 mapOf(
                     "status" to nextStatus,
@@ -1373,11 +1408,11 @@ class AgentManagementRepository(context: Context) {
             ).await()
             sendNotification(
                 targetUid = request.hostUid,
-                title = if (acceptAndForwardToCeo) "Host Removal Forwarded to CEO" else "Host Removal Rejected",
-                body = if (acceptAndForwardToCeo) {
-                    "Your agency accepted your removal request. It is now awaiting final CEO approval."
+                title = if (acceptAndRelease) "Quit Agency Approved" else "Quit Agency Declined",
+                body = if (acceptAndRelease) {
+                    "Your Agency Owner approved your request to leave ${request.agencyName}. You are now free to join another agency."
                 } else {
-                    "Your agency rejected your removal request. ${note.take(120)}"
+                    "Your Agency Owner declined your quit request for ${request.agencyName}. ${note.take(120)}"
                 }
             )
             nextStatus
@@ -1403,7 +1438,13 @@ class AgentManagementRepository(context: Context) {
             val walletRef = db.collection("agentWallets").document(myUid)
             val wdRef = db.collection("agentWithdrawals").document(reqId)
 
+            val userRef = db.collection("users").document(myUid)
             db.runTransaction { tx ->
+                val userSnap = tx.get(userRef)
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = userSnap,
+                    operation = com.example.data.security.FinancialOperationType.DIAMOND_WITHDRAW
+                )
                 val wSnap = tx.get(walletRef)
                 val avail = wSnap.getLong("availableCoins") ?: 0L
                 val pend = wSnap.getLong("pendingCoins") ?: 0L
@@ -1532,8 +1573,61 @@ class AgentManagementRepository(context: Context) {
 
             sendNotification(
                 targetUid = agencyUid,
-                title = "Host Removal Request",
-                body = "${hostRecord.hostName} requested to leave ${hostRecord.agencyName ?: "your agency"}. Review in Agent → Manage."
+                title = "Host Quit Agency Request",
+                body = "${hostRecord.hostName} requested to leave ${hostRecord.agencyName ?: "your agency"}. Open Agent Center to Approve or Reject."
+            )
+        }
+    }
+
+    /**
+     * Submits a Quit Agency request directly from the user's current `UserProfile` agency binding,
+     * routed directly to their Agency Owner for approval or rejection.
+     */
+    suspend fun hostSubmitQuitAgencyRequest(
+        me: UserProfile,
+        reason: String
+    ): Result<Unit> {
+        val myUid = requireUid()
+        val agencyUid = me.hostAgencyUid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("You are not currently joined in any agency"))
+        if (me.userId != myUid) {
+            return Result.failure(IllegalAccessException("Only the host can submit a quit agency request"))
+        }
+        val cleanReason = reason.trim()
+        if (cleanReason.length < 4) {
+            return Result.failure(IllegalArgumentException("Please enter a valid reason (at least 4 characters)"))
+        }
+        return safeCall(OperationType.CREATE, "hostRemovalRequests") {
+            val existing = db.collection("hostRemovalRequests")
+                .whereEqualTo("hostUid", myUid)
+                .get().await()
+                .documents
+                .any { it.getString("status") in listOf("pending_agent", "pending_ceo") }
+            if (existing) {
+                throw IllegalStateException("You already have a pending quit request awaiting your Agency Owner's review.")
+            }
+
+            val reqId = "hrr_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+            val agencyLabel = me.agencyName?.takeIf { it.isNotBlank() } ?: "Agency"
+            db.collection("hostRemovalRequests").document(reqId).set(
+                mapOf(
+                    "hostUid" to myUid,
+                    "hostName" to me.displayName.ifBlank { "Lala Host" }.take(60),
+                    "agencyUid" to agencyUid,
+                    "agencyName" to agencyLabel.take(80),
+                    "agentUid" to agencyUid,
+                    "requestedByUid" to myUid,
+                    "reason" to cleanReason.take(240),
+                    "status" to "pending_agent",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            sendNotification(
+                targetUid = agencyUid,
+                title = "Host Quit Agency Request",
+                body = "${me.displayName} requested to quit $agencyLabel. Reason: ${cleanReason.take(120)}"
             )
         }
     }

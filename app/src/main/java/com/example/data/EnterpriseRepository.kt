@@ -6,6 +6,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -279,22 +281,109 @@ class EnterpriseRepository(context: Context) {
 
     // --- USER MANAGEMENT (WITH DUPLICATE-ID PROTECTION) ---
 
+    private fun PublicProfile.toLookupUserProfile(): UserProfile = UserProfile(
+        id = userId.ifBlank { id },
+        userId = userId.ifBlank { id },
+        lalaId = lalaId,
+        displayName = displayName,
+        avatarUri = avatarUri,
+        countryCode = countryCode,
+        countryName = countryName,
+        vipTier = vipTier,
+        userLevel = userLevel,
+        wealthLevel = wealthLevel,
+        charmLevel = charmLevel
+    )
+
+    private suspend fun enrichUserProfileOrFallback(uid: String, fallback: PublicProfile? = null): UserProfile? {
+        val cleanUid = uid.trim()
+        if (cleanUid.isEmpty()) return fallback?.toLookupUserProfile()
+        val fullUser = runCatching {
+            db.collection("users").document(cleanUid).get().await()
+                .takeIf { it.exists() }
+                ?.toObject(UserProfile::class.java, estimate)
+        }.getOrNull()
+        if (fullUser != null) return fullUser
+        if (fallback != null) return fallback.toLookupUserProfile()
+        val pub = runCatching {
+            db.collection("publicProfiles").document(cleanUid).get().await()
+                .takeIf { it.exists() }
+                ?.toObject(PublicProfile::class.java, estimate)
+        }.getOrNull()
+        return pub?.toLookupUserProfile()
+    }
+
     suspend fun findUserByQuery(query: String): UserProfile? {
-        val norm = CeoAdminEconomyEngine.normalizeQuery(query).strippedId
-        if (norm.isEmpty()) return null
-        val trimmed = query.trim()
-        // 1. Direct UID lookup
-        val byUid = runCatching {
-            db.collection("users").document(trimmed).get().await()
-                .toObject(UserProfile::class.java, estimate)
-        }.getOrNull()
-        if (byUid != null) return byUid
-        // 2. Numeric lalaId lookup (supports "ID:1111" or "1111")
-        val byId = runCatching {
-            db.collection("users").whereEqualTo("lalaId", norm).limit(1).get().await()
-                .documents.firstOrNull()?.toObject(UserProfile::class.java, estimate)
-        }.getOrNull()
-        if (byId != null) return byId
+        val parsed = CeoAdminEconomyEngine.normalizeQuery(query)
+        val norm = parsed.strippedId
+        val digitsOnly = parsed.digitsOnly
+        val trimmed = parsed.raw
+        if (norm.isEmpty() && digitsOnly.isEmpty()) return null
+
+        suspend fun queryServerFirst(q: Query): List<DocumentSnapshot> =
+            runCatching { q.get(Source.SERVER).await().documents }
+                .getOrElse { runCatching { q.get().await().documents }.getOrDefault(emptyList()) }
+
+        // 1. Direct UID lookup in publicProfiles (always readable by every signed-in user)
+        if (trimmed.length >= 6 && !trimmed.contains(" ")) {
+            val directPub = runCatching {
+                val ref = db.collection("publicProfiles").document(trimmed)
+                val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+                snap.takeIf { it.exists() }?.toObject(PublicProfile::class.java, estimate)
+            }.getOrNull()
+            if (directPub != null) {
+                return enrichUserProfileOrFallback(directPub.userId.ifBlank { directPub.id }, directPub)
+            }
+        }
+
+        // 2. Exact Lala ID lookup in publicProfiles (supports numeric & custom alphanumeric IDs, "ID:xxx", "#xxx")
+        val idCandidates = linkedSetOf<String>().apply {
+            if (digitsOnly.isNotEmpty()) add(digitsOnly)
+            if (norm.isNotEmpty()) {
+                add(norm)
+                add(norm.uppercase())
+            }
+            if (trimmed.isNotEmpty()) add(trimmed)
+        }
+        for (candidate in idCandidates) {
+            val exactPub = queryServerFirst(
+                db.collection("publicProfiles").whereEqualTo("lalaId", candidate).limit(1)
+            ).firstOrNull()?.toObject(PublicProfile::class.java, estimate)
+            if (exactPub != null) {
+                return enrichUserProfileOrFallback(exactPub.userId.ifBlank { exactPub.id }, exactPub)
+            }
+        }
+        if (norm.isNotEmpty()) {
+            val exactLowerPub = queryServerFirst(
+                db.collection("publicProfiles").whereEqualTo("lalaIdLower", norm).limit(1)
+            ).firstOrNull()?.toObject(PublicProfile::class.java, estimate)
+            if (exactLowerPub != null) {
+                return enrichUserProfileOrFallback(exactLowerPub.userId.ifBlank { exactLowerPub.id }, exactLowerPub)
+            }
+        }
+
+        // 2b. Privileged exact Lala ID / UID lookup in users collection (auto-backfills missing publicProfiles)
+        if (trimmed.length >= 6 && !trimmed.contains(" ")) {
+            val byUidUser = runCatching {
+                val ref = db.collection("users").document(trimmed)
+                val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+                snap.takeIf { it.exists() }?.toObject(UserProfile::class.java, estimate)
+            }.getOrNull()
+            if (byUidUser != null) {
+                runCatching { upsertPublicProfileFromUser(byUidUser) }
+                return byUidUser
+            }
+        }
+        for (candidate in idCandidates) {
+            val byIdUser = queryServerFirst(
+                db.collection("users").whereEqualTo("lalaId", candidate).limit(1)
+            ).firstOrNull()?.toObject(UserProfile::class.java, estimate)
+            if (byIdUser != null) {
+                runCatching { upsertPublicProfileFromUser(byIdUser) }
+                return byIdUser
+            }
+        }
+
         // 3. Coin Seller code lookup (e.g. CS-2488)
         if (norm.startsWith("cs-") || norm.startsWith("cs")) {
             val sellerUid = runCatching {
@@ -302,14 +391,12 @@ class EnterpriseRepository(context: Context) {
                     .documents.firstOrNull()?.getString("sellerUid")
             }.getOrNull()
             if (!sellerUid.isNullOrBlank()) {
-                val sellerUser = runCatching {
-                    db.collection("users").document(sellerUid).get().await()
-                        .toObject(UserProfile::class.java, estimate)
-                }.getOrNull()
+                val sellerUser = enrichUserProfileOrFallback(sellerUid)
                 if (sellerUser != null) return sellerUser
             }
         }
-        // 4. Agency code / Agency ID lookup
+
+        // 4. Agency code / Agency invite code lookup
         val agencyUid = runCatching {
             db.collection("agents").whereEqualTo("agencyIdCode", trimmed.uppercase()).limit(1).get().await()
                 .documents.firstOrNull()?.getString("agentUid")
@@ -317,18 +404,250 @@ class EnterpriseRepository(context: Context) {
                     .documents.firstOrNull()?.getString("agentUid")
         }.getOrNull()
         if (!agencyUid.isNullOrBlank()) {
-            val agencyUser = runCatching {
-                db.collection("users").document(agencyUid).get().await()
-                    .toObject(UserProfile::class.java, estimate)
-            }.getOrNull()
+            val agencyUser = enrichUserProfileOrFallback(agencyUid)
             if (agencyUser != null) return agencyUser
         }
-        // 5. Bounded global multi-field scan (username, displayName, phone, IDs)
-        val snap = runCatching { db.collection("users").limit(250).get().await() }.getOrNull()
-        return snap?.documents?.mapNotNull { it.toObject(UserProfile::class.java, estimate) }
-            ?.firstOrNull { user ->
+
+        // 5. Indexed prefix search on publicProfiles (numeric Lala ID, lalaIdLower, and displayNameLower prefix)
+        if (digitsOnly.length >= 3) {
+            val idPrefixMatches = queryServerFirst(
+                db.collection("publicProfiles")
+                    .orderBy("lalaId")
+                    .startAt(digitsOnly)
+                    .endAt(digitsOnly + "\uf8ff")
+                    .limit(10)
+            ).mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+            val bestPrefix = GlobalUserSearchStore.rankPublicProfilesByQuery(idPrefixMatches, query).firstOrNull()
+            if (bestPrefix != null) {
+                return enrichUserProfileOrFallback(bestPrefix.userId.ifBlank { bestPrefix.id }, bestPrefix)
+            }
+        }
+        if (norm.length >= 3 && norm != digitsOnly) {
+            val lowerPrefixMatches = queryServerFirst(
+                db.collection("publicProfiles")
+                    .orderBy("lalaIdLower")
+                    .startAt(norm)
+                    .endAt(norm + "\uf8ff")
+                    .limit(10)
+            ).mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+            val bestPrefix = GlobalUserSearchStore.rankPublicProfilesByQuery(lowerPrefixMatches, query).firstOrNull()
+            if (bestPrefix != null) {
+                return enrichUserProfileOrFallback(bestPrefix.userId.ifBlank { bestPrefix.id }, bestPrefix)
+            }
+        }
+
+        if (parsed.lower.length >= 2) {
+            val namePrefixMatches = runCatching {
+                db.collection("publicProfiles")
+                    .orderBy("displayNameLower")
+                    .startAt(parsed.lower)
+                    .endAt(parsed.lower + "\uf8ff")
+                    .limit(10)
+                    .get().await()
+                    .documents.mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+            }.getOrDefault(emptyList())
+            val bestName = GlobalUserSearchStore.rankPublicProfilesByQuery(namePrefixMatches, query).firstOrNull()
+            if (bestName != null) {
+                return enrichUserProfileOrFallback(bestName.userId.ifBlank { bestName.id }, bestName)
+            }
+        }
+
+        // 6. Bounded publicProfiles scan (handles legacy prefixed IDs or mid-string displayName matches)
+        val pubFallback = queryServerFirst(db.collection("publicProfiles").limit(350))
+            .mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+        val bestPub = GlobalUserSearchStore.rankPublicProfilesByQuery(pubFallback, query).firstOrNull()
+        if (bestPub != null) {
+            return enrichUserProfileOrFallback(bestPub.userId.ifBlank { bestPub.id }, bestPub)
+        }
+
+        // 7. Staff/CEO fallback scan on users collection (supports email/phone/username/legacy ID lookup)
+        val userDocs = queryServerFirst(db.collection("users").limit(350))
+        val matchedUser = userDocs.mapNotNull { it.toObject(UserProfile::class.java, estimate) }
+            .firstOrNull { user ->
                 CeoAdminEconomyEngine.matchUser(query, user) != null
             }
+        if (matchedUser != null) {
+            runCatching { upsertPublicProfileFromUser(matchedUser) }
+        }
+        return matchedUser
+    }
+
+    /** Lists recently registered accounts directly from `users` for verified Owner/CEO quick selection. */
+    suspend fun listRecentRegisteredUsers(limit: Int = 40): Result<List<UserProfile>> = runCatching {
+        val q = db.collection("users").limit(limit.coerceIn(10, 100).toLong())
+        val docs = runCatching { q.get(Source.SERVER).await().documents }
+            .getOrElse { q.get().await().documents }
+        docs.mapNotNull { it.toObject(UserProfile::class.java, estimate) }
+            .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+    }
+
+    /** Mirrors an authoritative UserProfile into `publicProfiles/{uid}` so its ID is immediately searchable app-wide. */
+    private suspend fun upsertPublicProfileFromUser(
+        user: UserProfile,
+        overrideLalaId: String? = null,
+        overrideDisplayName: String? = null,
+        overrideVipTier: Int? = null
+    ) {
+        val targetUid = user.userId.ifBlank { user.id }
+        if (targetUid.isBlank()) return
+        val rawId = (overrideLalaId ?: user.lalaId).trim()
+            .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[^a-zA-Z0-9_-]"), "")
+        val cleanLalaId = if (rawId.length in 4..24) rawId else rawId.padStart(4, '5').take(24).ifBlank { "5000000" }
+        val cleanName = (overrideDisplayName ?: user.displayName).trim().ifBlank { "Creator" }.take(60)
+        val cleanCountry = (user.countryName ?: "Global").trim().ifBlank { "Global" }.take(60)
+        val validPrivacy = if (user.profilePrivacy in setOf("public", "friends", "private")) user.profilePrivacy else "public"
+        val validFace = if (user.faceVerificationStatus in setOf(
+                "pending_verification", "processing", "verified",
+                "duplicate_detected", "ceo_approval_required", "rejected", "revoked"
+            )
+        ) user.faceVerificationStatus else "pending_verification"
+        val map = mutableMapOf<String, Any?>(
+            "userId" to targetUid,
+            "lalaId" to cleanLalaId,
+            "lalaIdLower" to cleanLalaId.lowercase(),
+            "displayName" to cleanName,
+            "displayNameLower" to cleanName.lowercase(),
+            "bio" to (user.bio ?: "").take(240),
+            "countryCode" to user.countryCode.trim().ifBlank { "US" }.take(8),
+            "countryName" to cleanCountry,
+            "countryLower" to cleanCountry.lowercase(),
+            "avatarUri" to WalletEconomyCalculator.sanitizeMediaUri(user.avatarUri),
+            "coverUri" to WalletEconomyCalculator.sanitizeMediaUri(user.coverUri),
+            "profilePrivacy" to validPrivacy,
+            "vipTier" to (overrideVipTier ?: user.vipTier).coerceIn(0, 10),
+            "vipExpiresAtMillis" to user.vipExpiresAtMillis.coerceAtLeast(0L),
+            "userLevel" to user.userLevel.coerceIn(1, 100),
+            "totalGiftedCoins" to user.totalGiftedCoins.coerceAtLeast(0L),
+            "wealthLevel" to user.userLevel.coerceIn(1, 100),
+            "charmLevel" to user.charmLevel.coerceAtLeast(1),
+            "streamingLevel" to user.streamingLevel.coerceIn(1, 25),
+            "streamingXp" to user.streamingXp.coerceAtLeast(0L),
+            "coinSellerBadge" to user.coinSellerBadge,
+            "hostVerified" to user.hostVerified,
+            "faceVerificationStatus" to validFace,
+            "blueTickVerified" to (user.blueTickVerified && validFace == "verified"),
+            "online" to user.online,
+            "followersCount" to user.followersCount.coerceAtLeast(0),
+            "followingCount" to user.followingCount.coerceAtLeast(0),
+            "friendsCount" to user.friendsCount.coerceAtLeast(0),
+            "totalLikes" to user.totalLikes.coerceAtLeast(0),
+            "receivedGiftsCount" to user.receivedGiftsCount.coerceAtLeast(0),
+            "rewardPointsTotal" to user.rewardPointsBalance.coerceAtLeast(0),
+            "agencyUid" to user.hostAgencyUid?.take(128),
+            "agencyName" to user.agencyName?.take(80),
+            "agencyCode" to user.agencyCode?.take(24),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null }
+        db.collection("publicProfiles").document(targetUid).set(map, SetOptions.merge()).await()
+    }
+
+    /**
+     * One-tap Owner repair utility: backfills every registered account in `users` into `publicProfiles`
+     * so all existing registered IDs are immediately searchable across the entire application.
+     */
+    suspend fun ownerSyncAllRegisteredIdsToDirectory(): Result<Int> = runCatching {
+        val docs = runCatching { db.collection("users").limit(400).get(Source.SERVER).await().documents }
+            .getOrElse { db.collection("users").limit(400).get().await().documents }
+        var synced = 0
+        for (doc in docs) {
+            val u = doc.toObject(UserProfile::class.java, estimate) ?: continue
+            val resolved = if (u.userId.isBlank()) u.copy(userId = doc.id) else u
+            runCatching {
+                upsertPublicProfileFromUser(resolved)
+                synced++
+            }
+        }
+        synced
+    }
+
+    /**
+     * Owner-exclusive User ID changer.
+     * Validates format (4–24 chars), verifies uniqueness across BOTH `users` and `publicProfiles`,
+     * updates `users/{uid}`, immediately mirrors `lalaId` + `lalaIdLower` to `publicProfiles/{uid}`,
+     * and updates agent/host/coinSeller records if present so the new ID is immediately searchable everywhere.
+     */
+    suspend fun ownerChangeUserLalaId(
+        actorUid: String,
+        actorName: String,
+        target: UserProfile,
+        newLalaIdRaw: String
+    ): Result<String> = runCatching {
+        val cleanId = newLalaIdRaw.trim()
+            .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
+            .removePrefix("#")
+            .replace(Regex("[^a-zA-Z0-9_-]"), "")
+        require(cleanId.length in 4..24) { "New ID must be 4–24 digits or letters (no spaces)." }
+        val cleanLower = cleanId.lowercase()
+        val targetUid = target.userId.ifBlank { target.id }
+        require(targetUid.isNotBlank()) { "Target account UID is invalid." }
+
+        if (!cleanId.equals(target.lalaId.trim(), ignoreCase = false)) {
+            val userDupes = runCatching {
+                db.collection("users").whereEqualTo("lalaId", cleanId).limit(3).get(Source.SERVER).await().documents
+            }.getOrElse {
+                db.collection("users").whereEqualTo("lalaId", cleanId).limit(3).get().await().documents
+            }
+            require(userDupes.none { it.id != targetUid }) {
+                "ID $cleanId is already assigned to another registered account."
+            }
+            val pubDupes = runCatching {
+                db.collection("publicProfiles").whereEqualTo("lalaIdLower", cleanLower).limit(3).get(Source.SERVER).await().documents
+            }.getOrElse {
+                db.collection("publicProfiles").whereEqualTo("lalaIdLower", cleanLower).limit(3).get().await().documents
+            }
+            require(pubDupes.none { it.id != targetUid }) {
+                "ID $cleanId is already in use by another user profile."
+            }
+        }
+
+        // 1. Update authoritative users/{uid}
+        db.collection("users").document(targetUid).update(
+            mapOf(
+                "lalaId" to cleanId,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        // 2. Re-read fresh user doc and mirror into publicProfiles/{uid} so the changed ID is searchable immediately
+        val freshUser = runCatching {
+            db.collection("users").document(targetUid).get(Source.SERVER).await()
+                .toObject(UserProfile::class.java, estimate)
+        }.getOrNull() ?: target.copy(lalaId = cleanId)
+        upsertPublicProfileFromUser(freshUser, overrideLalaId = cleanId)
+
+        // 3. Best-effort mirror to agents/{uid}, hosts/{uid}, and coinSellers/{uid} if those docs exist
+        runCatching {
+            val agentRef = db.collection("agents").document(targetUid)
+            if (agentRef.get().await().exists()) {
+                agentRef.update(mapOf("ownerLalaId" to cleanId, "updatedAt" to FieldValue.serverTimestamp())).await()
+            }
+        }
+        runCatching {
+            val hostRef = db.collection("hosts").document(targetUid)
+            if (hostRef.get().await().exists()) {
+                hostRef.update(mapOf("hostLalaId" to cleanId, "updatedAt" to FieldValue.serverTimestamp())).await()
+            }
+        }
+        runCatching {
+            val sellerRef = db.collection("coinSellers").document(targetUid)
+            if (sellerRef.get().await().exists()) {
+                sellerRef.update(mapOf("lalaId" to cleanId, "updatedAt" to FieldValue.serverTimestamp())).await()
+            }
+        }
+
+        logAudit(
+            actorUid = actorUid,
+            actorName = actorName.ifBlank { "Owner" },
+            actorRole = "ceo",
+            actionType = "user_update",
+            targetId = targetUid,
+            summary = "Changed User ID for ${freshUser.displayName}: ${target.lalaId} -> $cleanId",
+            affectedUserId = targetUid,
+            previousValue = "lalaId=${target.lalaId}",
+            newValue = "lalaId=$cleanId"
+        )
+        cleanId
     }
 
     suspend fun loadUser360Summary(
@@ -441,31 +760,47 @@ class EnterpriseRepository(context: Context) {
         newAccountStatus: String
     ): Result<Unit> = runCatching {
         val cleanId = newLalaId.trim()
+            .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
+            .removePrefix("#")
+            .replace(Regex("[^a-zA-Z0-9_-]"), "")
         require(cleanId.length in 4..24) { "User ID must be 4–24 characters." }
         if (cleanId != target.lalaId) {
-            val dupes = db.collection("users").whereEqualTo("lalaId", cleanId).limit(1).get().await()
+            val dupes = db.collection("users").whereEqualTo("lalaId", cleanId).limit(2).get().await()
             val duplicateExists = dupes.documents.any { it.id != target.userId }
             require(!duplicateExists) { "ID $cleanId is already assigned to another user." }
+            val pubDupes = db.collection("publicProfiles").whereEqualTo("lalaIdLower", cleanId.lowercase()).limit(2).get().await()
+            require(pubDupes.documents.none { it.id != target.userId }) { "ID $cleanId is already assigned to another profile." }
         }
+        val cleanName = newDisplayName.trim().ifBlank { target.displayName }.take(60)
+        val clampedVip = newVipTier.coerceIn(0, 10)
         val updates = mapOf(
-            "displayName" to newDisplayName.trim().ifBlank { target.displayName }.take(60),
+            "displayName" to cleanName,
             "lalaId" to cleanId,
-            "vipTier" to newVipTier.coerceIn(0, 10),
+            "vipTier" to clampedVip,
             "specialBadge" to newSpecialBadge.trim().take(40),
             "accountStatus" to newAccountStatus,
             "updatedAt" to FieldValue.serverTimestamp()
         )
         db.collection("users").document(target.userId).update(updates).await()
+        // Immediately mirror changed ID, name, and VIP tier to publicProfiles so global ID search finds it right away!
+        runCatching {
+            upsertPublicProfileFromUser(
+                user = target,
+                overrideLalaId = cleanId,
+                overrideDisplayName = cleanName,
+                overrideVipTier = clampedVip
+            )
+        }
         logAudit(
             actorUid = actorUid,
             actorName = actorName,
             actorRole = actorRole,
             actionType = "user_update",
             targetId = target.userId,
-            summary = "Updated ${target.displayName}: ID=$cleanId, VIP=$newVipTier, Status=$newAccountStatus",
+            summary = "Updated ${target.displayName}: ID=$cleanId, VIP=$clampedVip, Status=$newAccountStatus",
             affectedUserId = target.userId,
             previousValue = "name=${target.displayName}, id=${target.lalaId}, vip=${target.vipTier}, status=${target.accountStatus}",
-            newValue = "name=${newDisplayName.trim().ifBlank { target.displayName }}, id=$cleanId, vip=${newVipTier.coerceIn(0, 10)}, status=$newAccountStatus"
+            newValue = "name=$cleanName, id=$cleanId, vip=$clampedVip, status=$newAccountStatus"
         )
     }
 
@@ -516,6 +851,24 @@ class EnterpriseRepository(context: Context) {
                 throw IllegalStateException("Coin transaction $rechargeId was already processed.")
             }
             val targetSnap = tx.get(targetRef)
+            val isVerifiedOwnerActor = actorRole.equals("ceo", ignoreCase = true)
+            if (actorRole == "coin_seller") {
+                val sellerUserSnap = tx.get(db.collection("users").document(actorUid))
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = sellerUserSnap,
+                    operation = com.example.data.security.FinancialOperationType.SELLER_TRANSFER
+                )
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = targetSnap,
+                    operation = com.example.data.security.FinancialOperationType.COIN_RECEIVE
+                )
+            } else {
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = targetSnap,
+                    operation = com.example.data.security.FinancialOperationType.OWNER_WALLET_OP,
+                    isVerifiedOwner = isVerifiedOwnerActor
+                )
+            }
             val liveUserCoins = (targetSnap.getLong("coinsBalance") ?: 0L).coerceAtLeast(0L)
             prevUserCoinsAudit = liveUserCoins
             val computed = WalletEconomyCalculator.computeAdminCoinAdjustment(
@@ -598,13 +951,16 @@ class EnterpriseRepository(context: Context) {
                 mapOf("coinsBalance" to newBalance, "updatedAt" to FieldValue.serverTimestamp())
             )
 
+            val safeTargetLalaId = target.lalaId.trim().take(24).let {
+                if (it.length >= 4) it else it.padStart(4, '0')
+            }
             val rechargeMap = mapOf(
                 "receiptNumber" to receipt,
                 "actorUid" to actorUid,
                 "actorName" to actorName.ifBlank { "Staff" }.take(60),
                 "actorRole" to actorRole,
                 "targetUid" to target.userId,
-                "targetLalaId" to target.lalaId.ifBlank { "0000" },
+                "targetLalaId" to safeTargetLalaId,
                 "targetName" to target.displayName.ifBlank { "User" }.take(60),
                 "amountCoins" to amountCoins,
                 "direction" to direction,
@@ -708,6 +1064,177 @@ class EnterpriseRepository(context: Context) {
         receipt
     }
 
+    /**
+     * Atomic Approved-Agency Coin Trading transfer:
+     * Deducts [amountCoins] from the approved agency's tradable or main coin balance and credits
+     * the recipient's `coinsBalance` inside a single Firestore transaction, writing immutable
+     * `coinRecharges`, `coinEconomyLedger`, and both sender & receiver `walletTransactions`.
+     */
+    suspend fun transferCoinsAsApprovedAgency(
+        agencyUid: String,
+        agencyName: String,
+        target: UserProfile,
+        amountCoins: Long,
+        sourceWallet: String = "tradable", // "tradable" | "coins"
+        note: String = "",
+        idempotencyKey: String? = null
+    ): Result<String> = runCatching {
+        require(amountCoins > 0L) { "Transfer amount must be greater than zero." }
+        require(agencyUid.isNotBlank() && target.userId.isNotBlank()) { "Invalid sender or recipient account." }
+        require(agencyUid != target.userId) { "You cannot transfer coins to your own account." }
+
+        val walletField = if (sourceWallet == "coins") "coinsBalance" else "tradableCoinsBalance"
+        val walletLabel = if (sourceWallet == "coins") "Agency Main Coins" else "Agency Tradable Coins"
+        val receipt = "AG-${Random.nextInt(100000, 999999)}"
+        val cleanKey = idempotencyKey?.trim()?.replace(Regex("[^a-zA-Z0-9_-]"), "")?.take(48)
+        val rechargeId = if (!cleanKey.isNullOrBlank()) {
+            "chg_$cleanKey"
+        } else {
+            "chg_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        }
+        val nowMs = System.currentTimeMillis()
+        val agentRef = db.collection("agents").document(agencyUid)
+        val agencyUserRef = db.collection("users").document(agencyUid)
+        val targetRef = db.collection("users").document(target.userId)
+        val rechargeRef = db.collection("coinRecharges").document(rechargeId)
+        val economyLedgerRef = db.collection("coinEconomyLedger").document(rechargeId)
+        val senderTxRef = agencyUserRef.collection("walletTransactions").document("ws_$rechargeId")
+        val receiverTxRef = targetRef.collection("walletTransactions").document("wt_$rechargeId")
+
+        db.runTransaction { tx ->
+            if (tx.get(rechargeRef).exists()) {
+                throw IllegalStateException("Coin trading transaction $rechargeId was already processed.")
+            }
+            val agentSnap = tx.get(agentRef)
+            val agentStatus = agentSnap.getString("status") ?: ""
+            val agentEnabled = agentSnap.getBoolean("enabled") ?: true
+            if (!agentSnap.exists() || !agentStatus.equals("approved", ignoreCase = true) || !agentEnabled) {
+                throw IllegalStateException("An approved and active agency account is required for Coin Trading.")
+            }
+
+            val agencyUserSnap = tx.get(agencyUserRef)
+            com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                snap = agencyUserSnap,
+                operation = com.example.data.security.FinancialOperationType.COIN_TRADE
+            )
+            val liveAgencyBal = (agencyUserSnap.getLong(walletField) ?: 0L).coerceAtLeast(0L)
+            if (liveAgencyBal < amountCoins) {
+                throw IllegalStateException("Insufficient $walletLabel balance ($liveAgencyBal available, need $amountCoins).")
+            }
+            val newAgencyBal = liveAgencyBal - amountCoins
+
+            tx.update(
+                agencyUserRef,
+                mapOf(
+                    walletField to newAgencyBal,
+                    "lastCoinTradeTxId" to rechargeId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            // Atomic FieldValue.increment credits recipient without exposing recipient private PII
+            tx.update(
+                targetRef,
+                mapOf(
+                    "coinsBalance" to FieldValue.increment(amountCoins),
+                    "lastCoinTradeTxId" to rechargeId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val safeAgencyName = agencyName.ifBlank { agentSnap.getString("agencyName") ?: "Approved Agency" }.take(60)
+            val safeTargetName = target.displayName.ifBlank { "User" }.take(60)
+            val safeTargetLalaId = target.lalaId.ifBlank { "0000" }.take(24)
+            val estTargetAfter = (target.coinsBalance.coerceAtLeast(0L) + amountCoins)
+
+            val rechargeMap = mapOf(
+                "receiptNumber" to receipt,
+                "actorUid" to agencyUid,
+                "actorName" to safeAgencyName,
+                "actorRole" to "agency_trader",
+                "targetUid" to target.userId,
+                "targetLalaId" to safeTargetLalaId,
+                "targetName" to safeTargetName,
+                "amountCoins" to amountCoins,
+                "direction" to "add",
+                "packageLabel" to walletLabel,
+                "commissionCoins" to 0L,
+                "note" to note.trim().take(200).ifBlank { null },
+                "status" to "completed",
+                "createdAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            tx.set(rechargeRef, rechargeMap)
+
+            tx.set(
+                senderTxRef,
+                mapOf(
+                    "userId" to agencyUid,
+                    "type" to "coin_trade_sent",
+                    "direction" to "expense",
+                    "title" to "Sold $amountCoins coins to $safeTargetName (ID $safeTargetLalaId) • $receipt".take(120),
+                    "accountType" to if (sourceWallet == "coins") "Coins account" else "Agent Account",
+                    "targetId" to safeTargetLalaId,
+                    "amount" to amountCoins,
+                    "balanceAfter" to newAgencyBal,
+                    "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            tx.set(
+                receiverTxRef,
+                mapOf(
+                    "userId" to target.userId,
+                    "type" to "coin_recharge",
+                    "direction" to "gain",
+                    "title" to "Coins Received from $safeAgencyName • $receipt".take(120),
+                    "accountType" to "Coins account",
+                    "targetId" to agencyUid.take(64),
+                    "amount" to amountCoins,
+                    "balanceAfter" to estTargetAfter,
+                    "status" to "completed",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            tx.set(
+                economyLedgerRef,
+                WalletEconomyCalculator.buildEconomyLedgerPayload(
+                    txId = rechargeId,
+                    senderUid = agencyUid,
+                    senderName = safeAgencyName,
+                    receiverUid = target.userId,
+                    receiverName = safeTargetName,
+                    transactionType = "agency_coin_trade",
+                    coinAmount = amountCoins,
+                    previousBalance = liveAgencyBal,
+                    newBalance = newAgencyBal,
+                    currency = "COINS",
+                    status = "completed",
+                    note = "$walletLabel • $receipt ${note.trim()}".trim(),
+                    createdAtMillis = nowMs,
+                    serverTimestampValue = FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
+
+        runCatching {
+            db.collection("users").document(target.userId).collection("notifications").document("ntf_$rechargeId").set(
+                mapOf(
+                    "userId" to target.userId,
+                    "category" to "system_message",
+                    "title" to "Coins Received (Agency Trade)",
+                    "body" to "+$amountCoins coins transferred by $agencyName. Receipt: $receipt.",
+                    "verifiedOfficial" to true,
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+
+        receipt
+    }
+
     // --- COIN SELLER MANAGEMENT (ATOMIC ROLE + BADGE + INVENTORY SYNC) ---
 
     suspend fun appointOrUpdateCoinSeller(
@@ -721,7 +1248,13 @@ class EnterpriseRepository(context: Context) {
         commissionRate: Int,
         active: Boolean,
         customSellerCode: String? = null,
-        badgeOverride: Boolean = false
+        badgeOverride: Boolean = false,
+        countryCode: String? = null,
+        countryName: String? = null,
+        countryFlag: String? = null,
+        whatsappNumber: String? = null,
+        paymentMethods: List<String>? = null,
+        bankAccountDetails: String? = null
     ): Result<String> = runCatching {
         require(coinBalance >= 0L) { "Coin stock cannot be negative." }
         require(dailyLimit >= 0L && maxPerTx >= 0L) { "Limits cannot be negative." }
@@ -740,6 +1273,32 @@ class EnterpriseRepository(context: Context) {
             val existingCode = sellerSnap.getString("sellerCode").orEmpty()
             val candidateCode = customSellerCode?.trim()?.uppercase()?.takeIf { it.length >= 3 }
                 ?: existingCode.ifBlank { "CS-${Random.nextInt(1000, 9999)}" }
+
+            val resolvedCountryCode = countryCode?.trim()?.uppercase()?.take(6)?.takeIf { it.isNotBlank() }
+                ?: sellerSnap.getString("countryCode")?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                ?: target.countryCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                ?: "PK"
+            val resolvedCountryName = countryName?.trim()?.take(60)?.takeIf { it.isNotBlank() }
+                ?: sellerSnap.getString("countryName")?.trim()?.takeIf { it.isNotBlank() }
+                ?: target.countryName?.trim()?.takeIf { it.isNotBlank() }
+                ?: "Pakistan"
+            val resolvedCountryFlag = countryFlag?.trim()?.take(12)?.takeIf { it.isNotBlank() }
+                ?: sellerSnap.getString("countryFlag")?.trim()?.takeIf { it.isNotBlank() }
+                ?: ""
+            val resolvedWhatsapp = whatsappNumber?.trim()?.take(32)
+                ?: sellerSnap.getString("whatsappNumber").orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val existingMethods = (sellerSnap.get("paymentMethods") as? List<String>) ?: emptyList()
+            val resolvedMethods = paymentMethods
+                ?.map { it.trim().take(48) }
+                ?.filter { it.isNotBlank() }
+                ?.distinct()
+                ?.take(12)
+                ?: existingMethods
+            val resolvedBankDetails = bankAccountDetails?.trim()?.take(250)
+                ?: sellerSnap.getString("bankAccountDetails").orEmpty()
+            val resolvedAvatar = target.avatarUri?.takeIf { it.isNotBlank() }
+                ?: sellerSnap.getString("avatarUri")
 
             val liveRole = userSnap.getString("role") ?: target.role
             @Suppress("UNCHECKED_CAST")
@@ -760,40 +1319,56 @@ class EnterpriseRepository(context: Context) {
             resolvedCode = plan.sellerCode
 
             if (!sellerSnap.exists()) {
-                tx.set(
-                    sellerRef,
-                    mapOf(
-                        "sellerUid" to target.userId,
-                        "sellerCode" to plan.sellerCode,
-                        "displayName" to target.displayName.take(60),
-                        "lalaId" to target.lalaId.ifBlank { "0000" },
-                        "active" to active,
-                        "coinBalance" to coinBalance,
-                        "dailyLimit" to dailyLimit,
-                        "maxPerTx" to maxPerTx,
-                        "commissionRate" to commissionRate.coerceIn(0, 40),
-                        "totalCoinsSold" to 0L,
-                        "totalOrders" to 0,
-                        "totalCommission" to 0L,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val createPayload = mutableMapOf<String, Any>(
+                    "sellerUid" to target.userId,
+                    "sellerCode" to plan.sellerCode,
+                    "displayName" to target.displayName.take(60),
+                    "lalaId" to target.lalaId.ifBlank { "0000" },
+                    "active" to active,
+                    "coinBalance" to coinBalance,
+                    "dailyLimit" to dailyLimit,
+                    "maxPerTx" to maxPerTx,
+                    "commissionRate" to commissionRate.coerceIn(0, 40),
+                    "totalCoinsSold" to 0L,
+                    "totalOrders" to 0,
+                    "totalCommission" to 0L,
+                    "countryCode" to resolvedCountryCode,
+                    "countryName" to resolvedCountryName,
+                    "countryFlag" to resolvedCountryFlag,
+                    "whatsappNumber" to resolvedWhatsapp,
+                    "paymentMethods" to resolvedMethods,
+                    "bankAccountDetails" to resolvedBankDetails,
+                    "depositVerified" to true,
+                    "online" to true,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (!resolvedAvatar.isNullOrBlank()) {
+                    createPayload["avatarUri"] = resolvedAvatar
+                }
+                tx.set(sellerRef, createPayload)
             } else {
-                tx.update(
-                    sellerRef,
-                    mapOf(
-                        "sellerCode" to plan.sellerCode,
-                        "displayName" to target.displayName.take(60),
-                        "lalaId" to target.lalaId.ifBlank { "0000" },
-                        "active" to active,
-                        "coinBalance" to coinBalance,
-                        "dailyLimit" to dailyLimit,
-                        "maxPerTx" to maxPerTx,
-                        "commissionRate" to commissionRate.coerceIn(0, 40),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val updatePayload = mutableMapOf<String, Any>(
+                    "sellerCode" to plan.sellerCode,
+                    "displayName" to target.displayName.take(60),
+                    "lalaId" to target.lalaId.ifBlank { "0000" },
+                    "active" to active,
+                    "coinBalance" to coinBalance,
+                    "dailyLimit" to dailyLimit,
+                    "maxPerTx" to maxPerTx,
+                    "commissionRate" to commissionRate.coerceIn(0, 40),
+                    "countryCode" to resolvedCountryCode,
+                    "countryName" to resolvedCountryName,
+                    "countryFlag" to resolvedCountryFlag,
+                    "whatsappNumber" to resolvedWhatsapp,
+                    "paymentMethods" to resolvedMethods,
+                    "bankAccountDetails" to resolvedBankDetails,
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (!resolvedAvatar.isNullOrBlank()) {
+                    updatePayload["avatarUri"] = resolvedAvatar
+                }
+                tx.update(sellerRef, updatePayload)
             }
 
             if (userSnap.exists()) {
@@ -2137,6 +2712,8 @@ class EnterpriseRepository(context: Context) {
                 "allowMultiAgency" to settings.allowMultiAgency,
                 "callsEnabled" to settings.callsEnabled,
                 "partyRoomsEnabled" to settings.partyRoomsEnabled,
+                "requireFaceVerificationForLive" to settings.requireFaceVerificationForLive,
+                "requireProfileAndCoverForLive" to settings.requireProfileAndCoverForLive,
                 "coinPackagesSummary" to settings.coinPackagesSummary.take(240),
                 "vipConfigSummary" to settings.vipConfigSummary.take(240),
                 "supportHours" to settings.supportHours.take(60),

@@ -73,7 +73,7 @@ fun HelpCenterFlowScreen(
                 }
             }
             Scaffold(
-                topBar = { LalaTopBar(title = "Help Center • 24h", onBack = onBack) },
+                topBar = { LalaTopBar(title = "Help & Feedback • CEO Panel", onBack = onBack) },
                 bottomBar = {
                     Surface(tonalElevation = 4.dp) {
                         Row(

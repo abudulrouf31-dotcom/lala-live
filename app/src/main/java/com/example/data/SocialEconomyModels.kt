@@ -38,6 +38,18 @@ data class PublicProfile(
     val equippedEntryEffectUrl: String? = null,
     val equippedFrameScale: Float = 1.24f,
     val equippedIdFrameScale: Float = 1.08f,
+    val equippedNameDecorationId: String? = null,
+    val equippedNameDecorationUrl: String? = null,
+    val equippedBadgeId: String? = null,
+    val equippedBadgeUrl: String? = null,
+    val equippedChatBubbleId: String? = null,
+    val equippedChatBubbleUrl: String? = null,
+    val equippedRoomDecorationId: String? = null,
+    val equippedRoomDecorationUrl: String? = null,
+    val equippedSpecialEffectId: String? = null,
+    val equippedSpecialEffectUrl: String? = null,
+    val equippedVipDecorationId: String? = null,
+    val equippedVipDecorationUrl: String? = null,
     val wealthLevel: Int = 1,
     val charmLevel: Int = 1,
     val specialBadge: String? = null,
@@ -102,6 +114,23 @@ data class Friendship(
 
 @Keep
 @IgnoreExtraProperties
+data class ProfileVisitRecord(
+    @DocumentId val id: String = "",
+    val visitorUid: String = "",
+    val targetUid: String = "",
+    val visitorName: String = "",
+    val visitorLalaId: String = "",
+    val visitorAvatarUri: String? = null,
+    val visitorGender: String = "Male",
+    val visitorLevel: Int = 1,
+    val visitorVipTier: Int = 0,
+    val visitCount: Int = 1,
+    val lastVisitedAtMillis: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
 data class CallSession(
     @DocumentId val id: String = "",
     val participantUids: List<String> = emptyList(),
@@ -126,8 +155,20 @@ data class GiftCenterItem(
     val emoji: String = "🎁",
     val effectLabel: String? = null,
     val enabled: Boolean = true,
-    @ServerTimestamp val updatedAt: Timestamp? = null
-)
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+    val animationUrl: String? = null,
+    val priceCoins: Int? = null,
+    val deleted: Boolean = false,
+    val receiverRewardPercent: Int? = null,
+    val platformSharePercent: Int? = null,
+    val displayOrder: Int = 100,
+    val isAnimated: Boolean = false,
+    val hasSound: Boolean = false,
+    val soundUrl: String? = null
+) {
+    fun effectiveCoinCost(): Int = (priceCoins?.takeIf { it > 0 } ?: coinCost).coerceAtLeast(1)
+    fun isAvailableForPurchase(): Boolean = enabled && !deleted
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -138,6 +179,7 @@ data class GiftTransaction(
     val receiverUid: String = "",
     val receiverName: String = "",
     val roomId: String? = null,
+    val sourceType: String = "live_gift",
     val giftId: String = "",
     val giftName: String = "",
     val giftCategory: String = "Normal",
@@ -213,11 +255,16 @@ enum class GiftRankingPeriod(val label: String, val windowSeconds: Long) {
 
 object SocialEconomyCatalogs {
     val giftCategories = listOf(
+        "Hot",
+        "Lucky",
+        "Kings",
+        "Level",
         "Normal",
         "Premium",
         "Luxury",
         "VIP",
         "Animated",
+        "Voice",
         "Vehicle",
         "Royal",
         "Festival",
@@ -228,7 +275,46 @@ object SocialEconomyCatalogs {
     )
 
     val defaultGiftCatalog = listOf(
-        // Normal
+        // Hot
+        GiftCenterItem("gc_hot_heart", "Sweet Heart", "Hot", 10, "💖", "Heart Glow", true),
+        GiftCenterItem("gc_hot_rose", "Red Rose", "Hot", 50, "🌹", "Petal Sparkle", true),
+        GiftCenterItem("gc_hot_kiss", "Flying Kiss", "Hot", 199, "💋", "Kiss Burst", true),
+        GiftCenterItem("gc_hot_lollipop", "Candy Pop", "Hot", 299, "🍭", "Sugar Pop", true),
+        GiftCenterItem("gc_hot_mic", "Golden Mic", "Hot", 520, "🎤", "Sound Wave", true, hasSound = true),
+        // Animated & Voice Flagship Gifts
+        GiftCenterItem("gc_anim_dragon", "Galaxy Dragon", "Animated", 999, "🐉", "Full-Screen Dragon Animation", true, isAnimated = true, hasSound = true, displayOrder = 12),
+        GiftCenterItem("gc_anim_fireworks", "Diamond Fireworks", "Animated", 499, "🎆", "Luxury Starburst Animation", true, isAnimated = true, hasSound = true, displayOrder = 14),
+        GiftCenterItem("gc_voice_trumpet", "Royal Trumpet", "Voice", 199, "🎺", "Royal Fanfare Voice Gift", true, isAnimated = true, hasSound = true, displayOrder = 16),
+        GiftCenterItem("gc_voice_melody", "Love Melody", "Voice", 99, "🎵", "Musical Chime Voice Gift", true, isAnimated = false, hasSound = true, displayOrder = 18),
+        GiftCenterItem("gc_hot_bouquet", "Love Bouquet", "Hot", 999, "💐", "Bloom Burst", true),
+        GiftCenterItem("gc_hot_firework", "Sky Fireworks", "Hot", 2_500, "🎆", "Full-Screen Fireworks", true),
+        GiftCenterItem("gc_hot_ring", "Diamond Ring", "Hot", 5_200, "💍", "Prism Flash", true),
+        // Lucky
+        GiftCenterItem("gc_lucky_clover", "Lucky Clover", "Lucky", 20, "🍀", "Lucky Spark", true),
+        GiftCenterItem("gc_lucky_dice", "Lucky Dice", "Lucky", 99, "🎲", "Roll Jackpot", true),
+        GiftCenterItem("gc_lucky_star", "Shooting Star", "Lucky", 288, "🌠", "Star Wish", true),
+        GiftCenterItem("gc_lucky_box", "Mystery Box", "Lucky", 500, "🎁", "Lucky Drop", true),
+        GiftCenterItem("gc_lucky_gem", "Fortune Gem", "Lucky", 888, "💎", "Crystal Shower", true),
+        GiftCenterItem("gc_lucky_bag", "Gold Pouch", "Lucky", 1_888, "💰", "Coin Rain", true),
+        GiftCenterItem("gc_lucky_lantern", "Lucky Lantern", "Lucky", 3_888, "🏮", "Floating Lanterns", true),
+        GiftCenterItem("gc_lucky_trophy", "Jackpot Cup", "Lucky", 8_888, "🏆", "Confetti Rain", true),
+        // Kings
+        GiftCenterItem("gc_king_crown", "King Crown", "Kings", 9_999, "👑", "Royal Spotlight", true),
+        GiftCenterItem("gc_king_lion", "Golden Lion", "Kings", 19_999, "🦁", "Royal Roar", true),
+        GiftCenterItem("gc_king_car", "Royal Supercar", "Kings", 29_999, "🏎️", "Turbo Drift Entry", true),
+        GiftCenterItem("gc_king_yacht", "King Yacht", "Kings", 50_000, "🛥️", "Ocean Wave Arrival", true),
+        GiftCenterItem("gc_king_castle", "Imperial Castle", "Kings", 80_000, "🏰", "Kingdom Banner", true),
+        GiftCenterItem("gc_king_jet", "Private Jet", "Kings", 100_000, "✈️", "Supersonic Flyover", true),
+        GiftCenterItem("gc_king_throne", "Emperor Throne", "Kings", 150_000, "🪑", "Imperial Decree", true),
+        GiftCenterItem("gc_king_dragon", "Golden Dragon", "Kings", 200_000, "🐉", "Dragon Entrance", true),
+        // Level (Exclusive Level-Unlocked Gifts: LV.3, LV.5, LV.6, LV.8, LV.9, LV.10)
+        GiftCenterItem("gc_lvl_wings", "Lv.3 Winged Heart", "Level", 299, "🪽", "LV3 Exclusive Wings", true),
+        GiftCenterItem("gc_lvl_moon", "Lv.5 Dream Moon", "Level", 599, "🌙", "LV5 Exclusive Crescent", true),
+        GiftCenterItem("gc_lvl_bear", "Lv.6 Rose Bear", "Level", 999, "🧸", "LV6 Exclusive Bear", true),
+        GiftCenterItem("gc_lvl_mask", "Lv.8 Mystic Mask", "Level", 1_999, "🎭", "LV8 Exclusive Mask", true),
+        GiftCenterItem("gc_lvl_crown", "Lv.9 Royal Crown", "Level", 3_999, "👑", "LV9 Exclusive Crown", true),
+        GiftCenterItem("gc_lvl_castle", "Lv.10 Golden Castle", "Level", 9_999, "🏰", "LV10 Exclusive Castle", true),
+        // Normal & Legacy
         GiftCenterItem("gc_rose", "Velvet Rose", "Normal", 10, "🌹", "Petal Sparkle", true),
         GiftCenterItem("gc_coffee", "Warm Espresso", "Normal", 50, "☕", "Steam Glow", true),
         GiftCenterItem("gc_mic", "Stage Mic", "Normal", 100, "🎤", "Sound Wave", true),

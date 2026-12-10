@@ -3,55 +3,76 @@ package com.example.data.live
 import com.example.data.UserProfile
 
 /**
- * Mandatory pre-broadcast verification gate for LALA LIVE.
+ * Dynamic, Admin-controlled pre-broadcast readiness gate for LALA LIVE.
  *
- * No user can turn ON Live Video or Party Live until ALL 3 requirements are satisfied:
- * 1. Face Verification is completed (active Face Verified + Blue Tick).
- * 2. Profile Photo (avatar) is uploaded.
- * 3. Live Cover Photo is uploaded/selected.
+ * Both Face Verification and Profile/Cover requirements are controlled live from the
+ * Admin Panel (`appSettings/global`). When turned OFF (default), hosts can turn Live ON
+ * directly without being blocked by face verification.
  */
 data class GoLiveReadinessResult(
     val hasFaceVerification: Boolean,
     val hasProfilePhoto: Boolean,
-    val hasCoverPhoto: Boolean
+    val hasCoverPhoto: Boolean,
+    val faceVerificationRequired: Boolean = false,
+    val profileAndCoverRequired: Boolean = false,
+    val coverPhotoRequired: Boolean = false
 ) {
+    val effectiveCoverRequired: Boolean
+        get() = coverPhotoRequired || profileAndCoverRequired
+
     val canGoLive: Boolean
-        get() = hasFaceVerification && hasProfilePhoto && hasCoverPhoto
+        get() = (!faceVerificationRequired || hasFaceVerification) &&
+            (!profileAndCoverRequired || hasProfilePhoto) &&
+            (!effectiveCoverRequired || hasCoverPhoto)
+
+    val requiredCount: Int
+        get() = (if (faceVerificationRequired) 1 else 0) +
+            (if (profileAndCoverRequired) 1 else 0) +
+            (if (effectiveCoverRequired) 1 else 0)
 
     val completedCount: Int
-        get() = listOf(hasFaceVerification, hasProfilePhoto, hasCoverPhoto).count { it }
+        get() = (if (faceVerificationRequired && hasFaceVerification) 1 else 0) +
+            (if (profileAndCoverRequired && hasProfilePhoto) 1 else 0) +
+            (if (effectiveCoverRequired && hasCoverPhoto) 1 else 0)
 
     val missingRequirements: List<String>
         get() = buildList {
-            if (!hasFaceVerification) add("Face Verification")
-            if (!hasProfilePhoto) add("Profile Photo")
-            if (!hasCoverPhoto) add("Live Cover Photo")
+            if (faceVerificationRequired && !hasFaceVerification) add("Face Verification")
+            if (profileAndCoverRequired && !hasProfilePhoto) add("Profile Photo")
+            if (effectiveCoverRequired && !hasCoverPhoto) add("Live Cover Photo")
         }
 
     val blockingMessage: String?
-        get() = if (canGoLive) {
-            null
-        } else {
-            "Complete required setup before going live: ${missingRequirements.joinToString(", ")}."
+        get() = when {
+            canGoLive -> null
+            missingRequirements.size == 1 && missingRequirements.first() == "Live Cover Photo" ->
+                "Please upload or select a Live Cover Photo before starting your live stream."
+            else -> "Complete required setup before going live: ${missingRequirements.joinToString(", ")}."
         }
 }
 
 object GoLiveReadinessGate {
     /**
-     * Evaluates whether [profile] with the currently selected [selectedCoverUri] meets all
-     * mandatory Go Live requirements.
-     *
-     * Note: [selectedCoverUri] must be a dedicated cover image (or existing `profile.coverUri`),
-     * NOT an empty/blank string and NOT silently substituted by `avatarUri`.
+     * Evaluates whether [profile] with [selectedCoverUri] satisfies the currently active
+     * Go Live requirements (mandatory cover photo plus any Admin-configured requirements).
      */
-    fun evaluate(profile: UserProfile?, selectedCoverUri: String?): GoLiveReadinessResult {
+    fun evaluate(
+        profile: UserProfile?,
+        selectedCoverUri: String?,
+        requireFaceVerification: Boolean = false,
+        requireProfileAndCover: Boolean = false,
+        requireCoverPhoto: Boolean = false
+    ): GoLiveReadinessResult {
         val hasFace = profile?.hasActiveBlueTick() == true
         val hasAvatar = !profile?.avatarUri.isNullOrBlank()
         val hasCover = !selectedCoverUri.isNullOrBlank() || !profile?.coverUri.isNullOrBlank()
         return GoLiveReadinessResult(
             hasFaceVerification = hasFace,
             hasProfilePhoto = hasAvatar,
-            hasCoverPhoto = hasCover
+            hasCoverPhoto = hasCover,
+            faceVerificationRequired = requireFaceVerification,
+            profileAndCoverRequired = requireProfileAndCover,
+            coverPhotoRequired = requireCoverPhoto
         )
     }
 }

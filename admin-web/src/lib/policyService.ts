@@ -12,7 +12,7 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 import { getFirebaseServices } from "./firebase";
-import { callCloudFn } from "./adminService";
+import { callCloudFn, saveGlobalSettings } from "./adminService";
 import {
   createDefaultPlatformPolicy,
   validatePolicyBeforePublish,
@@ -334,6 +334,22 @@ export async function approveAndActivatePolicy(
       createdAt: serverTimestamp(),
     });
   });
+
+  // Mirror live broadcast gate toggles & economy settings to appSettings/global so Android updates instantaneously
+  try {
+    const hostPct = Math.max(1, Math.min(99, Math.floor(Number(draft.giftDistribution.hostSharePercent || 70))));
+    const firstAgentRate = draft.agentLevels?.[0]?.commissionRatePercent;
+    await saveGlobalSettings({
+      requireFaceVerificationForLive: Boolean(draft.hostPolicy.requireFaceVerificationForLive),
+      requireProfileAndCoverForLive: Boolean(draft.hostPolicy.requireProfileAndCoverForLive),
+      receiverRewardPercent: hostPct,
+      platformSharePercent: 100 - hostPct,
+      minWithdrawalPoints: Math.max(1000, Math.floor(Number(draft.withdrawalPolicy?.minWithdrawGems || 10000))),
+      ...(typeof firstAgentRate === "number" ? { defaultAgencyCommission: Math.max(0, Math.min(50, Math.floor(firstAgentRate))) } : {}),
+    });
+  } catch {
+    // Non-blocking mirror
+  }
 
   return { newVersion: nextVersion };
 }

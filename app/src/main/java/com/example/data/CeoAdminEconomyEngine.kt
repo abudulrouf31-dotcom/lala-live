@@ -466,7 +466,7 @@ object CeoAdminEconomyEngine {
         val diamondsAwarded = WalletEconomyCalculator.multiplyPercentExact(coinsSpent, safeReceiverPct).coerceAtLeast(1L)
         val platformShare = (coinsSpent - diamondsAwarded).coerceAtLeast(0L)
         val agencyShare = if (agencyActive) {
-            WalletEconomyCalculator.multiplyPercentExact(coinsSpent, agencyCommissionPercent.coerceIn(0, 50))
+            WalletEconomyCalculator.multiplyPercentExact(diamondsAwarded, agencyCommissionPercent.coerceIn(0, 20))
         } else 0L
         val prevWd = maxOf(receiverWithdrawalDiamonds, receiverRewardPoints).coerceAtLeast(0L)
         val prevRp = receiverRewardPoints.coerceAtLeast(0L)

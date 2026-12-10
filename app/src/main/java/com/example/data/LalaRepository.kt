@@ -72,6 +72,19 @@ class LalaRepository(context: Context) {
             val isCeo = isCurrentUserCeo()
             val displayName = (user.displayName?.takeIf { it.isNotBlank() } ?: "Creator ${numericHash.take(4)}").take(60)
 
+            // Enforce live CEO Admin Panel registrationOpen gate for brand-new non-CEO sign-ups
+            if (!isCeo) {
+                val preSnap = runCatching { docRef.get().await() }.getOrNull()
+                if (preSnap == null || !preSnap.exists()) {
+                    val settingsSnap = runCatching {
+                        db.collection("appSettings").document("global").get().await()
+                    }.getOrNull()
+                    if (settingsSnap != null && settingsSnap.exists() && settingsSnap.getBoolean("registrationOpen") == false) {
+                        throw IllegalStateException("New account registration is currently paused by LALA LIVE administration.")
+                    }
+                }
+            }
+
             var createdNewProfile = false
             val ensured = db.runTransaction { tx ->
                 val snap = tx.get(docRef)
@@ -195,6 +208,97 @@ class LalaRepository(context: Context) {
                 trySend(profile)
             }
         awaitClose { reg.remove() }
+    }
+
+    /** Server-first profile & wallet refresh used after reconnects or financial actions to eliminate delayed wallet updates. */
+    suspend fun fetchUserProfileDirect(uid: String): Result<UserProfile?> =
+        safeCall(OperationType.GET, "users/$uid") {
+            val docRef = db.collection("users").document(uid)
+            val snap = runCatching {
+                docRef.get(com.google.firebase.firestore.Source.SERVER).await()
+            }.getOrElse {
+                docRef.get().await()
+            }
+            if (snap.exists()) {
+                snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else {
+                null
+            }
+        }
+
+    /** Safely re-enables Firestore networking on connectivity restoration so stalled streams recover immediately. */
+    suspend fun refreshFirestoreNetworkConnection() {
+        runCatching { db.enableNetwork().await() }
+    }
+
+    /** Writes a persistent, idempotent notification history entry to `users/{targetUid}/notifications/{notifId}`. */
+    suspend fun writeUserNotification(
+        targetUid: String,
+        category: String,
+        title: String,
+        body: String,
+        notifId: String? = null,
+        verifiedOfficial: Boolean = false
+    ): Result<Unit> {
+        if (targetUid.isBlank()) return Result.success(Unit)
+        val safeId = notifId?.replace(Regex("[^a-zA-Z0-9_-]"), "")?.take(64)?.takeIf { it.isNotBlank() }
+            ?: "n_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val path = "users/$targetUid/notifications/$safeId"
+        return safeCall(OperationType.CREATE, path) {
+            db.collection("users").document(targetUid)
+                .collection("notifications").document(safeId)
+                .set(
+                    mapOf(
+                        "userId" to targetUid,
+                        "category" to category,
+                        "title" to title.trim().ifBlank { "LALA LIVE" }.take(120),
+                        "body" to body.trim().ifBlank { "Open LALA LIVE to view details." }.take(1000),
+                        "verifiedOfficial" to verifiedOfficial,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        }
+    }
+
+    /** Records persistent "Live Started" notifications for up to 50 followers when a host goes live. */
+    suspend fun notifyFollowersLiveStarted(room: LiveRoom): Result<Int> {
+        if (room.privateRoom || room.hostUid.isBlank() || room.id.isBlank()) return Result.success(0)
+        val path = "follows"
+        return safeCall(OperationType.LIST, path) {
+            val snap = db.collection("follows")
+                .whereEqualTo("targetUid", room.hostUid)
+                .limit(50L)
+                .get()
+                .await()
+            val followerUids = snap.documents
+                .mapNotNull { it.getString("followerUid")?.takeIf { id -> id.isNotBlank() && id != room.hostUid } }
+                .distinct()
+            if (followerUids.isEmpty()) return@safeCall 0
+            val label = if (room.roomType == "voice_party") "started a Party Room" else "went Live"
+            val notifId = "live_${room.id.replace(Regex("[^a-zA-Z0-9_-]"), "").take(40)}"
+            val body = "${room.hostName} $label: \"${room.title.take(80)}\". Tap to join now!"
+            var sent = 0
+            followerUids.forEach { fUid ->
+                runCatching {
+                    db.collection("users").document(fUid)
+                        .collection("notifications").document(notifId)
+                        .set(
+                            mapOf(
+                                "userId" to fUid,
+                                "category" to "live_started",
+                                "title" to "${room.hostName} is Live Now".take(120),
+                                "body" to body.take(1000),
+                                "verifiedOfficial" to false,
+                                "read" to false,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    sent++
+                }
+            }
+            sent
+        }
     }
 
     suspend fun updateProfile(
@@ -436,6 +540,10 @@ class LalaRepository(context: Context) {
             val economyLedgerRef = db.collection("coinEconomyLedger").document(ledgerTxId)
             db.runTransaction { tx ->
                 val snap = tx.get(userRef)
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = snap,
+                    operation = com.example.data.security.FinancialOperationType.COIN_EXCHANGE
+                )
                 val curCoins = (snap.getLong("coinsBalance") ?: 0L).coerceAtLeast(0L)
                 val curPoints = (snap.getLong("pointsBalance") ?: 0L).coerceAtLeast(0L)
                 val curReward = (snap.getLong("rewardPointsBalance") ?: 0L).coerceAtLeast(0L)
@@ -910,33 +1018,69 @@ class LalaRepository(context: Context) {
 
     // --- 3. LIVE ROOMS, VOICE PARTIES, SEATS, CHAT, EVENTS ---
 
-    fun observePublicLiveRooms(limit: Long = 100L): Flow<List<LiveRoom>> = callbackFlow {
+    fun observePublicLiveRooms(limit: Long = 200L): Flow<List<LiveRoom>> = callbackFlow {
         val path = "liveRooms"
+        val currentUid = auth.currentUser?.uid
+        // Single-field equality filter on status == "live" uses Firestore's automatic single-field index,
+        // matches firestore.rules directly for EVERY signed-in user, and guarantees old ended rooms
+        // can NEVER crowd out active Video Live or Party Live broadcasts.
+        // Note: Freshness filtering runs reactively in MainViewModel (after server clock calibration + 10s sweeper)
+        // so rooms are NEVER permanently dropped when a snapshot arrives before clock calibration completes.
         val reg = db.collection("liveRooms")
-            .whereEqualTo("privateRoom", false)
             .whereEqualTo("status", "live")
-            .limit(limit.coerceIn(10L, 150L))
+            .limit(limit.coerceIn(50L, 200L))
             .addSnapshotListener { snap, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, path)
                     close(error)
                     return@addSnapshotListener
                 }
-                val rooms = snap?.documents?.mapNotNull {
-                    it.toObject(LiveRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }?.sortedByDescending { maxOf(it.lastHeartbeatMillis, (it.updatedAt?.seconds ?: 0L) * 1000L) } ?: emptyList()
+                val rooms = snap?.documents
+                    ?.mapNotNull {
+                        it.toObject(LiveRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                    ?.filter { room ->
+                        room.status.equals("live", ignoreCase = true) &&
+                            room.endedAtMillis <= 0L &&
+                            (!room.privateRoom || room.hostUid == currentUid)
+                    }
+                    ?.sortedByDescending { maxOf(it.lastHeartbeatMillis, (it.updatedAt?.seconds ?: 0L) * 1000L) }
+                    ?: emptyList()
                 trySend(rooms)
             }
         awaitClose { reg.remove() }
     }
+
+    /** Direct server-backed fetch of active live rooms used on tab switch / reconnect for instant visibility. */
+    suspend fun fetchActiveLiveRoomsOnce(limit: Long = 200L): Result<List<LiveRoom>> =
+        safeCall(OperationType.LIST, "liveRooms") {
+            val currentUid = auth.currentUser?.uid
+            val query = db.collection("liveRooms")
+                .whereEqualTo("status", "live")
+                .limit(limit.coerceIn(50L, 200L))
+            val snap = runCatching {
+                query.get(com.google.firebase.firestore.Source.SERVER).await()
+            }.getOrElse {
+                query.get().await()
+            }
+            snap.documents
+                .mapNotNull { it.toObject(LiveRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .filter { room ->
+                    room.status.equals("live", ignoreCase = true) &&
+                        room.endedAtMillis <= 0L &&
+                        (!room.privateRoom || room.hostUid == currentUid)
+                }
+                .sortedByDescending { maxOf(it.lastHeartbeatMillis, (it.updatedAt?.seconds ?: 0L) * 1000L) }
+        }
 
     /** Paginated loader for public live rooms beyond the initial live window. */
     suspend fun loadMorePublicLiveRooms(
         lastRoomId: String? = null,
         pageSize: Long = 30L
     ): Result<List<LiveRoom>> = safeCall(OperationType.LIST, "liveRooms") {
+        val currentUid = auth.currentUser?.uid
         var query = db.collection("liveRooms")
-            .whereEqualTo("privateRoom", false)
+            .whereEqualTo("status", "live")
             .limit(pageSize.coerceIn(10L, 80L))
         if (!lastRoomId.isNullOrBlank()) {
             val anchor = db.collection("liveRooms").document(lastRoomId).get().await()
@@ -944,9 +1088,13 @@ class LalaRepository(context: Context) {
                 query = query.startAfter(anchor)
             }
         }
-        query.get().await().documents.mapNotNull {
-            it.toObject(LiveRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }
+        val nowMillis = System.currentTimeMillis()
+        query.get().await().documents
+            .mapNotNull { it.toObject(LiveRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .filter { room ->
+                LiveRoomLifecycleEngine.isRoomActiveAndFresh(room, nowMillis) &&
+                    (!room.privateRoom || room.hostUid == currentUid)
+            }
     }
 
     fun observeHostLiveRooms(uid: String, limit: Long = 30L): Flow<List<LiveRoom>> = callbackFlow {
@@ -968,19 +1116,173 @@ class LalaRepository(context: Context) {
         awaitClose { reg.remove() }
     }
 
+    /**
+     * Direct real-time listener on a single `liveRooms/{roomId}` document so both hosts and
+     * viewers receive immediate authoritative state updates (especially `status == "ended"`,
+     * `viewerCount`, `kickedUids`, and `moderationLocked`) even after the room leaves the
+     * `status == "live"` discovery feed.
+     */
+    fun observeSingleLiveRoom(roomId: String): Flow<LiveRoom?> = callbackFlow {
+        if (roomId.isBlank()) {
+            trySend(null)
+            close()
+            return@callbackFlow
+        }
+        val reg = db.collection("liveRooms").document(roomId)
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    close(err)
+                    return@addSnapshotListener
+                }
+                val room = if (snap != null && snap.exists()) {
+                    snap.toObject(LiveRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } else {
+                    null
+                }
+                trySend(room)
+            }
+        awaitClose { reg.remove() }
+    }
+
     /** Finds any currently active & fresh ("live") room hosted by [uid] to prevent duplicate live rooms. */
     suspend fun findActiveLiveRoomForHost(uid: String): Result<LiveRoom?> =
         safeCall(OperationType.LIST, "liveRooms") {
             val snap = db.collection("liveRooms")
                 .whereEqualTo("hostUid", uid)
-                .whereEqualTo("status", "live")
-                .limit(5)
+                .limit(20)
                 .get()
                 .await()
             snap.documents
                 .mapNotNull { it.toObject(LiveRoom::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .filter { it.status.equals("live", ignoreCase = true) && it.endedAtMillis <= 0L }
                 .firstOrNull { LiveRoomLifecycleEngine.isRoomActiveAndFresh(it) }
         }
+
+    /** Ends any other lingering "live" rooms owned by [uid] in a single batch write (zero ghost/duplicate streams). */
+    suspend fun cleanupOtherLiveRoomsForHost(uid: String, excludeRoomId: String? = null) {
+        runCatching {
+            val nowMillis = System.currentTimeMillis()
+            val byId = linkedMapOf<String, com.google.firebase.firestore.DocumentSnapshot>()
+            // Query active live rooms first so hosts with 25+ past ended rooms never miss stuck live docs
+            runCatching {
+                db.collection("liveRooms")
+                    .whereEqualTo("status", "live")
+                    .limit(150)
+                    .get()
+                    .await()
+                    .documents
+                    .forEach { doc ->
+                        if (doc.getString("hostUid") == uid && doc.id != excludeRoomId) {
+                            byId[doc.id] = doc
+                        }
+                    }
+            }
+            runCatching {
+                db.collection("liveRooms")
+                    .whereEqualTo("hostUid", uid)
+                    .limit(50)
+                    .get()
+                    .await()
+                    .documents
+                    .forEach { doc ->
+                        val status = doc.getString("status") ?: ""
+                        if (doc.id != excludeRoomId && status.equals("live", ignoreCase = true)) {
+                            byId[doc.id] = doc
+                        }
+                    }
+            }
+            if (byId.isNotEmpty()) {
+                val batch = db.batch()
+                byId.values.forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "status" to "ended",
+                            "endedAtMillis" to nowMillis,
+                            "pkActive" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+        }
+    }
+
+    /**
+     * Step 2 & 3 background initializer for a newly registered LiveRoom:
+     * Creates party seats (`seats/seat_1..N`), host `activeSeatLocks/{uid}`, welcome message,
+     * and cleans up any older lingering live rooms for this host — never blocks room opening.
+     */
+    suspend fun initializeLiveRoomSubcollections(
+        room: LiveRoom,
+        profile: UserProfile
+    ) {
+        val uid = room.hostUid
+        val roomRef = db.collection("liveRooms").document(room.id)
+        val effectiveSeats = if (room.roomType == "voice_party") room.seatCount.coerceIn(3, 25) else 0
+        val safeHostName = profile.displayName.trim().ifBlank { room.hostName.trim() }.ifBlank { "Lala Host" }.take(60)
+        val safeRoomTitle = room.title.trim().ifBlank { "${safeHostName}'s Stage" }.take(100)
+        runCatching {
+            val seatNow = System.currentTimeMillis()
+            val seatLeaseExpires = seatNow + com.example.data.live.DEFAULT_SEAT_LEASE_SECONDS * 1000L
+            val setupBatch = db.batch()
+            for (i in 1..effectiveSeats) {
+                val seatId = "seat_$i"
+                val seatMap = mutableMapOf<String, Any?>(
+                    "roomId" to room.id,
+                    "hostUid" to uid,
+                    "seatNumber" to i,
+                    "occupantUid" to if (i == 1) uid else null,
+                    "occupantName" to if (i == 1) safeHostName else null,
+                    "occupantLevel" to if (i == 1) profile.userLevel.coerceIn(1, 100) else 1,
+                    "occupantVipTier" to if (i == 1) profile.vipTier.coerceIn(0, 10) else 0,
+                    "avatarUri" to if (i == 1) profile.avatarUri?.take(248_000)?.takeIf { it.isNotBlank() } else null,
+                    "giftTotal" to 0,
+                    "videoEnabled" to (i == 1 && (room.videoParty || room.roomType == "video")),
+                    "muted" to false,
+                    "hostMuted" to false,
+                    "locked" to false,
+                    "leaseExpiresAtMillis" to if (i == 1) seatLeaseExpires else 0L,
+                    "lastHeartbeatMillis" to if (i == 1) seatNow else 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                setupBatch.set(roomRef.collection("seats").document(seatId), seatMap)
+            }
+            if (effectiveSeats >= 1) {
+                setupBatch.set(
+                    db.collection("activeSeatLocks").document(uid),
+                    mapOf(
+                        "userId" to uid,
+                        "userName" to safeHostName,
+                        "roomId" to room.id,
+                        "roomTitle" to safeRoomTitle,
+                        "seatId" to "seat_1",
+                        "seatNumber" to 1,
+                        "sessionId" to "host_${room.id}",
+                        "backgrounded" to false,
+                        "leaseExpiresAtMillis" to seatLeaseExpires,
+                        "lastHeartbeatMillis" to seatNow,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            setupBatch.set(
+                roomRef.collection("messages").document("msg_welcome"),
+                mapOf(
+                    "roomId" to room.id,
+                    "senderUid" to uid,
+                    "senderName" to "Lala Safety",
+                    "type" to "system",
+                    "text" to (room.roomIntro?.takeIf { it.isNotBlank() }
+                        ?: "Welcome to Lala Live! Please keep chat respectful. Harassment, nudity, and off-platform coin scams are strictly prohibited."),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            setupBatch.commit().await()
+        }
+        cleanupOtherLiveRoomsForHost(uid, excludeRoomId = room.id)
+    }
 
     suspend fun createLiveRoom(
         profile: UserProfile,
@@ -1000,32 +1302,41 @@ class LalaRepository(context: Context) {
         roomIntro: String? = null,
         roomPassword: String? = null,
         videoParty: Boolean = false,
-        roomTheme: String = "Obsidian Velvet"
+        roomTheme: String = "Obsidian Velvet",
+        preGeneratedRoomId: String? = null,
+        initializeSubcollectionsInline: Boolean = false
     ): Result<LiveRoom> {
         val uid = requireUserId()
-        val roomId = "room_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+        val roomId = preGeneratedRoomId?.takeIf { it.isNotBlank() }
+            ?: "room_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "liveRooms/$roomId"
         return safeCall(OperationType.CREATE, path) {
             val cleanCover = (coverUri ?: profile.coverUri)?.take(248_000)?.takeIf { it.isNotBlank() }
             val cleanPwd = roomPassword?.trim()?.take(24)?.takeIf { it.isNotEmpty() }
             val cleanIntro = roomIntro?.trim()?.take(300)?.takeIf { it.isNotEmpty() }
-            val cleanLalaId = profile.lalaId.replace(Regex("[^0-9]"), "").ifBlank { "5000000" }.take(24)
-            // Strict VIDEO vs AUDIO separation: Video Live rooms ALWAYS have seatCount = 0; Party rooms support 4..18 seats (6, 9, 12, 18).
+            val cleanLalaId = profile.lalaId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").let {
+                if (it.length >= 4) it else "5000000"
+            }.take(24)
+            // Strict VIDEO vs AUDIO separation: Video Live rooms ALWAYS have seatCount = 0; Party rooms support 3..25 seats.
             val normalizedRoomType = if (roomType == "voice_party") "voice_party" else "video"
-            val effectiveSeats = if (normalizedRoomType == "voice_party") seatCount.coerceIn(4, 18) else 0
+            val effectiveSeats = if (normalizedRoomType == "voice_party") seatCount.coerceIn(3, 25) else 0
             val sessionId = LiveRoomLifecycleEngine.generateSessionId(uid)
             val nowMillis = System.currentTimeMillis()
-            val resolvedTitle = title.trim().take(100).ifEmpty { "${profile.displayName}'s Stage" }
+            val safeHostName = profile.displayName.trim().ifBlank { "Lala Host" }.take(60)
+            val safeHostCountry = (profile.countryName ?: profile.countryCode).trim().ifBlank { "Global" }.take(32)
+            val safeCategory = category.trim().ifBlank { "Chatting" }.take(40)
+            val safeLanguage = language.trim().ifBlank { "English" }.take(40)
+            val resolvedTitle = title.trim().take(100).ifEmpty { "${safeHostName}'s Stage" }
 
             val roomData = mapOf<String, Any?>(
                 "hostUid" to uid,
-                "hostName" to profile.displayName.take(60),
+                "hostName" to safeHostName,
                 "hostLalaId" to cleanLalaId,
-                "hostCountry" to (profile.countryName ?: profile.countryCode).take(32),
+                "hostCountry" to safeHostCountry,
                 "title" to resolvedTitle,
                 "description" to description?.trim()?.take(240)?.takeIf { it.isNotEmpty() },
-                "category" to category.take(40),
-                "language" to language.take(40),
+                "category" to safeCategory,
+                "language" to safeLanguage,
                 "roomType" to normalizedRoomType,
                 "seatCount" to effectiveSeats,
                 "privateRoom" to privateRoom,
@@ -1033,14 +1344,14 @@ class LalaRepository(context: Context) {
                 "sessionId" to sessionId,
                 "lastHeartbeatMillis" to nowMillis,
                 "endedAtMillis" to 0L,
-                "hostStreamingLevel" to profile.streamingLevel.coerceIn(1, 25),
+                "hostStreamingLevel" to profile.streamingLevel.coerceIn(0, 300),
                 "hostFrameId" to profile.equippedFrameId?.take(64),
                 "pkActive" to false,
-                "viewerCount" to 1,
+                "viewerCount" to 0,
                 "pointsEarned" to 0,
                 "durationSeconds" to 0,
                 "newFollowers" to 0,
-                "roomTheme" to roomTheme.take(40),
+                "roomTheme" to roomTheme.take(2048),
                 "roomPassword" to cleanPwd,
                 "videoParty" to (normalizedRoomType == "voice_party" && videoParty),
                 "coverUri" to cleanCover,
@@ -1065,97 +1376,19 @@ class LalaRepository(context: Context) {
             ).filterValues { it != null }
 
             val roomRef = db.collection("liveRooms").document(roomId)
-            // Step 1: Create the live room document immediately (1 round-trip so parent exists for subcollection rules)
+            // Step 1 (Authoritative): Register the live room document immediately in Firestore
             roomRef.set(roomData).await()
 
-            // Step 2: Single atomic WriteBatch for ALL party seats + welcome message + activeSeatLock + closing any prior host live rooms
-            val seatNow = System.currentTimeMillis()
-            val seatLeaseExpires = seatNow + com.example.data.live.DEFAULT_SEAT_LEASE_SECONDS * 1000L
-            val setupBatch = db.batch()
-            for (i in 1..effectiveSeats) {
-                val seatId = "seat_$i"
-                val seatMap = mutableMapOf<String, Any?>(
-                    "roomId" to roomId,
-                    "hostUid" to uid,
-                    "seatNumber" to i,
-                    "occupantUid" to if (i == 1) uid else null,
-                    "occupantName" to if (i == 1) profile.displayName.take(60) else null,
-                    "occupantLevel" to if (i == 1) profile.userLevel.coerceIn(1, 100) else 1,
-                    "occupantVipTier" to if (i == 1) profile.vipTier.coerceIn(0, 10) else 0,
-                    "avatarUri" to if (i == 1) profile.avatarUri?.take(248_000)?.takeIf { it.isNotBlank() } else null,
-                    "giftTotal" to 0,
-                    "videoEnabled" to (i == 1 && (videoParty || roomType == "video")),
-                    "muted" to false,
-                    "hostMuted" to false,
-                    "locked" to false,
-                    "leaseExpiresAtMillis" to if (i == 1) seatLeaseExpires else 0L,
-                    "lastHeartbeatMillis" to if (i == 1) seatNow else 0L,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                setupBatch.set(roomRef.collection("seats").document(seatId), seatMap)
-            }
-            if (effectiveSeats >= 1) {
-                setupBatch.set(
-                    db.collection("activeSeatLocks").document(uid),
-                    mapOf(
-                        "userId" to uid,
-                        "userName" to profile.displayName.take(60),
-                        "roomId" to roomId,
-                        "roomTitle" to resolvedTitle,
-                        "seatId" to "seat_1",
-                        "seatNumber" to 1,
-                        "sessionId" to "host_$roomId",
-                        "backgrounded" to false,
-                        "leaseExpiresAtMillis" to seatLeaseExpires,
-                        "lastHeartbeatMillis" to seatNow,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-            }
-            setupBatch.set(
-                roomRef.collection("messages").document("msg_welcome"),
-                mapOf(
-                    "roomId" to roomId,
-                    "senderUid" to uid,
-                    "senderName" to "Lala Safety",
-                    "type" to "system",
-                    "text" to (cleanIntro ?: "Welcome to Lala Live! Please keep chat respectful. Harassment, nudity, and off-platform coin scams are strictly prohibited."),
-                    "createdAt" to FieldValue.serverTimestamp()
-                )
-            )
-            // End any older live rooms hosted by this user in the same batch (strict 1 active room per host)
-            runCatching {
-                val priorLive = db.collection("liveRooms")
-                    .whereEqualTo("hostUid", uid)
-                    .whereEqualTo("status", "live")
-                    .limit(10)
-                    .get()
-                    .await()
-                priorLive.documents.forEach { doc ->
-                    if (doc.id != roomId) {
-                        setupBatch.update(
-                            doc.reference,
-                            mapOf(
-                                "status" to "ended",
-                                "endedAtMillis" to nowMillis,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                        )
-                    }
-                }
-            }
-            setupBatch.commit().await()
-
-            LiveRoom(
+            val createdRoom = LiveRoom(
                 id = roomId,
                 hostUid = uid,
-                hostName = profile.displayName,
+                hostName = safeHostName,
                 hostLalaId = cleanLalaId,
-                hostCountry = profile.countryName ?: profile.countryCode,
+                hostCountry = safeHostCountry,
                 title = resolvedTitle,
                 description = description,
-                category = category,
-                language = language,
+                category = safeCategory,
+                language = safeLanguage,
                 roomType = normalizedRoomType,
                 seatCount = effectiveSeats,
                 privateRoom = privateRoom,
@@ -1165,7 +1398,7 @@ class LalaRepository(context: Context) {
                 endedAtMillis = 0L,
                 hostStreamingLevel = profile.streamingLevel.coerceIn(1, 25),
                 hostFrameId = profile.equippedFrameId,
-                viewerCount = 1,
+                viewerCount = 0,
                 roomTheme = roomTheme,
                 roomPassword = cleanPwd,
                 videoParty = normalizedRoomType == "voice_party" && videoParty,
@@ -1179,20 +1412,30 @@ class LalaRepository(context: Context) {
                 createdAt = Timestamp.now(),
                 updatedAt = Timestamp.now()
             )
+            if (initializeSubcollectionsInline) {
+                initializeLiveRoomSubcollections(createdRoom, profile)
+            }
+            createdRoom
         }
     }
 
-    /** Sends periodic 15-second host heartbeat so active live rooms remain fresh and non-stale. */
-    suspend fun sendLiveRoomHeartbeat(roomId: String, durationSeconds: Int): Result<Unit> {
+    /** Sends periodic host heartbeat so active live rooms remain fresh and viewerCount stays authoritative. */
+    suspend fun sendLiveRoomHeartbeat(
+        roomId: String,
+        durationSeconds: Int,
+        viewerCount: Int? = null
+    ): Result<Unit> {
         val path = "liveRooms/$roomId"
         return safeCall(OperationType.UPDATE, path) {
-            db.collection("liveRooms").document(roomId).update(
-                mapOf(
-                    "lastHeartbeatMillis" to System.currentTimeMillis(),
-                    "durationSeconds" to durationSeconds.coerceAtLeast(0),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = mutableMapOf<String, Any>(
+                "lastHeartbeatMillis" to System.currentTimeMillis(),
+                "durationSeconds" to durationSeconds.coerceAtLeast(0),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (viewerCount != null) {
+                payload["viewerCount"] = viewerCount.coerceAtLeast(0)
+            }
+            db.collection("liveRooms").document(roomId).update(payload).await()
         }
     }
 
@@ -1210,12 +1453,13 @@ class LalaRepository(context: Context) {
                 mapOf(
                     "status" to "ended",
                     "endedAtMillis" to now,
+                    "pkActive" to false,
                     "durationSeconds" to durationSeconds.coerceAtLeast(0),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
             val safeHostUid = hostProfile.userId.ifBlank { requireUserId() }
-            val safeHostName = hostProfile.displayName.ifBlank { "Host" }.take(60)
+            val safeHostName = hostProfile.displayName.trim().ifBlank { "Host" }.take(60)
             val endBroadcastText = LiveRoomLifecycleEngine.buildRoomEndedBroadcast(
                 hostName = safeHostName,
                 durationSeconds = durationSeconds
@@ -1289,27 +1533,32 @@ class LalaRepository(context: Context) {
         roomId: String,
         hostUid: String,
         newSeatCount: Int,
-        currentSeats: List<LiveRoomSeat>
+        currentSeats: List<LiveRoomSeat>,
+        hostName: String? = null,
+        reserveHostSeatOne: Boolean = false
     ): Result<Unit> {
-        val safeCount = newSeatCount.coerceIn(4, 18)
+        val safeCount = newSeatCount.coerceIn(3, 25)
         val path = "liveRooms/$roomId"
         return safeCall(OperationType.UPDATE, path) {
             val roomRef = db.collection("liveRooms").document(roomId)
             val existingByNum = currentSeats.associateBy { it.seatNumber }
             for (i in 1..safeCount) {
                 if (!existingByNum.containsKey(i)) {
-                    roomRef.collection("seats").document("seat_$i").set(
-                        mapOf(
-                            "roomId" to roomId,
-                            "hostUid" to hostUid,
-                            "seatNumber" to i,
-                            "giftTotal" to 0,
-                            "videoEnabled" to false,
-                            "muted" to false,
-                            "locked" to false,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                    val seatData = mutableMapOf<String, Any>(
+                        "roomId" to roomId,
+                        "hostUid" to hostUid,
+                        "seatNumber" to i,
+                        "giftTotal" to 0,
+                        "videoEnabled" to (reserveHostSeatOne && i == 1),
+                        "muted" to false,
+                        "locked" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (reserveHostSeatOne && i == 1) {
+                        seatData["occupantUid"] = hostUid
+                        seatData["occupantName"] = (hostName?.ifBlank { "Host" } ?: "Host").take(60)
+                    }
+                    roomRef.collection("seats").document("seat_$i").set(seatData).await()
                 }
             }
             currentSeats.filter { it.seatNumber > safeCount }.forEach { seat ->
@@ -1396,7 +1645,9 @@ class LalaRepository(context: Context) {
         opponentUid: String,
         opponentName: String,
         opponentAvatar: String?,
-        durationSeconds: Int = 240
+        durationSeconds: Int = 180,
+        opponentRoomId: String? = null,
+        pkMode: String = "random"
     ): Result<Unit> {
         val path = "liveRooms/$roomId"
         return safeCall(OperationType.UPDATE, path) {
@@ -1404,6 +1655,8 @@ class LalaRepository(context: Context) {
                 "pkActive" to true,
                 "pkOpponentUid" to opponentUid.take(128),
                 "pkOpponentName" to opponentName.take(60),
+                "pkMode" to pkMode.take(24),
+                "pkStartedAtMillis" to System.currentTimeMillis(),
                 "pkScoreHost" to 0,
                 "pkScoreOpponent" to 0,
                 "pkDurationSeconds" to durationSeconds.coerceIn(60, 1800),
@@ -1412,7 +1665,188 @@ class LalaRepository(context: Context) {
             if (!opponentAvatar.isNullOrBlank()) {
                 map["pkOpponentAvatar"] = opponentAvatar.take(248_000)
             }
+            if (!opponentRoomId.isNullOrBlank()) {
+                map["pkOpponentRoomId"] = opponentRoomId.take(128)
+            }
             db.collection("liveRooms").document(roomId).update(map).await()
+        }
+    }
+
+    suspend fun endPkBattle(roomId: String): Result<Unit> {
+        val path = "liveRooms/$roomId"
+        return safeCall(OperationType.UPDATE, path) {
+            db.collection("liveRooms").document(roomId).update(
+                mapOf(
+                    "pkActive" to false,
+                    "pkStartedAtMillis" to 0L,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    fun observePkInvitations(limit: Long = 60L): Flow<List<PkInvitation>> = callbackFlow {
+        val path = "pkInvitations"
+        val reg = db.collection("pkInvitations")
+            .limit(limit.coerceIn(10L, 120L))
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val cutoff = System.currentTimeMillis() - 10 * 60_000L
+                val list = snap?.documents?.mapNotNull {
+                    it.toObject(PkInvitation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }?.filter { it.createdAtMillis == 0L || it.createdAtMillis >= cutoff }
+                    ?.sortedByDescending { it.createdAtMillis } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun startRandomPkSearch(
+        fromRoom: LiveRoom,
+        durationSeconds: Int = 180
+    ): Result<PkInvitation> {
+        val uid = requireUserId()
+        val path = "pkInvitations"
+        return safeCall(OperationType.CREATE, path) {
+            val nowMs = System.currentTimeMillis()
+            val freshCutoff = nowMs - 120_000L
+            // Check if another live host is already searching for Random PK
+            val waitingSnap = db.collection("pkInvitations")
+                .whereEqualTo("mode", "random")
+                .whereEqualTo("status", "searching")
+                .limit(20)
+                .get()
+                .await()
+            val matchDoc = waitingSnap.documents.firstOrNull { doc ->
+                val fUid = doc.getString("fromUid") ?: ""
+                val createdMs = doc.getLong("createdAtMillis") ?: 0L
+                fUid.isNotBlank() && fUid != uid && createdMs >= freshCutoff
+            }
+            if (matchDoc != null) {
+                val oppUid = matchDoc.getString("fromUid") ?: ""
+                val oppName = matchDoc.getString("fromName") ?: "Live Host"
+                val oppAvatar = matchDoc.getString("fromAvatar")
+                val oppRoomId = matchDoc.getString("fromRoomId") ?: ""
+                val dur = (matchDoc.getLong("durationSeconds") ?: durationSeconds.toLong()).toInt().coerceIn(60, 1800)
+                matchDoc.reference.update(
+                    mapOf(
+                        "status" to "accepted",
+                        "targetUid" to uid,
+                        "targetName" to fromRoom.hostName.take(60),
+                        "targetAvatar" to (fromRoom.coverUri?.take(248_000) ?: ""),
+                        "targetRoomId" to fromRoom.id,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                PkInvitation(
+                    id = matchDoc.id,
+                    mode = "random",
+                    status = "accepted",
+                    fromUid = oppUid,
+                    fromName = oppName,
+                    fromAvatar = oppAvatar,
+                    fromRoomId = oppRoomId,
+                    targetUid = uid,
+                    targetName = fromRoom.hostName,
+                    targetAvatar = fromRoom.coverUri,
+                    targetRoomId = fromRoom.id,
+                    durationSeconds = dur,
+                    createdAtMillis = nowMs
+                )
+            } else {
+                val inviteId = "pkr_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                val data = mapOf<String, Any>(
+                    "mode" to "random",
+                    "status" to "searching",
+                    "fromUid" to uid,
+                    "fromName" to fromRoom.hostName.take(60),
+                    "fromAvatar" to (fromRoom.coverUri?.take(248_000) ?: ""),
+                    "fromRoomId" to fromRoom.id,
+                    "targetUid" to "",
+                    "targetName" to "",
+                    "targetAvatar" to "",
+                    "targetRoomId" to "",
+                    "durationSeconds" to durationSeconds.coerceIn(60, 1800),
+                    "createdAtMillis" to nowMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                db.collection("pkInvitations").document(inviteId).set(data).await()
+                PkInvitation(
+                    id = inviteId,
+                    mode = "random",
+                    status = "searching",
+                    fromUid = uid,
+                    fromName = fromRoom.hostName,
+                    fromAvatar = fromRoom.coverUri,
+                    fromRoomId = fromRoom.id,
+                    durationSeconds = durationSeconds.coerceIn(60, 1800),
+                    createdAtMillis = nowMs
+                )
+            }
+        }
+    }
+
+    suspend fun sendPkInvitation(
+        fromRoom: LiveRoom,
+        targetRoom: LiveRoom,
+        mode: String = "friends",
+        durationSeconds: Int = 180
+    ): Result<PkInvitation> {
+        val uid = requireUserId()
+        val inviteId = "pki_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+        val path = "pkInvitations/$inviteId"
+        return safeCall(OperationType.CREATE, path) {
+            val nowMs = System.currentTimeMillis()
+            val cleanMode = if (mode in listOf("friends", "team")) mode else "friends"
+            val data = mapOf<String, Any>(
+                "mode" to cleanMode,
+                "status" to "pending",
+                "fromUid" to uid,
+                "fromName" to fromRoom.hostName.take(60),
+                "fromAvatar" to (fromRoom.coverUri?.take(248_000) ?: ""),
+                "fromRoomId" to fromRoom.id,
+                "targetUid" to targetRoom.hostUid,
+                "targetName" to targetRoom.hostName.take(60),
+                "targetAvatar" to (targetRoom.coverUri?.take(248_000) ?: ""),
+                "targetRoomId" to targetRoom.id,
+                "durationSeconds" to durationSeconds.coerceIn(60, 1800),
+                "createdAtMillis" to nowMs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("pkInvitations").document(inviteId).set(data).await()
+            PkInvitation(
+                id = inviteId,
+                mode = cleanMode,
+                status = "pending",
+                fromUid = uid,
+                fromName = fromRoom.hostName,
+                fromAvatar = fromRoom.coverUri,
+                fromRoomId = fromRoom.id,
+                targetUid = targetRoom.hostUid,
+                targetName = targetRoom.hostName,
+                targetAvatar = targetRoom.coverUri,
+                targetRoomId = targetRoom.id,
+                durationSeconds = durationSeconds.coerceIn(60, 1800),
+                createdAtMillis = nowMs
+            )
+        }
+    }
+
+    suspend fun updatePkInvitationStatus(inviteId: String, status: String): Result<Unit> {
+        val path = "pkInvitations/$inviteId"
+        return safeCall(OperationType.UPDATE, path) {
+            db.collection("pkInvitations").document(inviteId).update(
+                mapOf(
+                    "status" to status,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
         }
     }
 
@@ -1483,24 +1917,119 @@ class LalaRepository(context: Context) {
         val path = "liveRooms/$roomId"
         return safeCall(OperationType.UPDATE, path) {
             val docRef = db.collection("liveRooms").document(roomId)
-            db.runTransaction { tx ->
-                val snap = tx.get(docRef)
-                if (!snap.exists()) return@runTransaction null
-                val status = snap.getString("status") ?: "ended"
-                val isPrivate = snap.getBoolean("privateRoom") ?: false
-                if (status != "live" || isPrivate) return@runTransaction null
-                val cur = (snap.getLong("viewerCount") ?: 1L).toInt()
-                val next = (cur + delta).coerceAtLeast(1)
-                tx.update(
-                    docRef,
+            val txResult = runCatching {
+                db.runTransaction { tx ->
+                    val snap = tx.get(docRef)
+                    if (!snap.exists()) return@runTransaction null
+                    val status = snap.getString("status") ?: "ended"
+                    if (!status.equals("live", ignoreCase = true)) return@runTransaction null
+                    val cur = (snap.getLong("viewerCount") ?: 0L).toInt()
+                    val next = (cur + delta).coerceAtLeast(0)
+                    tx.update(
+                        docRef,
+                        mapOf(
+                            "viewerCount" to next,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    null
+                }.await()
+            }
+            if (txResult.isFailure && delta > 0) {
+                // Contention-free atomic fallback when multiple viewers join simultaneously
+                docRef.update(
                     mapOf(
-                        "viewerCount" to next,
+                        "viewerCount" to FieldValue.increment(delta.toLong()),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
-                )
-                null
-            }.await()
+                ).await()
+            } else {
+                txResult.getOrThrow()
+            }
         }
+    }
+
+    /** Registers or heartbeats a real-time active viewer inside `liveRooms/{roomId}/viewers/{uid}`. */
+    suspend fun upsertRoomViewerPresence(
+        roomId: String,
+        profile: UserProfile,
+        joinedAtMillis: Long = System.currentTimeMillis()
+    ): Result<Unit> {
+        val viewerUid = requireUserId()
+        if (roomId.isBlank()) return Result.success(Unit)
+        val path = "liveRooms/$roomId/viewers/$viewerUid"
+        return safeCall(OperationType.UPDATE, path) {
+            val nowMs = System.currentTimeMillis()
+            val payload = mapOf<String, Any?>(
+                "roomId" to roomId,
+                "userId" to viewerUid,
+                "displayName" to profile.displayName.trim().ifBlank { "Viewer" }.take(60),
+                "lalaId" to profile.lalaId.trim().take(24),
+                "avatarUri" to profile.avatarUri?.take(248_000)?.takeIf { it.isNotBlank() },
+                "countryName" to (profile.countryName ?: profile.countryCode).trim().ifBlank { "Global" }.take(32),
+                "userLevel" to maxOf(profile.userLevel, profile.wealthLevel).coerceIn(1, 300),
+                "vipTier" to profile.vipTier.coerceIn(0, 10),
+                "joinedAtMillis" to joinedAtMillis.coerceAtLeast(0L),
+                "lastSeenAtMillis" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            db.collection("liveRooms").document(roomId)
+                .collection("viewers").document(viewerUid)
+                .set(payload)
+                .await()
+        }
+    }
+
+    /** Removes a viewer's active presence doc immediately upon leaving or switching rooms. */
+    suspend fun removeRoomViewerPresence(roomId: String, viewerUid: String = auth.currentUser?.uid.orEmpty()): Result<Unit> {
+        if (roomId.isBlank() || viewerUid.isBlank()) return Result.success(Unit)
+        val path = "liveRooms/$roomId/viewers/$viewerUid"
+        return safeCall(OperationType.DELETE, path) {
+            db.collection("liveRooms").document(roomId)
+                .collection("viewers").document(viewerUid)
+                .delete()
+                .await()
+        }
+    }
+
+    /** Streams currently active viewers watching `liveRooms/{roomId}` in real time. */
+    fun observeRoomViewers(roomId: String, limit: Long = 150L): Flow<List<LiveRoomViewer>> = callbackFlow {
+        if (roomId.isBlank()) {
+            trySend(emptyList())
+            close()
+            return@callbackFlow
+        }
+        val path = "liveRooms/$roomId/viewers"
+        val reg = db.collection("liveRooms").document(roomId)
+            .collection("viewers")
+            .limit(limit.coerceIn(20L, 200L))
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    close(error)
+                    return@addSnapshotListener
+                }
+                val nowMs = System.currentTimeMillis()
+                val viewers = snap?.documents
+                    ?.mapNotNull {
+                        it.toObject(LiveRoomViewer::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                    ?.filter { viewer ->
+                        viewer.userId.isNotBlank() && LiveRoomLifecycleEngine.isViewerPresenceFresh(
+                            updatedAtMillis = viewer.updatedAt?.toDate()?.time ?: 0L,
+                            lastSeenAtMillis = viewer.lastSeenAtMillis,
+                            nowMillis = nowMs
+                        )
+                    }
+                    ?.sortedWith(
+                        compareByDescending<LiveRoomViewer> { it.vipTier }
+                            .thenByDescending { it.userLevel }
+                            .thenByDescending { it.joinedAtMillis }
+                    )
+                    ?: emptyList()
+                trySend(viewers)
+            }
+        awaitClose { reg.remove() }
     }
 
     fun observeRoomMessages(roomId: String, limit: Long = 120L): Flow<List<LiveRoomMessage>> = callbackFlow {
@@ -1679,11 +2208,11 @@ class LalaRepository(context: Context) {
 
     // --- 4. SQUARE SOCIAL FEED ---
 
-    fun observePublicSquarePosts(limit: Long = 50L): Flow<List<SquarePost>> = callbackFlow {
+    fun observePublicSquarePosts(limit: Long = 150L): Flow<List<SquarePost>> = callbackFlow {
         val path = "squarePosts"
         val reg = db.collection("squarePosts")
-            .whereEqualTo("visibility", "public")
-            .limit(limit.coerceIn(10L, 120L))
+            .whereIn("visibility", listOf("public", "followers", "friends"))
+            .limit(limit.coerceIn(20L, 180L))
             .addSnapshotListener { snap, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, path)
@@ -1701,10 +2230,10 @@ class LalaRepository(context: Context) {
     /** Paginated loader for Moments posts beyond the live feed window. */
     suspend fun loadMorePublicSquarePosts(
         lastPostId: String? = null,
-        pageSize: Long = 30L
+        pageSize: Long = 40L
     ): Result<List<SquarePost>> = safeCall(OperationType.LIST, "squarePosts") {
         var query = db.collection("squarePosts")
-            .whereEqualTo("visibility", "public")
+            .whereIn("visibility", listOf("public", "followers", "friends"))
             .limit(pageSize.coerceIn(10L, 80L))
         if (!lastPostId.isNullOrBlank()) {
             val anchor = db.collection("squarePosts").document(lastPostId).get().await()
@@ -1918,20 +2447,23 @@ class LalaRepository(context: Context) {
         val uid = requireUserId()
         val convId = "conv_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "conversations/$convId"
-        val participants = listOf(uid, peerUid.ifBlank { "peer_${UUID.randomUUID().toString().take(8)}" })
+        val participants = listOf(uid, peerUid.ifBlank { "peer_${UUID.randomUUID().toString().take(8)}" }).distinct()
+        val trimmedInitial = initialMessage.trim()
         return safeCall(OperationType.CREATE, path) {
             val data = mapOf<String, Any?>(
                 "participantUids" to participants,
                 "peerName" to peerName.trim().take(60),
                 "peerLalaId" to peerLalaId?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
-                "lastMessage" to initialMessage.trim().take(500),
+                "lastMessage" to trimmedInitial.take(500),
+                "lastSenderUid" to if (trimmedInitial.isNotBlank()) uid else null,
+                "lastReadBy" to listOf(uid),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
             val convRef = db.collection("conversations").document(convId)
             convRef.set(data).await()
 
-            if (initialMessage.isNotBlank()) {
+            if (trimmedInitial.isNotBlank()) {
                 val msgId = "dm_${UUID.randomUUID().toString().replace("-", "").take(14)}"
                 convRef.collection("messages").document(msgId).set(
                     mapOf(
@@ -1939,8 +2471,9 @@ class LalaRepository(context: Context) {
                         "participantUids" to participants,
                         "senderUid" to uid,
                         "senderName" to (auth.currentUser?.displayName ?: "Me").take(60),
-                        "text" to initialMessage.trim().take(1000),
+                        "text" to trimmedInitial.take(1000),
                         "msgType" to "text",
+                        "deliveryStatus" to "sent",
                         "createdAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -1962,7 +2495,6 @@ class LalaRepository(context: Context) {
         val convId = "grp_${UUID.randomUUID().toString().replace("-", "").take(14)}"
         val path = "conversations/$convId"
         val cleanName = groupName.trim().ifBlank { "Lala Live Group" }.take(60)
-        val welcomeMsg = "${myProfile.displayName} created group \"$cleanName\" (${participants.size} members)"
         return safeCall(OperationType.CREATE, path) {
             val convRef = db.collection("conversations").document(convId)
             convRef.set(
@@ -1971,23 +2503,10 @@ class LalaRepository(context: Context) {
                     "peerName" to cleanName,
                     "peerLalaId" to "GROUP • ${participants.size}",
                     "isGroup" to true,
-                    "lastMessage" to welcomeMsg.take(500),
-                    "lastSenderUid" to uid,
+                    "lastMessage" to "",
                     "lastReadBy" to listOf(uid),
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-            val msgId = "dm_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-            convRef.collection("messages").document(msgId).set(
-                mapOf(
-                    "convId" to convId,
-                    "participantUids" to participants,
-                    "senderUid" to uid,
-                    "senderName" to myProfile.displayName.take(60),
-                    "text" to welcomeMsg.take(1000),
-                    "msgType" to "text",
-                    "createdAt" to FieldValue.serverTimestamp()
                 )
             ).await()
             convId
@@ -2038,10 +2557,12 @@ class LalaRepository(context: Context) {
                     close(error)
                     return@addSnapshotListener
                 }
-                val list = snap?.documents?.mapNotNull {
+                val raw = snap?.documents?.mapNotNull {
                     it.toObject(DirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }?.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE } ?: emptyList()
-                trySend(list)
+                } ?: emptyList()
+                // Phase 9: Remove unnecessary system messages & deduplicate by ID inside normal chat threads
+                val cleaned = com.example.data.chat.ChatDeliveryStateMachine.filterUserVisibleChatMessages(raw)
+                trySend(cleaned)
             }
         awaitClose { reg.remove() }
     }
@@ -2053,27 +2574,41 @@ class LalaRepository(context: Context) {
         msgType: String = "text"
     ): Result<Unit> {
         val uid = requireUserId()
+        val trimmedText = text.trim()
+        if (trimmedText.isEmpty()) return Result.success(Unit)
+        // Never allow system message types into normal user-to-user chat conversations
+        val safeMsgType = msgType.trim().lowercase().takeIf {
+            it in setOf("text", "image", "video", "voice", "sticker")
+        } ?: "text"
         val msgId = "dm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val path = "conversations/${conversation.id}/messages/$msgId"
         return safeCall(OperationType.CREATE, path) {
             val convRef = db.collection("conversations").document(conversation.id)
-            convRef.collection("messages").document(msgId).set(
+            val batch = db.batch()
+            batch.set(
+                convRef.collection("messages").document(msgId),
                 mapOf(
                     "convId" to conversation.id,
                     "participantUids" to conversation.participantUids,
                     "senderUid" to uid,
-                    "senderName" to profile.displayName.take(60),
-                    "text" to text.trim().take(1000),
-                    "msgType" to msgType,
+                    "senderName" to profile.displayName.ifBlank { "Creator" }.take(60),
+                    "text" to trimmedText.take(1000),
+                    "msgType" to safeMsgType,
+                    "deliveryStatus" to "sent",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
-            convRef.update(
+            )
+            batch.update(
+                convRef,
                 mapOf(
-                    "lastMessage" to text.trim().take(500),
+                    "lastMessage" to trimmedText.take(500),
+                    "lastSenderUid" to uid,
+                    "lastReadBy" to listOf(uid),
+                    "typingUids" to FieldValue.arrayRemove(uid),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            batch.commit().await()
         }
     }
 
@@ -2141,7 +2676,7 @@ class LalaRepository(context: Context) {
             db.collection("users").document(uid).update(
                 mapOf(
                     "agencyName" to agencyName.trim().take(80),
-                    "agentActive" to true,
+                    "agentActive" to (initialStatus == "approved"),
                     "agentLevel" to "D",
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -2310,11 +2845,17 @@ class LalaRepository(context: Context) {
         category: String,
         issueDetail: String,
         description: String,
-        reportedUserId: String?
+        reportedUserId: String?,
+        assigneeRole: String = "ceo"
     ): Result<SupportTicket> {
         val uid = requireUserId()
+        val resolvedAssignee = if (assigneeRole == "customer_support") "customer_support" else "ceo"
         val ticketId = "tkt_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val ticketNumber = "LL-${(100000..999999).random()}"
+        val ticketNumber = if (resolvedAssignee == "customer_support") {
+            "CS-${(100000..999999).random()}"
+        } else {
+            "LL-${(100000..999999).random()}"
+        }
         val path = "supportTickets/$ticketId"
         return safeCall(OperationType.CREATE, path) {
             val priority = if (category == "Report Complaints") "urgent" else "normal"
@@ -2329,7 +2870,7 @@ class LalaRepository(context: Context) {
                 "reportedUserId" to reportedUserId?.trim()?.take(40)?.takeIf { it.isNotEmpty() },
                 "priority" to priority,
                 "status" to "pending",
-                "assigneeRole" to "ceo",
+                "assigneeRole" to resolvedAssignee,
                 "lastMessage" to description.trim().take(500),
                 "unreadForUser" to false,
                 "unreadForStaff" to true,
@@ -2367,7 +2908,7 @@ class LalaRepository(context: Context) {
                 description = description,
                 priority = priority,
                 status = "pending",
-                assigneeRole = "ceo",
+                assigneeRole = resolvedAssignee,
                 lastMessage = description
             )
         }
@@ -2503,6 +3044,10 @@ class LalaRepository(context: Context) {
                     throw IllegalStateException("Withdrawal request $reqId was already submitted.")
                 }
                 val userSnap = tx.get(userRef)
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = userSnap,
+                    operation = com.example.data.security.FinancialOperationType.DIAMOND_WITHDRAW
+                )
                 val curPoints = (userSnap.getLong("pointsBalance") ?: 0L).coerceAtLeast(0L)
                 val curReward = (userSnap.getLong("rewardPointsBalance") ?: 0L).coerceAtLeast(0L)
                 val curWithdrawalDiamonds = (userSnap.getLong("withdrawalDiamonds") ?: curReward).coerceAtLeast(0L)
@@ -2576,6 +3121,20 @@ class LalaRepository(context: Context) {
                 )
                 null
             }.await()
+
+            com.example.data.payroll.PayrollRepository.publishPayrollOrderWithDb(
+                db = db,
+                withdrawalRequestId = reqId,
+                hostUid = uid,
+                hostName = profile.displayName,
+                hostLalaId = profile.lalaId,
+                countryCode = profile.countryCode.orEmpty(),
+                countryName = profile.boundWithdrawalCountry.orEmpty().ifBlank { profile.countryName.orEmpty() },
+                payoutMethod = payoutMethod,
+                accountHolderName = profile.boundWithdrawalHolder.orEmpty().ifBlank { profile.displayName },
+                accountNumber = accountHint.trim(),
+                grossGems = amountPoints
+            )
         }
     }
 

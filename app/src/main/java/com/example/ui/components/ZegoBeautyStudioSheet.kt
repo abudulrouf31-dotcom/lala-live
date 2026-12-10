@@ -193,7 +193,7 @@ fun ZegoBeautyStudioSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Add ZEGO_APP_ID and ZEGO_TOKEN_SERVER_URL in AI Studio Secrets to render real-time GPU beauty filters on camera. Your settings here are saved automatically.",
+                            text = "Add ZEGO_APP_ID and ZEGO_APP_SIGN (or ZEGO_TOKEN_SERVER_URL) in AI Studio Secrets to render real-time GPU beauty filters on camera. Your settings here are saved automatically.",
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,
                             color = Color(0xFFFEF3C7)

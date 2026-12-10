@@ -3,6 +3,7 @@ import { Image as ImageIcon, Megaphone, Radio, Trash2, Upload, Power } from "luc
 import {
   callCloudFn,
   deletePromoBanner,
+  publishOfficialAnnouncement,
   savePromoBanner,
   subscribeAnnouncements,
   subscribeLiveRooms,
@@ -136,6 +137,7 @@ export function BannersAndNotificationsPage() {
     if (!bcTitle.trim() || !bcMessage.trim()) return;
     setBusy(true);
     setFeedback(null);
+    let cloudDelivered = false;
     try {
       await callCloudFn("ceoBroadcastSystemNotification", {
         title: bcTitle,
@@ -145,10 +147,28 @@ export function BannersAndNotificationsPage() {
         targetUid: bcTargetUid.trim(),
         pinned: bcPinned,
       });
+      cloudDelivered = true;
+    } catch {
+      // Cloud Function may not be deployed yet — fall back to direct officialAnnouncements write for global announcements
+    }
+    try {
+      if (!cloudDelivered || bcAudience === "all") {
+        await publishOfficialAnnouncement({
+          title: bcTitle,
+          body: bcMessage,
+          actionLabel: "Check for Details",
+          actionTarget: "gift_center",
+        });
+      }
       setBcTitle("");
       setBcMessage("");
       setBcTargetUid("");
-      setFeedback({ tone: "success", msg: "System broadcast notification published & logged to admin_audit_logs." });
+      setFeedback({
+        tone: "success",
+        msg: cloudDelivered
+          ? "System broadcast notification & Official Announcement published live to all Android users."
+          : "Published live to Official Announcements (deploy Cloud Functions to also dispatch background FCM pushes).",
+      });
     } catch (err) {
       setFeedback({ tone: "error", msg: err instanceof Error ? err.message : "Broadcast failed." });
     } finally {

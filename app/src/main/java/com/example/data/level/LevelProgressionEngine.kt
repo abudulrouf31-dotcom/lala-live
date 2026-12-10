@@ -24,7 +24,308 @@ import com.google.firebase.firestore.ServerTimestamp
 
 const val MIN_USER_LEVEL = 1
 const val MAX_USER_LEVEL = 100
+const val DEFAULT_MAX_LEVEL = 150
+const val MAX_CONFIGURABLE_LEVEL = 300
 const val DEFAULT_CURVE_MULTIPLIER = 100L
+
+/**
+ * Exact 12-Tier Wealth Level Badge system (LV.0–LV.150+) matching LALA LIVE luxury visual identity.
+ * Used uniformly across Me screen, Profile Detail, User DP popups, Live/Party chat, Viewers, and My Level.
+ */
+enum class WealthBadgeTier(
+    val id: String,
+    val label: String,
+    val rangeLabel: String,
+    val minLevel: Int,
+    val maxLevel: Int,
+    val startHex: Long,
+    val endHex: Long,
+    val borderHex: Long,
+    val emblemBgHex: Long,
+    val entryRibbonStartHex: Long,
+    val entryRibbonEndHex: Long
+) {
+    TIER_1_9(
+        id = "wealth_1_9",
+        label = "Emerald Sprout",
+        rangeLabel = "LV.1-LV.9",
+        minLevel = 0,
+        maxLevel = 9,
+        startHex = 0xFF7ED321,
+        endHex = 0xFFA3E635,
+        borderHex = 0xFFD9F99D,
+        emblemBgHex = 0xFF5CA812,
+        entryRibbonStartHex = 0xFF55A81A,
+        entryRibbonEndHex = 0xFF8CD928
+    ),
+    TIER_10_19(
+        id = "wealth_10_19",
+        label = "Bronze Ember",
+        rangeLabel = "LV.10-LV.19",
+        minLevel = 10,
+        maxLevel = 19,
+        startHex = 0xFFC57B5E,
+        endHex = 0xFFE2A085,
+        borderHex = 0xFFFED7AA,
+        emblemBgHex = 0xFF9F5B40,
+        entryRibbonStartHex = 0xFFB0664B,
+        entryRibbonEndHex = 0xFFDB967B
+    ),
+    TIER_20_29(
+        id = "wealth_20_29",
+        label = "Sunlit Gold",
+        rangeLabel = "LV.20-LV.29",
+        minLevel = 20,
+        maxLevel = 29,
+        startHex = 0xFFEAB308,
+        endHex = 0xFFFDE047,
+        borderHex = 0xFFFEF9C3,
+        emblemBgHex = 0xFFCA8A04,
+        entryRibbonStartHex = 0xFFCA8A04,
+        entryRibbonEndHex = 0xFFFACC15
+    ),
+    TIER_30_39(
+        id = "wealth_30_39",
+        label = "Amber Flame",
+        rangeLabel = "LV.30-LV.39",
+        minLevel = 30,
+        maxLevel = 39,
+        startHex = 0xFFEA580C,
+        endHex = 0xFFFB923C,
+        borderHex = 0xFFFFEDD5,
+        emblemBgHex = 0xFFC2410C,
+        entryRibbonStartHex = 0xFFDC5208,
+        entryRibbonEndHex = 0xFFF97316
+    ),
+    TIER_40_49(
+        id = "wealth_40_49",
+        label = "Sky Sapphire",
+        rangeLabel = "LV.40-LV.49",
+        minLevel = 40,
+        maxLevel = 49,
+        startHex = 0xFF0284C7,
+        endHex = 0xFF38BDF8,
+        borderHex = 0xFFBAE6FD,
+        emblemBgHex = 0xFF0369A1,
+        entryRibbonStartHex = 0xFF0284C7,
+        entryRibbonEndHex = 0xFF38BDF8
+    ),
+    TIER_50_59(
+        id = "wealth_50_59",
+        label = "Indigo Mystic",
+        rangeLabel = "LV.50-LV.59",
+        minLevel = 50,
+        maxLevel = 59,
+        startHex = 0xFF4F46E5,
+        endHex = 0xFF9333EA,
+        borderHex = 0xFFE9D5FF,
+        emblemBgHex = 0xFF4338CA,
+        entryRibbonStartHex = 0xFF4F46E5,
+        entryRibbonEndHex = 0xFF9333EA
+    ),
+    TIER_60_69(
+        id = "wealth_60_69",
+        label = "Royal Amethyst",
+        rangeLabel = "LV.60-LV.69",
+        minLevel = 60,
+        maxLevel = 69,
+        startHex = 0xFFA21CAF,
+        endHex = 0xFFEC4899,
+        borderHex = 0xFFFBCFE8,
+        emblemBgHex = 0xFF86198F,
+        entryRibbonStartHex = 0xFF9333EA,
+        entryRibbonEndHex = 0xFFEC4899
+    ),
+    TIER_70_79(
+        id = "wealth_70_79",
+        label = "Ruby Crimson",
+        rangeLabel = "LV.70-LV.79",
+        minLevel = 70,
+        maxLevel = 79,
+        startHex = 0xFFBE123C,
+        endHex = 0xFFFB7185,
+        borderHex = 0xFFFFE4E6,
+        emblemBgHex = 0xFF9F1239,
+        entryRibbonStartHex = 0xFFBE123C,
+        entryRibbonEndHex = 0xFFF43F5E
+    ),
+    TIER_80_89(
+        id = "wealth_80_89",
+        label = "Solar Coral",
+        rangeLabel = "LV.80-LV.89",
+        minLevel = 80,
+        maxLevel = 89,
+        startHex = 0xFFF59E0B,
+        endHex = 0xFFEC4899,
+        borderHex = 0xFFFDE68A,
+        emblemBgHex = 0xFFD97706,
+        entryRibbonStartHex = 0xFFF59E0B,
+        entryRibbonEndHex = 0xFFEC4899
+    ),
+    TIER_90_109(
+        id = "wealth_90_109",
+        label = "Imperial Crown",
+        rangeLabel = "LV.90-LV.109",
+        minLevel = 90,
+        maxLevel = 109,
+        startHex = 0xFFB91C1C,
+        endHex = 0xFFF59E0B,
+        borderHex = 0xFFFDE047,
+        emblemBgHex = 0xFF991B1B,
+        entryRibbonStartHex = 0xFFBE123C,
+        entryRibbonEndHex = 0xFFF59E0B
+    ),
+    TIER_110_129(
+        id = "wealth_110_129",
+        label = "Celestial Monarch",
+        rangeLabel = "LV.110-LV.129",
+        minLevel = 110,
+        maxLevel = 129,
+        startHex = 0xFF6B21A8,
+        endHex = 0xFFEC4899,
+        borderHex = 0xFFFDE047,
+        emblemBgHex = 0xFF581C87,
+        entryRibbonStartHex = 0xFF6B21A8,
+        entryRibbonEndHex = 0xFFEC4899
+    ),
+    TIER_130_PLUS(
+        id = "wealth_130_plus",
+        label = "Sovereign Legend",
+        rangeLabel = "LV.130-LV.150",
+        minLevel = 130,
+        maxLevel = MAX_CONFIGURABLE_LEVEL,
+        startHex = 0xFF18181B,
+        endHex = 0xFF92400E,
+        borderHex = 0xFFFDE047,
+        emblemBgHex = 0xFF27272A,
+        entryRibbonStartHex = 0xFF1C1917,
+        entryRibbonEndHex = 0xFFD97706
+    )
+}
+
+/**
+ * Exact 7-Tier Charm Level Badge system (LV.0–LV.150+) earned by receiving gifts/gems.
+ */
+enum class CharmBadgeTier(
+    val id: String,
+    val label: String,
+    val rangeLabel: String,
+    val minLevel: Int,
+    val maxLevel: Int,
+    val startHex: Long,
+    val endHex: Long,
+    val borderHex: Long,
+    val heartTintHex: Long
+) {
+    CHARM_1_9(
+        id = "charm_1_9",
+        label = "Sky Charm",
+        rangeLabel = "LV.1-LV.9",
+        minLevel = 0,
+        maxLevel = 9,
+        startHex = 0xFF60A5FA,
+        endHex = 0xFF38BDF8,
+        borderHex = 0xFFE0F2FE,
+        heartTintHex = 0xFFFFFFFF
+    ),
+    CHARM_10_19(
+        id = "charm_10_19",
+        label = "Aqua Grace",
+        rangeLabel = "LV.10-LV.19",
+        minLevel = 10,
+        maxLevel = 19,
+        startHex = 0xFF2DD4BF,
+        endHex = 0xFF22D3EE,
+        borderHex = 0xFFCCFBF1,
+        heartTintHex = 0xFFFDE047
+    ),
+    CHARM_20_29(
+        id = "charm_20_29",
+        label = "Orchid Allure",
+        rangeLabel = "LV.20-LV.29",
+        minLevel = 20,
+        maxLevel = 29,
+        startHex = 0xFF9333EA,
+        endHex = 0xFFC084FC,
+        borderHex = 0xFFF3E8FF,
+        heartTintHex = 0xFFFDE68A
+    ),
+    CHARM_30_39(
+        id = "charm_30_39",
+        label = "Golden Radiance",
+        rangeLabel = "LV.30-LV.39",
+        minLevel = 30,
+        maxLevel = 39,
+        startHex = 0xFFD97706,
+        endHex = 0xFFFB923C,
+        borderHex = 0xFFFEF3C7,
+        heartTintHex = 0xFFFFFBEB
+    ),
+    CHARM_40_59(
+        id = "charm_40_59",
+        label = "Rose Empress",
+        rangeLabel = "LV.40-LV.59",
+        minLevel = 40,
+        maxLevel = 59,
+        startHex = 0xFFDB2777,
+        endHex = 0xFFF43F5E,
+        borderHex = 0xFFFCE7F3,
+        heartTintHex = 0xFFFDE047
+    ),
+    CHARM_60_89(
+        id = "charm_60_89",
+        label = "Crimson Queen",
+        rangeLabel = "LV.60-LV.89",
+        minLevel = 60,
+        maxLevel = 89,
+        startHex = 0xFFBE123C,
+        endHex = 0xFFF59E0B,
+        borderHex = 0xFFFDE68A,
+        heartTintHex = 0xFFFFFBEB
+    ),
+    CHARM_90_PLUS(
+        id = "charm_90_plus",
+        label = "Imperial Diva",
+        rangeLabel = "LV.90-LV.150",
+        minLevel = 90,
+        maxLevel = MAX_CONFIGURABLE_LEVEL,
+        startHex = 0xFF312E81,
+        endHex = 0xFFEC4899,
+        borderHex = 0xFFFDE047,
+        heartTintHex = 0xFFFDE047
+    )
+}
+
+enum class LevelExclusiveVehicle(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val defaultUnlockLevel: Int
+) {
+    GOLDEN_MOTORCYCLE(
+        id = "vehicle_gold_moto",
+        title = "3D Golden Motorcycle",
+        subtitle = "Luxury Golden Chopper Entrance",
+        defaultUnlockLevel = 31
+    ),
+    BLUE_SUPERCAR(
+        id = "vehicle_blue_supercar",
+        title = "3D Blue Supercar",
+        subtitle = "Hyper-Neon Electric Supercar Entrance",
+        defaultUnlockLevel = 54
+    )
+}
+
+data class DynamicLevelProgress(
+    val level: Int,
+    val totalExp: Long,
+    val currentLevelThreshold: Long,
+    val nextLevelThreshold: Long?,
+    val remainingToNext: Long,
+    val progressFraction: Float,
+    val isMaxLevel: Boolean,
+    val maxLevel: Int
+)
 
 enum class LevelBadgeTier(
     val id: String,
@@ -154,15 +455,30 @@ data class LevelConfig(
     @DocumentId val id: String = "current",
     val version: Int = 1,
     val curveMultiplier: Long = DEFAULT_CURVE_MULTIPLIER,
-    val thresholds: List<Long> = LevelProgressionEngine.generateDefaultThresholds(DEFAULT_CURVE_MULTIPLIER),
+    val thresholds: List<Long> = LevelProgressionEngine.defaultWealthThresholds(),
+    val wealthThresholds: List<Long> = emptyList(),
+    val charmThresholds: List<Long> = LevelProgressionEngine.defaultCharmThresholds(),
+    val vehicleLv31MinLevel: Int = 31,
+    val vehicleLv54MinLevel: Int = 54,
     val levelRewardsEnabled: Boolean = false,
     val levelRewardNotes: Map<String, String> = emptyMap(),
     val customBadgeUrls: Map<String, String> = emptyMap(),
     val updatedByUid: String = "system",
     val updatedByName: String = "LALA LIVE System",
-    val changeNote: String = "Default quadratic curve: 100 * (level - 1)^2",
+    val changeNote: String = "Default LALA LIVE Wealth & Charm Level tables (Lv.0–Lv.150)",
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    /** Returns the active Wealth EXP table indexed by level (0 = Lv.0, 1 = Lv.1, ..., N = Lv.N). */
+    fun effectiveWealthThresholds(): List<Long> {
+        val primary = if (wealthThresholds.size >= 10) wealthThresholds else thresholds
+        return LevelProgressionEngine.safeWealthThresholds(primary)
+    }
+
+    /** Returns the active Charm EXP table indexed by level (0 = Lv.0, 1 = Lv.1, ..., N = Lv.N). */
+    fun effectiveCharmThresholds(): List<Long> {
+        return LevelProgressionEngine.safeCharmThresholds(charmThresholds)
+    }
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -171,6 +487,10 @@ data class LevelConfigVersion(
     val version: Int = 1,
     val curveMultiplier: Long = DEFAULT_CURVE_MULTIPLIER,
     val thresholds: List<Long> = emptyList(),
+    val wealthThresholds: List<Long> = emptyList(),
+    val charmThresholds: List<Long> = emptyList(),
+    val vehicleLv31MinLevel: Int = 31,
+    val vehicleLv54MinLevel: Int = 54,
     val levelRewardsEnabled: Boolean = false,
     val levelRewardNotes: Map<String, String> = emptyMap(),
     val customBadgeUrls: Map<String, String> = emptyMap(),
@@ -212,7 +532,184 @@ data class LevelThresholdImpactPreview(
 
 object LevelProgressionEngine {
 
-    /** Exact default formula: requiredCoins(level) = multiplier * (level - 1)^2 */
+    /**
+     * Exact LALA LIVE Wealth Level EXP table (Lv.0..Lv.150, 151 entries: index == level).
+     * CEO can edit any value or append additional levels beyond Lv.150 (up to Lv.300).
+     */
+    fun defaultWealthThresholds(): List<Long> {
+        val exactPrefix = listOf(
+            0L, 500L, 1_300L, 2_500L, 4_500L, 16_500L, 36_500L, 66_500L, 106_500L, 156_500L,
+            216_500L, 376_500L, 556_500L, 756_500L, 976_500L, 1_216_500L, 1_480_000L, 1_770_000L, 2_090_000L, 2_440_000L,
+            2_830_000L, 3_250_000L, 3_720_000L, 4_240_000L, 4_800_000L, 5_420_000L, 6_110_000L, 6_860_000L, 7_690_000L, 8_600_000L,
+            9_600_000L, 10_710_000L, 11_920_000L, 13_250_000L, 14_720_000L, 16_340_000L, 18_110_000L, 20_070_000L, 22_220_000L, 24_580_000L,
+            27_180_000L, 30_040_000L, 33_190_000L, 36_650_000L, 40_460_000L, 44_640_000L, 49_250_000L, 54_320_000L, 59_890_000L, 66_020_000L,
+            72_770_000L, 80_190_000L, 88_350_000L, 97_320_000L, 107_200_000L, 118_060_000L, 130_010_000L, 143_150_000L, 157_610_000L, 173_510_000L,
+            191_010_000L, 210_250_000L, 231_420_000L, 254_700_000L, 280_310_000L, 308_490_000L, 339_480_000L, 373_570_000L,
+            411_070_000L, 452_320_000L, 497_700_000L, 547_620_000L, 602_530_000L, 662_930_000L, 729_370_000L, 802_450_000L,
+            882_840_000L, 971_270_000L, 1_068_540_000L, 1_175_540_000L, 1_293_240_000L, 1_422_710_000L,
+            1_565_020_000L, 1_721_660_000L, 1_893_970_000L, 2_083_510_000L, 2_292_000_000L, 2_521_340_000L,
+            2_773_620_000L, 3_051_130_000L, 3_356_380_000L, 3_692_160_000L, 4_061_520_000L, 4_467_810_000L,
+            4_914_740_000L, 5_406_350_000L, 5_947_130_000L, 6_541_990_000L, 7_196_330_000L, 7_916_100_000L
+        )
+        val out = exactPrefix.toMutableList()
+        var current = out.last()
+        for (lvl in out.size..DEFAULT_MAX_LEVEL) {
+            val nextRaw = (current.toDouble() * 1.075).toLong()
+            val rounded = ((nextRaw + 500_000L) / 1_000_000L) * 1_000_000L
+            current = maxOf(current + 1_000_000L, rounded)
+            out.add(current)
+        }
+        return out
+    }
+
+    /**
+     * Exact LALA LIVE Charm Level EXP table (Lv.0..Lv.150, 151 entries: index == level).
+     * 1 Gem received = 1 Charm EXP. CEO can edit or extend up to Lv.300.
+     */
+    fun defaultCharmThresholds(): List<Long> {
+        val exactPrefix = listOf(
+            0L, 15_000L, 65_000L, 165_000L, 465_000L, 1_015_000L, 2_015_000L, 4_015_000L, 7_015_000L, 11_015_000L,
+            16_015_000L, 22_015_000L, 29_015_000L, 37_015_000L, 46_015_000L, 56_015_000L, 67_020_000L, 79_120_000L, 92_430_000L, 107_070_000L,
+            123_170_000L, 140_890_000L, 160_370_000L, 181_810_000L, 205_390_000L, 231_330_000L, 259_860_000L, 291_240_000L, 325_760_000L, 363_740_000L,
+            405_510_000L, 451_460_000L, 502_010_000L, 557_610_000L
+        )
+        val out = exactPrefix.toMutableList()
+        var current = out.last()
+        for (lvl in out.size..DEFAULT_MAX_LEVEL) {
+            val nextRaw = (current.toDouble() * 1.085).toLong()
+            val rounded = ((nextRaw + 50_000L) / 100_000L) * 100_000L
+            current = maxOf(current + 100_000L, rounded)
+            out.add(current)
+        }
+        return out
+    }
+
+    /** Validates any dynamic Lv.0..Lv.N threshold list (10..301 items, starts at 0, strictly increasing). */
+    fun validateDynamicThresholds(thresholds: List<Long>): Result<List<Long>> {
+        if (thresholds.size < 10 || thresholds.size > MAX_CONFIGURABLE_LEVEL + 1) {
+            return Result.failure(
+                IllegalArgumentException("Thresholds must have 10..${MAX_CONFIGURABLE_LEVEL + 1} levels (found ${thresholds.size}).")
+            )
+        }
+        if (thresholds.first() != 0L) {
+            return Result.failure(IllegalArgumentException("Level 0 threshold must be 0 EXP."))
+        }
+        for (i in 1 until thresholds.size) {
+            val prev = thresholds[i - 1]
+            val cur = thresholds[i]
+            if (cur <= prev) {
+                return Result.failure(IllegalArgumentException("Lv.$i ($cur) must be strictly greater than Lv.${i - 1} ($prev)."))
+            }
+        }
+        return Result.success(thresholds)
+    }
+
+    fun safeWealthThresholds(thresholds: List<Long>?): List<Long> {
+        if (thresholds == null || thresholds.size < 10) return defaultWealthThresholds()
+        // If Firestore still stores an older 100-entry quadratic table, upgrade seamlessly to the 151-entry Wealth table
+        if (thresholds.size == 100 && thresholds.getOrNull(1) == 100L && thresholds.getOrNull(2) == 400L) {
+            return defaultWealthThresholds()
+        }
+        return validateDynamicThresholds(thresholds).getOrElse { defaultWealthThresholds() }
+    }
+
+    fun safeCharmThresholds(thresholds: List<Long>?): List<Long> {
+        if (thresholds == null || thresholds.size < 10) return defaultCharmThresholds()
+        return validateDynamicThresholds(thresholds).getOrElse { defaultCharmThresholds() }
+    }
+
+    /** Binary-search O(log N) progress calculation on any dynamic Lv.0..Lv.N threshold table. */
+    fun calculateDynamicProgress(totalExp: Long, thresholds: List<Long>): DynamicLevelProgress {
+        val valid = validateDynamicThresholds(thresholds).getOrElse { defaultWealthThresholds() }
+        val safeExp = totalExp.coerceAtLeast(0L)
+        var lo = 0
+        var hi = valid.lastIndex
+        var bestIdx = 0
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            if (valid[mid] <= safeExp) {
+                bestIdx = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        val maxLvl = valid.lastIndex
+        val isMax = bestIdx >= maxLvl
+        val curThreshold = valid[bestIdx]
+        val nextThreshold = if (isMax) null else valid[bestIdx + 1]
+        val remaining = if (nextThreshold == null) 0L else (nextThreshold - safeExp).coerceAtLeast(0L)
+        val fraction = if (nextThreshold == null) {
+            1f
+        } else {
+            val span = (nextThreshold - curThreshold).coerceAtLeast(1L)
+            ((safeExp - curThreshold).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
+        }
+        return DynamicLevelProgress(
+            level = bestIdx,
+            totalExp = safeExp,
+            currentLevelThreshold = curThreshold,
+            nextLevelThreshold = nextThreshold,
+            remainingToNext = remaining,
+            progressFraction = fraction,
+            isMaxLevel = isMax,
+            maxLevel = maxLvl
+        )
+    }
+
+    fun calculateWealthProgress(
+        totalWealthExp: Long,
+        thresholds: List<Long> = defaultWealthThresholds()
+    ): DynamicLevelProgress = calculateDynamicProgress(totalWealthExp, safeWealthThresholds(thresholds))
+
+    fun calculateCharmProgress(
+        totalEarnedGems: Long,
+        thresholds: List<Long> = defaultCharmThresholds()
+    ): DynamicLevelProgress = calculateDynamicProgress(totalEarnedGems, safeCharmThresholds(thresholds))
+
+    /** Maps any Wealth level (0..300) to its exact 12-tier visual badge style. */
+    fun wealthBadgeTierForLevel(level: Int): WealthBadgeTier {
+        val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+        return WealthBadgeTier.entries.firstOrNull { clamped in it.minLevel..it.maxLevel }
+            ?: WealthBadgeTier.TIER_130_PLUS
+    }
+
+    /** Maps any Charm level (0..300) to its exact 7-tier heart badge style. */
+    fun charmBadgeTierForLevel(level: Int): CharmBadgeTier {
+        val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+        return CharmBadgeTier.entries.firstOrNull { clamped in it.minLevel..it.maxLevel }
+            ?: CharmBadgeTier.CHARM_90_PLUS
+    }
+
+    /** Returns the next tier upgrade milestone level (e.g. Lv.63 -> Lv.70, Lv.8 -> Lv.10). */
+    fun nextWealthTierLevel(level: Int): Int? {
+        val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+        val tiers = WealthBadgeTier.entries
+        val idx = tiers.indexOfFirst { clamped in it.minLevel..it.maxLevel }
+        if (idx < 0 || idx >= tiers.lastIndex) return null
+        return tiers[idx + 1].minLevel
+    }
+
+    fun nextCharmTierLevel(level: Int): Int? {
+        val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+        val tiers = CharmBadgeTier.entries
+        val idx = tiers.indexOfFirst { clamped in it.minLevel..it.maxLevel }
+        if (idx < 0 || idx >= tiers.lastIndex) return null
+        return tiers[idx + 1].minLevel
+    }
+
+    /** Returns the auto-unlocked 3D Exclusive Vehicle for a user's Wealth Level (Lv.31 Moto, Lv.54 Supercar). */
+    fun exclusiveVehicleForLevel(
+        wealthLevel: Int,
+        lv31Min: Int = 31,
+        lv54Min: Int = 54
+    ): LevelExclusiveVehicle? = when {
+        wealthLevel >= lv54Min -> LevelExclusiveVehicle.BLUE_SUPERCAR
+        wealthLevel >= lv31Min -> LevelExclusiveVehicle.GOLDEN_MOTORCYCLE
+        else -> null
+    }
+
+    /** Exact default legacy formula: requiredCoins(level) = multiplier * (level - 1)^2 */
     fun defaultThresholdForLevel(level: Int, multiplier: Long = DEFAULT_CURVE_MULTIPLIER): Long {
         require(level in MIN_USER_LEVEL..MAX_USER_LEVEL) { "Level must be in $MIN_USER_LEVEL..$MAX_USER_LEVEL" }
         require(multiplier >= 1L) { "Curve multiplier must be >= 1" }
@@ -226,10 +723,10 @@ object LevelProgressionEngine {
     }
 
     /**
-     * Validates a 100-level threshold table before CEO publish or import:
+     * Validates a 100-level threshold table (legacy compatibility):
      * - Exactly 100 entries (index 0 = Level 1 .. index 99 = Level 100)
      * - Level 1 threshold must be 0
-     * - All values non-negative and strictly monotonic increasing (no duplicates, no regressions)
+     * - All values non-negative and strictly monotonic increasing
      */
     fun validateThresholds(thresholds: List<Long>): Result<List<Long>> {
         if (thresholds.size != MAX_USER_LEVEL) {
@@ -255,7 +752,7 @@ object LevelProgressionEngine {
         return Result.success(thresholds)
     }
 
-    /** Safely normalizes thresholds from Firestore (falling back to defaults if corrupted/empty). */
+    /** Safely normalizes legacy 100-level thresholds (falling back to defaults if corrupted/empty). */
     fun safeThresholds(thresholds: List<Long>?): List<Long> {
         if (thresholds == null) return generateDefaultThresholds()
         return validateThresholds(thresholds).getOrElse { generateDefaultThresholds() }

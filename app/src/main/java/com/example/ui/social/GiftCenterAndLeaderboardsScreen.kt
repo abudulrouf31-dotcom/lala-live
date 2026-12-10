@@ -32,16 +32,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.ToneGenerator
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import com.example.data.*
+import com.example.ui.components.resolveLalaImageModel
 import com.example.ui.theme.*
 import com.example.viewmodel.GiftAnimationEvent
 import com.example.viewmodel.SocialEconomyViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AnimatedGiftEffectOverlay(
@@ -49,12 +66,64 @@ fun AnimatedGiftEffectOverlay(
     onFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Play voice/sound gift audio via MediaPlayer (custom URL) or pleasant luxury chime via ToneGenerator
+    DisposableEffect(event?.id) {
+        var mediaPlayer: MediaPlayer? = null
+        var toneGenerator: ToneGenerator? = null
+        if (event != null && (event.hasSound || !event.soundUrl.isNullOrBlank() || event.giftCategory.equals("Voice", ignoreCase = true))) {
+            val url = event.soundUrl?.takeIf { it.isNotBlank() }
+            if (url != null) {
+                runCatching {
+                    mediaPlayer = MediaPlayer().apply {
+                        setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build()
+                        )
+                        setDataSource(url)
+                        setOnPreparedListener { runCatching { start() } }
+                        setOnCompletionListener { runCatching { release() } }
+                        setOnErrorListener { mp, _, _ ->
+                            runCatching { mp.release() }
+                            true
+                        }
+                        prepareAsync()
+                    }
+                }
+            } else {
+                runCatching {
+                    toneGenerator = ToneGenerator(AudioManager.STREAM_MUSIC, 72)
+                    toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP2, 320)
+                }
+            }
+        }
+        onDispose {
+            runCatching { mediaPlayer?.stop() }
+            runCatching { mediaPlayer?.release() }
+            runCatching { toneGenerator?.release() }
+        }
+    }
+
     LaunchedEffect(event?.id) {
         if (event != null) {
-            delay(3600L)
+            val durationMs = if (event.isAnimated || !event.animationUrl.isNullOrBlank()) 4600L else 3600L
+            delay(durationMs)
             onFinished()
         }
     }
+
+    val pulseTransition = rememberInfiniteTransition(label = "gift_pulse")
+    val pulseScale by pulseTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.09f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "gift_pulse_scale"
+    )
+
     AnimatedVisibility(
         visible = event != null,
         enter = fadeIn() + scaleIn(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + slideInVertically { -it },
@@ -62,51 +131,158 @@ fun AnimatedGiftEffectOverlay(
         modifier = modifier
     ) {
         if (event != null) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = Color.Transparent,
-                border = BorderStroke(1.5.dp, ChampagneGold),
+            val showLuxuryShowcase = event.isAnimated || !event.animationUrl.isNullOrBlank() || event.totalCoins >= 199
+            val isVoiceGift = event.hasSound || !event.soundUrl.isNullOrBlank() || event.giftCategory.equals("Voice", ignoreCase = true)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .background(
-                        Brush.horizontalGradient(listOf(RoyalViolet.copy(alpha = 0.95f), NeonOrchid.copy(alpha = 0.92f), WarmGoldDark.copy(alpha = 0.92f))),
-                        RoundedCornerShape(24.dp)
-                    )
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.6.dp, ChampagneGold),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    RoyalViolet.copy(alpha = 0.96f),
+                                    NeonOrchid.copy(alpha = 0.94f),
+                                    WarmGoldDark.copy(alpha = 0.94f)
+                                )
+                            ),
+                            RoundedCornerShape(24.dp)
+                        )
+                        .testTag("live_gift_animation_banner")
                 ) {
-                    Text(event.giftEmoji, fontSize = 34.sp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "${event.senderName} → ${event.receiverName}",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            "${event.giftName} (${event.giftCategory}) • ${event.totalCoins} coins",
-                            color = ChampagneGold,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MidnightObsidian.copy(alpha = 0.65f)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            "x${event.quantity}",
-                            color = ChampagneGold,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .scale(if (showLuxuryShowcase) pulseScale else 1f)
+                                .clip(CircleShape)
+                                .background(Color(0x44FFFFFF))
+                                .border(1.2.dp, ChampagneGold, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!event.animationUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = resolveLalaImageModel(event.animationUrl),
+                                    contentDescription = event.giftName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                )
+                            } else {
+                                Text(event.giftEmoji, fontSize = 30.sp)
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${event.senderName} → ${event.receiverName}",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "${event.giftName} • ${event.totalCoins} coins",
+                                color = ChampagneGold,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (showLuxuryShowcase || isVoiceGift) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    if (showLuxuryShowcase) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0x55000000)
+                                        ) {
+                                            Text(
+                                                "✨ ANIMATED",
+                                                color = Color(0xFFFDE68A),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                            )
+                                        }
+                                    }
+                                    if (isVoiceGift) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0x55000000)
+                                        ) {
+                                            Text(
+                                                "🔊 VOICE GIFT",
+                                                color = Color(0xFF7DD3FC),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MidnightObsidian.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.65f))
+                        ) {
+                            Text(
+                                "x${event.quantity}",
+                                color = ChampagneGold,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Full animated spotlight centerpiece for Animated / Luxury / Custom Image gifts
+                if (showLuxuryShowcase) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color(0xB814082E),
+                        border = BorderStroke(1.4.dp, Brush.horizontalGradient(listOf(ChampagneGold, NeonOrchid, ChampagneGold))),
+                        modifier = Modifier
+                            .scale(pulseScale)
+                            .testTag("live_gift_animated_showcase")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (!event.animationUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = resolveLalaImageModel(event.animationUrl),
+                                    contentDescription = event.giftName,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .size(104.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                )
+                            } else {
+                                Text(event.giftEmoji, fontSize = 56.sp)
+                            }
+                            Text(
+                                text = "✨ ${event.giftName} x${event.quantity} ✨",
+                                color = ChampagneGold,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 13.sp
+                            )
+                        }
                     }
                 }
             }
@@ -124,6 +300,7 @@ fun GiftCenterFullScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    LaunchedEffect(Unit) { socialVm.ensureEconomyHistoryStarted() }
     val catalog by socialVm.giftCatalog.collectAsState()
     val transactions by socialVm.giftTransactions.collectAsState()
     val publicProfiles by socialVm.publicProfiles.collectAsState()
@@ -133,11 +310,42 @@ fun GiftCenterFullScreen(
     var selectedCategory by remember { mutableStateOf(SocialEconomyCatalogs.giftCategories.first()) }
     var selectedGift by remember { mutableStateOf<GiftCenterItem?>(null) }
     var quantity by remember { mutableIntStateOf(1) }
+    val isSendingGift by socialVm.isSendingGift.collectAsState()
     var selectedRecipient by remember {
         mutableStateOf(
             initialRecipient ?: publicProfiles.firstOrNull { it.userId != myProfile.userId }
         )
     }
+    val context = LocalContext.current
+    var recipientSearchQuery by remember { mutableStateOf("") }
+    var searchedRecipients by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var searchingRecipient by remember { mutableStateOf(false) }
+
+    LaunchedEffect(recipientSearchQuery) {
+        val q = recipientSearchQuery.trim()
+        if (q.length < 2) {
+            searchedRecipients = emptyList()
+            searchingRecipient = false
+            return@LaunchedEffect
+        }
+        searchingRecipient = true
+        delay(200L)
+        GlobalUserSearchStore.searchUsersPaginated(context, q, pageSize = 12)
+            .onSuccess { page ->
+                val matches = page.users.filter { it.userId != myProfile.userId }
+                searchedRecipients = matches
+                val exactId = CeoAdminEconomyEngine.normalizeQuery(q).digitsOnly
+                val exactHit = if (exactId.isNotEmpty()) {
+                    matches.firstOrNull { it.lalaId.filter(Char::isDigit) == exactId }
+                } else null
+                if (exactHit != null) {
+                    selectedRecipient = exactHit
+                }
+            }
+            .onFailure { searchedRecipients = emptyList() }
+        searchingRecipient = false
+    }
+
     var rankingPeriod by remember { mutableStateOf(GiftRankingPeriod.DAILY) }
     var showSendersBoard by remember { mutableStateOf(true) }
     var convertPointsInput by remember { mutableStateOf("1000") }
@@ -158,7 +366,7 @@ fun GiftCenterFullScreen(
                     Column {
                         Text("LALA LIVE Gift Center", color = OnDarkPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(
-                            "Coins: ${myProfile.coinsBalance} • Reward Wallet: ${myProfile.rewardPointsBalance} pts",
+                            "Coins: ${myProfile.coinsBalance} • Diamonds: ${myProfile.effectiveWithdrawalDiamonds()} 💎",
                             color = ChampagneGold,
                             fontSize = 12.sp
                         )
@@ -202,15 +410,64 @@ fun GiftCenterFullScreen(
 
                 when (activeSection) {
                     0 -> {
-                        // Recipient Selector
-                        val candidates = remember(publicProfiles, myProfile.userId) {
-                            publicProfiles.filter { it.userId != myProfile.userId }
+                        // Recipient Selector with Real-Time Lala ID Lookup
+                        OutlinedTextField(
+                            value = recipientSearchQuery,
+                            onValueChange = { recipientSearchQuery = it },
+                            placeholder = {
+                                Text(
+                                    "Find recipient by Lala ID (e.g. 20052849) or Name",
+                                    color = OnDarkMuted,
+                                    fontSize = 12.5.sp
+                                )
+                            },
+                            singleLine = true,
+                            leadingIcon = {
+                                Icon(Icons.Default.Search, contentDescription = null, tint = ChampagneGold, modifier = Modifier.size(18.dp))
+                            },
+                            trailingIcon = {
+                                when {
+                                    searchingRecipient -> CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = ChampagneGold
+                                    )
+                                    recipientSearchQuery.isNotEmpty() -> IconButton(
+                                        onClick = { recipientSearchQuery = "" }
+                                    ) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear", tint = OnDarkMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = ChampagneGold,
+                                unfocusedBorderColor = VelvetOutlineDark,
+                                focusedTextColor = OnDarkPrimary,
+                                unfocusedTextColor = OnDarkPrimary,
+                                focusedContainerColor = VelvetCardDark,
+                                unfocusedContainerColor = VelvetCardDark
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("gift_center_recipient_id_search")
+                        )
+
+                        val candidates = remember(publicProfiles, searchedRecipients, recipientSearchQuery, myProfile.userId) {
+                            val local = publicProfiles.filter { it.userId != myProfile.userId }
+                            val q = recipientSearchQuery.trim()
+                            if (q.isBlank()) local
+                            else GlobalUserSearchStore.rankPublicProfilesByQuery(
+                                (searchedRecipients + local).distinctBy { it.userId },
+                                q
+                            )
                         }
                         if (selectedRecipient == null && candidates.isNotEmpty()) {
                             selectedRecipient = candidates.first()
                         }
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             item {
@@ -227,8 +484,9 @@ fun GiftCenterFullScreen(
                                     selected = picked,
                                     onClick = { selectedRecipient = person },
                                     label = {
+                                        val idSuffix = if (person.lalaId.isNotBlank()) " (${person.lalaId})" else ""
                                         Text(
-                                            person.displayName + (if (!person.agencyName.isNullOrBlank()) " • ${person.agencyName}" else ""),
+                                            person.displayName + idSuffix,
                                             maxLines = 1
                                         )
                                     },
@@ -362,7 +620,7 @@ fun GiftCenterFullScreen(
                                 val recipient = selectedRecipient
                                 Button(
                                     onClick = {
-                                        if (gift != null && recipient != null) {
+                                        if (gift != null && recipient != null && !isSendingGift) {
                                             socialVm.sendGift(
                                                 sender = myProfile,
                                                 receiverUid = recipient.userId,
@@ -374,14 +632,24 @@ fun GiftCenterFullScreen(
                                             )
                                         }
                                     },
-                                    enabled = gift != null && recipient != null,
+                                    enabled = gift != null && recipient != null && !isSendingGift,
                                     colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = MidnightObsidian),
                                     modifier = Modifier.testTag("gift_center_send_btn")
                                 ) {
-                                    Text(
-                                        if (gift != null) "Send (${gift.coinCost * quantity})" else "Select Gift",
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                                    if (isSendingGift) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MidnightObsidian
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Sending...", fontWeight = FontWeight.ExtraBold)
+                                    } else {
+                                        Text(
+                                            if (gift != null) "Send (${gift.coinCost * quantity})" else "Select Gift",
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -18,8 +18,12 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.foundation.Image
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Brightness3
 import androidx.compose.material.icons.rounded.Diamond
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Flare
 import androidx.compose.material.icons.rounded.MilitaryTech
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Shield
@@ -33,25 +37,41 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.LiveRoom
 import com.example.data.level.LevelProgressionEngine
+import com.example.data.level.MAX_CONFIGURABLE_LEVEL
 import com.example.data.level.StreamingLevelEngine
 import com.example.data.live.MinimizedLiveSession
 import com.example.live.zego.ZegoConnectionState
 import com.example.live.zego.ZegoSessionUiState
 import kotlinx.coroutines.delay
 
+internal fun wealthEmblemIconForLevel(level: Int): ImageVector = when {
+    level >= 90 -> Icons.Rounded.WorkspacePremium
+    level >= 70 -> Icons.Rounded.Diamond
+    level >= 50 -> Icons.Rounded.Star
+    level >= 40 -> Icons.Rounded.Flare
+    level >= 30 -> Icons.Rounded.Favorite
+    level >= 20 -> Icons.Rounded.Star
+    level >= 10 -> Icons.Rounded.AutoAwesome
+    else -> Icons.Rounded.Brightness3
+}
+
 /**
- * Compact 22.dp User Level Badge (Level 1–100).
- * Strictly compact pill/crest geometry (never tall or oversized) with visible level number,
- * 11-tier metallic gradient progression, and optional CEO custom badge artwork URL override.
+ * Unified Wealth Level Badge (Lv.0–Lv.300) used everywhere in LALA LIVE:
+ * Me screen, Profile Detail, User DP popups, Live/Party room chat, Viewers, Search, and My Level.
+ * Sleek glossy gradient pill with circular left emblem + crisp bold level number.
  */
 @Composable
 fun CompactLevelBadge(
@@ -60,55 +80,65 @@ fun CompactLevelBadge(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null
 ) {
-    val clamped = level.coerceIn(1, 100)
-    val tier = LevelProgressionEngine.badgeTierForLevel(clamped)
+    val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+    val tier = LevelProgressionEngine.wealthBadgeTierForLevel(clamped)
     val grad = Brush.horizontalGradient(
-        listOf(Color(tier.primaryHex), Color(tier.secondaryHex))
+        listOf(Color(tier.startHex), Color(tier.endHex))
     )
     val borderColor = Color(tier.borderHex)
-    val shape = RoundedCornerShape(11.dp)
-
+    val shape = RoundedCornerShape(999.dp)
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+
     Row(
         modifier = modifier
-            .height(22.dp)
+            .height(18.dp)
             .clip(shape)
             .background(grad)
-            .border(1.dp, borderColor.copy(alpha = 0.85f), shape)
+            .border(
+                width = if (clamped >= 80) 1.05.dp else 0.7.dp,
+                color = borderColor.copy(alpha = if (clamped >= 80) 0.95f else 0.72f),
+                shape = shape
+            )
             .then(clickMod)
-            .padding(horizontal = 6.dp)
+            .padding(start = 2.dp, end = 6.dp)
             .testTag("compact_level_badge_$clamped"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        if (!customArtworkUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = customArtworkUrl,
-                contentDescription = "Level $clamped emblem",
-                modifier = Modifier
-                    .size(14.dp)
-                    .clip(CircleShape),
-                contentScale = ContentScale.Crop
-            )
-        } else {
-            val emblemIcon = when {
-                clamped >= 91 -> Icons.Rounded.WorkspacePremium
-                clamped >= 81 -> Icons.Rounded.Diamond
-                clamped >= 51 -> Icons.Rounded.MilitaryTech
-                clamped >= 21 -> Icons.Rounded.Star
-                else -> Icons.Rounded.Shield
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        listOf(Color.White.copy(alpha = 0.42f), Color(tier.emblemBgHex))
+                    )
+                )
+                .border(0.55.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!customArtworkUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = customArtworkUrl,
+                    contentDescription = "Wealth level $clamped emblem",
+                    modifier = Modifier
+                        .size(11.dp)
+                        .clip(CircleShape),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Icon(
+                    imageVector = wealthEmblemIconForLevel(clamped),
+                    contentDescription = "Wealth level $clamped",
+                    tint = if (clamped >= 90) Color(0xFFFFF08A) else Color.White,
+                    modifier = Modifier.size(9.5.dp)
+                )
             }
-            Icon(
-                imageVector = emblemIcon,
-                contentDescription = "Level $clamped tier emblem",
-                tint = Color(tier.borderHex),
-                modifier = Modifier.size(12.dp)
-            )
         }
         Text(
-            text = "Lv.$clamped",
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            text = "$clamped",
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
             fontWeight = FontWeight.ExtraBold,
             color = Color.White,
             maxLines = 1
@@ -117,8 +147,153 @@ fun CompactLevelBadge(
 }
 
 /**
+ * Unified Charm Level Badge (Lv.0–Lv.300) earned from receiving gifts/gems.
+ * Glossy gradient pill with circular glowing heart emblem + crisp level number.
+ */
+@Composable
+fun CompactCharmLevelBadge(
+    level: Int,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null
+) {
+    val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+    val tier = LevelProgressionEngine.charmBadgeTierForLevel(clamped)
+    val grad = Brush.horizontalGradient(
+        listOf(Color(tier.startHex), Color(tier.endHex))
+    )
+    val shape = RoundedCornerShape(999.dp)
+    val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
+
+    Row(
+        modifier = modifier
+            .height(18.dp)
+            .clip(shape)
+            .background(grad)
+            .border(
+                width = if (clamped >= 60) 1.dp else 0.7.dp,
+                color = Color(tier.borderHex).copy(alpha = 0.8f),
+                shape = shape
+            )
+            .then(clickMod)
+            .padding(start = 2.dp, end = 6.dp)
+            .testTag("compact_charm_badge_$clamped"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(14.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.25f))
+                .border(0.6.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Favorite,
+                contentDescription = "Charm level $clamped",
+                tint = Color(tier.heartTintHex),
+                modifier = Modifier.size(9.dp)
+            )
+        }
+        Text(
+            text = "$clamped",
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Glowing circular Tier Crest Emblem used in the Upgrade Notification privilege card & modal.
+ */
+@Composable
+fun LevelTierEmblemCircle(
+    level: Int,
+    isCharm: Boolean = false,
+    size: Dp = 36.dp,
+    modifier: Modifier = Modifier
+) {
+    val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+    val colors = if (isCharm) {
+        val t = LevelProgressionEngine.charmBadgeTierForLevel(clamped)
+        Triple(Color(t.startHex), Color(t.endHex), Color(t.borderHex))
+    } else {
+        val t = LevelProgressionEngine.wealthBadgeTierForLevel(clamped)
+        Triple(Color(t.startHex), Color(t.endHex), Color(t.borderHex))
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(Brush.radialGradient(listOf(colors.second, colors.first)))
+            .border(2.dp, colors.third, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isCharm) Icons.Rounded.Favorite else wealthEmblemIconForLevel(clamped),
+            contentDescription = "Level $clamped crest",
+            tint = Color.White,
+            modifier = Modifier.size(size * 0.56f)
+        )
+    }
+}
+
+/**
+ * Per-level-tier Entry Animation glowing ribbon strip shown in My Level preview and Live/Party room joins.
+ */
+@Composable
+fun LevelEntryRibbonStrip(
+    level: Int,
+    displayName: String,
+    suffixText: String = "entered the room",
+    compact: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val clamped = level.coerceIn(0, MAX_CONFIGURABLE_LEVEL)
+    val tier = LevelProgressionEngine.wealthBadgeTierForLevel(clamped)
+    val ribbonGrad = Brush.horizontalGradient(
+        listOf(
+            Color(tier.entryRibbonStartHex).copy(alpha = 0.95f),
+            Color(tier.entryRibbonEndHex).copy(alpha = 0.72f),
+            Color.Transparent
+        )
+    )
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(ribbonGrad)
+            .border(
+                width = 0.8.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(Color(tier.borderHex).copy(alpha = 0.85f), Color.Transparent)
+                ),
+                shape = RoundedCornerShape(999.dp)
+            )
+            .padding(
+                horizontal = if (compact) 6.dp else 10.dp,
+                vertical = if (compact) 3.dp else 5.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CompactLevelBadge(level = clamped)
+        Text(
+            text = if (compact) displayName else "$displayName $suffixText",
+            color = Color.White,
+            fontSize = if (compact) 10.5.sp else 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
  * Compact 22.dp Separate Streaming Level Badge (Level 1–25).
- * Visually distinct from User Level 1–100 (uses live broadcast wave crest & "SLv." prefix).
+ * Visually distinct from User Level (uses live broadcast wave crest & "SLv." prefix).
  */
 @Composable
 fun CompactStreamingLevelBadge(
@@ -134,10 +309,10 @@ fun CompactStreamingLevelBadge(
 
     Row(
         modifier = modifier
-            .height(22.dp)
+            .height(20.dp)
             .clip(shape)
             .background(grad)
-            .border(1.dp, Color(tier.borderHex).copy(alpha = 0.9f), shape)
+            .border(0.9.dp, Color(tier.borderHex).copy(alpha = 0.9f), shape)
             .then(clickMod)
             .padding(horizontal = 6.dp)
             .testTag("compact_streaming_level_badge_$clamped"),
@@ -148,7 +323,7 @@ fun CompactStreamingLevelBadge(
             imageVector = if (clamped >= 21) Icons.Rounded.AutoAwesome else Icons.Rounded.Podcasts,
             contentDescription = "Streaming Level $clamped",
             tint = Color(tier.borderHex),
-            modifier = Modifier.size(12.dp)
+            modifier = Modifier.size(11.dp)
         )
         Text(
             text = "SLv.$clamped",
@@ -162,7 +337,8 @@ fun CompactStreamingLevelBadge(
 }
 
 /**
- * Compact 22.dp Paid VIP Badge (VIP 1–10) — visually and structurally separate from User Level 1–100.
+ * Compact 24.dp Paid VIP Badge (VIP 1–10) with a signature clean white center separator strip —
+ * visually and structurally separate from User Level.
  */
 @Composable
 fun CompactVipTierBadge(
@@ -173,9 +349,9 @@ fun CompactVipTierBadge(
 ) {
     if (vipTier <= 0) return
     val clamped = vipTier.coerceIn(1, 10)
-    val shape = RoundedCornerShape(11.dp)
+    val shape = RoundedCornerShape(12.dp)
     val bgBrush = if (active) {
-        Brush.horizontalGradient(listOf(Color(0xFF2B1900), Color(0xFFB45309), Color(0xFFF59E0B)))
+        Brush.horizontalGradient(listOf(Color(0xFF1F1200), Color(0xFF9A4E06), Color(0xFFF5B724)))
     } else {
         Brush.horizontalGradient(listOf(Color(0xFF334155), Color(0xFF475569)))
     }
@@ -185,23 +361,44 @@ fun CompactVipTierBadge(
             .height(22.dp)
             .clip(shape)
             .background(bgBrush)
-            .border(1.dp, if (active) Color(0xFFFDE047) else Color(0xFF94A3B8), shape)
+            .border(1.dp, if (active) Color(0xFFFFE57F) else Color(0xFF94A3B8), shape)
             .then(clickMod)
-            .padding(horizontal = 6.dp)
+            .padding(horizontal = 7.dp)
             .testTag("compact_vip_badge_$clamped"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Icon(
-            imageVector = Icons.Rounded.WorkspacePremium,
-            contentDescription = "VIP $clamped",
-            tint = if (active) Color(0xFFFDE047) else Color(0xFFCBD5E1),
-            modifier = Modifier.size(12.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.WorkspacePremium,
+                contentDescription = "VIP $clamped",
+                tint = if (active) Color(0xFFFFE885) else Color(0xFFCBD5E1),
+                modifier = Modifier.size(12.dp)
+            )
+            Text(
+                text = "VIP",
+                fontSize = 9.5.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Black,
+                color = Color.White,
+                maxLines = 1
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(1.5.dp)
+                .height(12.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White.copy(alpha = 0.95f))
+                .testTag("vip_badge_white_strip_$clamped")
         )
         Text(
-            text = if (active) "VIP $clamped" else "VIP $clamped (Exp)",
-            fontSize = 10.sp,
-            lineHeight = 12.sp,
+            text = if (active) "T$clamped" else "EXP",
+            fontSize = 9.5.sp,
+            lineHeight = 11.sp,
             fontWeight = FontWeight.ExtraBold,
             color = Color(0xFFFFFBEB),
             maxLines = 1
@@ -210,7 +407,7 @@ fun CompactVipTierBadge(
 }
 
 /**
- * Animated Level-Up celebration banner triggered only after verified completed gifting advances the sender's level.
+ * Animated 3D Rocket Level-Up celebration banner triggered when a user levels up in LALA LIVE.
  */
 @Composable
 fun LevelUpCelebrationOverlay(
@@ -221,7 +418,7 @@ fun LevelUpCelebrationOverlay(
 ) {
     LaunchedEffect(newLevel) {
         if (newLevel != null) {
-            delay(4500L)
+            delay(4800L)
             onDismiss()
         }
     }
@@ -232,17 +429,17 @@ fun LevelUpCelebrationOverlay(
         exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
         modifier = modifier
     ) {
-        val lvl = (newLevel ?: 1).coerceIn(1, 100)
-        val tier = LevelProgressionEngine.badgeTierForLevel(lvl)
+        val lvl = (newLevel ?: 1).coerceIn(1, MAX_CONFIGURABLE_LEVEL)
+        val tier = LevelProgressionEngine.wealthBadgeTierForLevel(lvl)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-                .shadow(12.dp, RoundedCornerShape(18.dp))
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .shadow(16.dp, RoundedCornerShape(20.dp))
                 .testTag("level_up_celebration_banner"),
-            shape = RoundedCornerShape(18.dp),
-            color = Color(0xFF131326),
-            border = BorderStroke(1.2.dp, Color(tier.borderHex))
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFF1A120E),
+            border = BorderStroke(1.3.dp, Color(tier.borderHex))
         ) {
             Row(
                 modifier = Modifier
@@ -250,42 +447,57 @@ fun LevelUpCelebrationOverlay(
                     .background(
                         Brush.horizontalGradient(
                             listOf(
-                                Color(tier.primaryHex).copy(alpha = 0.35f),
-                                Color(0xFF131326),
-                                Color(tier.secondaryHex).copy(alpha = 0.25f)
+                                Color(tier.startHex).copy(alpha = 0.38f),
+                                Color(0xFF211610),
+                                Color(tier.endHex).copy(alpha = 0.28f)
                             )
                         )
                     )
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CompactLevelBadge(
-                    level = lvl,
-                    customArtworkUrl = customBadgeUrls[lvl.toString()]
+                Image(
+                    painter = painterResource(id = R.drawable.img_level_upgrade_rocket_1796229664820),
+                    contentDescription = "Level Up Rocket",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, Color(0xFFFDE68A), RoundedCornerShape(12.dp))
                 )
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "LEVEL UP!",
+                            color = Color(0xFFFFE58F),
+                            fontWeight = FontWeight.Black,
+                            fontSize = 13.sp
+                        )
+                        CompactLevelBadge(
+                            level = lvl,
+                            customArtworkUrl = customBadgeUrls[lvl.toString()]
+                        )
+                    }
                     Text(
-                        text = "LEVEL UP! Welcome to Level $lvl",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = "${LevelProgressionEngine.badgeTitleForLevel(lvl)} badge unlocked",
-                        color = Color(0xFFD8DDF0),
-                        fontSize = 11.sp
+                        text = "A higher level will make you cooler in LALA LIVE",
+                        color = Color(0xFFF3E8D2),
+                        fontSize = 11.sp,
+                        maxLines = 2
                     )
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Dismiss level up banner",
-                        tint = Color.White.copy(alpha = 0.8f),
-                        modifier = Modifier.size(18.dp)
+                        tint = Color.White.copy(alpha = 0.85f),
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }

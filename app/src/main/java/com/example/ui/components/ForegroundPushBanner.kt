@@ -67,6 +67,9 @@ fun ForegroundPushBanner(
             LalaNotificationType.MESSAGE -> Color(0xFF60A5FA)
             LalaNotificationType.GIFT -> LalaLuxuryColors.GoldBright
             LalaNotificationType.HOST_LIVE -> Color(0xFFF472B6)
+            LalaNotificationType.FOLLOWER -> Color(0xFFFBBF24)
+            LalaNotificationType.ROOM_INVITE -> Color(0xFF38BDF8)
+            LalaNotificationType.VIP -> Color(0xFFF59E0B)
             LalaNotificationType.SYSTEM -> Color(0xFFC084FC)
         }
         val icon = when (item.type) {
@@ -74,6 +77,9 @@ fun ForegroundPushBanner(
             LalaNotificationType.MESSAGE -> Icons.Default.ChatBubble
             LalaNotificationType.GIFT -> Icons.Default.CardGiftcard
             LalaNotificationType.HOST_LIVE -> Icons.Default.LiveTv
+            LalaNotificationType.FOLLOWER -> Icons.Default.PersonAdd
+            LalaNotificationType.ROOM_INVITE -> Icons.Default.RecordVoiceOver
+            LalaNotificationType.VIP -> Icons.Default.WorkspacePremium
             LalaNotificationType.SYSTEM -> Icons.Default.NotificationsActive
         }
 

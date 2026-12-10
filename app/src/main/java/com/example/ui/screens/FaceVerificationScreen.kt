@@ -12,16 +12,18 @@ import android.os.Build
 import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import java.util.Date
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -115,7 +117,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.UserProfile
 import com.example.data.faceverification.FaceBiometricCryptoEngine
+import com.example.data.faceverification.FaceFrameQualityAnalyzer
 import com.example.data.faceverification.FaceRequestType
+import com.example.data.faceverification.FaceVerificationPolicy
 import com.example.data.faceverification.FaceVerificationRequest
 import com.example.data.faceverification.FaceVerificationStatus
 import com.example.data.faceverification.LivenessChallenge
@@ -125,6 +129,8 @@ import com.example.ui.components.FaceVerificationStatusChip
 import com.example.viewmodel.FaceVerificationUiState
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 private val ScannerBgTop = Color(0xFF070C18)
@@ -137,18 +143,16 @@ private val ScannerGold = Color(0xFFD4AF37)
 
 private enum class FaceVerifyStep {
     OVERVIEW,
-    UPLOAD_PHOTO,
     LIVE_SCAN,
     RESULT
 }
 
 /**
- * Advanced AI-Based Face Verification & Identity Protection Screen.
- * - Step 1: Upload a real profile photograph via zero-permission Android Photo Picker.
- * - Step 2: Live front-camera CameraX scan with biometric HUD reticle & 2-frame liveness challenge.
- * - Step 3: Real-time AI comparison (Firebase AI Logic `gemini-3.8-flash`) + global One Face – One Account check.
- * - Automatically activates `Face Verified` status & Blue Tick badge on clean first-time verification.
- * - Routes face replacements, blocked accounts, and duplicate appeals directly to the CEO Admin Panel.
+ * Camera-Only AI Face Verification & Anti-Spoof Liveness Screen.
+ * - Step 1: Consent & Policy Overview (NO gallery upload allowed to prevent spoofing).
+ * - Step 2: Live front-camera CameraX scan with real-time lighting/sharpness/glare ring +
+ *           2-frame active liveness challenge (Neutral + Blink & Slight Head Turn).
+ * - Step 3: Dual-model AI anti-spoof + two-threshold duplicate detection + device cap enforcement.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -156,24 +160,29 @@ fun FaceVerificationScreen(
     profile: UserProfile?,
     uiState: FaceVerificationUiState,
     myRequests: List<FaceVerificationRequest>,
+    facePolicy: FaceVerificationPolicy = FaceVerificationPolicy(),
+    roleContext: String = "account",
+    mandatoryNotice: String? = null,
     onSubmitVerification: (
         profile: UserProfile,
         profilePhotoUri: Uri?,
-        profilePhotoBitmap: Bitmap,
+        profilePhotoBitmap: Bitmap?,
         liveNeutralBitmap: Bitmap,
         liveChallengeBitmap: Bitmap,
         challenge: LivenessChallenge,
         isReplacementIntent: Boolean,
-        appealReason: String
+        appealReason: String,
+        policy: FaceVerificationPolicy,
+        roleContext: String
     ) -> Unit,
     onSubmitDuplicateAppeal: (requestId: String, appealReason: String) -> Unit,
     onResetUiState: () -> Unit,
+    onCancelVerification: () -> Unit = onResetUiState,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val currentStatus = FaceVerificationStatus.fromCode(profile?.faceVerificationStatus)
     val isCurrentlyVerified = profile?.hasActiveBlueTick() == true
 
@@ -183,15 +192,10 @@ fun FaceVerificationScreen(
     var replacementReason by remember { mutableStateOf("") }
     var appealReason by remember { mutableStateOf("") }
 
-    var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
-    var pickedPhotoBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var photoDecodeError by remember { mutableStateOf<String?>(null) }
-    var decodingPickedPhoto by remember { mutableStateOf(false) }
-
-    val challenge = remember { LivenessChallenge.entries.random() }
+    val challenge = remember { LivenessChallenge.BLINK_AND_TURN }
     var liveNeutralBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var liveChallengeBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var scanStage by remember { mutableIntStateOf(0) } // 0 = neutral frame, 1 = challenge frame
+    var scanStage by remember { mutableIntStateOf(0) } // 0 = neutral frame, 1 = blink & head-turn liveness frame
     var capturingFrame by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
 
@@ -206,35 +210,9 @@ fun FaceVerificationScreen(
     ) { granted ->
         hasCameraPermission = granted
         if (!granted) {
-            cameraError = "Camera permission is required for live face verification and liveness detection."
+            cameraError = "Camera permission is required for live face verification and anti-spoof liveness detection."
         } else {
             cameraError = null
-        }
-    }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            pickedPhotoUri = uri
-            photoDecodeError = null
-            decodingPickedPhoto = true
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                val decoded = com.example.core.SafeBitmapLoader.decodeSoftwareBitmapFromUri(
-                    context = context,
-                    uri = uri,
-                    maxEdgePx = 960
-                )
-                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    decodingPickedPhoto = false
-                    if (decoded != null) {
-                        pickedPhotoBitmap = decoded
-                        photoDecodeError = null
-                    } else {
-                        photoDecodeError = "Could not load selected photograph. Please pick a clear JPG or PNG photo."
-                    }
-                }
-            }
         }
     }
 
@@ -317,6 +295,37 @@ fun FaceVerificationScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    // Optional Mandatory Gate Notice (Account-Wide / Host / Agent / Live)
+                    if (!mandatoryNotice.isNullOrBlank() && !isCurrentlyVerified) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = ScannerGold.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, ScannerGold.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        Icons.Default.Security,
+                                        contentDescription = null,
+                                        tint = ScannerGold,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Text(
+                                        text = mandatoryNotice,
+                                        color = Color(0xFFFDE68A),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Identity Status Header Card
                     item {
                         IdentityStatusHeaderCard(
@@ -344,13 +353,27 @@ fun FaceVerificationScreen(
                                     onReplacementReasonChanged = { replacementReason = it },
                                     onStartFirstRegistration = {
                                         isReplacementMode = false
+                                        liveNeutralBitmap = null
+                                        liveChallengeBitmap = null
+                                        scanStage = 0
+                                        cameraError = null
                                         onResetUiState()
-                                        step = FaceVerifyStep.UPLOAD_PHOTO
+                                        if (!hasCameraPermission) {
+                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                        step = FaceVerifyStep.LIVE_SCAN
                                     },
                                     onStartReplacementRequest = {
                                         isReplacementMode = true
+                                        liveNeutralBitmap = null
+                                        liveChallengeBitmap = null
+                                        scanStage = 0
+                                        cameraError = null
                                         onResetUiState()
-                                        step = FaceVerifyStep.UPLOAD_PHOTO
+                                        if (!hasCameraPermission) {
+                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                        step = FaceVerifyStep.LIVE_SCAN
                                     }
                                 )
                             }
@@ -371,32 +394,6 @@ fun FaceVerificationScreen(
                             }
                         }
 
-                        FaceVerifyStep.UPLOAD_PHOTO -> {
-                            item {
-                                UploadProfilePhotoStepCard(
-                                    pickedPhotoBitmap = pickedPhotoBitmap,
-                                    photoDecodeError = photoDecodeError,
-                                    isReplacementMode = isReplacementMode,
-                                    onPickPhoto = {
-                                        photoPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    onProceedToLiveScan = {
-                                        liveNeutralBitmap = null
-                                        liveChallengeBitmap = null
-                                        scanStage = 0
-                                        cameraError = null
-                                        if (!hasCameraPermission) {
-                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                        }
-                                        step = FaceVerifyStep.LIVE_SCAN
-                                    },
-                                    onBackStep = { step = FaceVerifyStep.OVERVIEW }
-                                )
-                            }
-                        }
-
                         FaceVerifyStep.LIVE_SCAN -> {
                             item {
                                 LiveFaceScanStepCard(
@@ -404,6 +401,7 @@ fun FaceVerificationScreen(
                                     cameraError = cameraError,
                                     scanStage = scanStage,
                                     challenge = challenge,
+                                    minQuality = facePolicy.minQuality,
                                     capturingFrame = capturingFrame,
                                     liveNeutralBitmap = liveNeutralBitmap,
                                     liveChallengeBitmap = liveChallengeBitmap,
@@ -421,19 +419,22 @@ fun FaceVerificationScreen(
                                         liveChallengeBitmap = bmp
                                         capturingFrame = false
                                         val me = profile
-                                        val profBmp = pickedPhotoBitmap
                                         val neutralBmp = liveNeutralBitmap
-                                        if (me != null && profBmp != null && neutralBmp != null) {
+                                        if (me != null && neutralBmp != null) {
                                             onSubmitVerification(
                                                 me,
-                                                pickedPhotoUri,
-                                                profBmp,
+                                                null,
+                                                null,
                                                 neutralBmp,
                                                 bmp,
                                                 challenge,
                                                 isReplacementMode,
-                                                replacementReason
+                                                replacementReason,
+                                                facePolicy,
+                                                roleContext
                                             )
+                                        } else {
+                                            cameraError = "First scan frame missing. Please retake the scan."
                                         }
                                     },
                                     onRetake = {
@@ -442,7 +443,7 @@ fun FaceVerificationScreen(
                                         scanStage = 0
                                         cameraError = null
                                     },
-                                    onBackToPhoto = { step = FaceVerifyStep.UPLOAD_PHOTO }
+                                    onBackToOverview = { step = FaceVerifyStep.OVERVIEW }
                                 )
                             }
                         }
@@ -456,16 +457,19 @@ fun FaceVerificationScreen(
                                     onSubmitDuplicateAppeal = { reqId ->
                                         onSubmitDuplicateAppeal(reqId, appealReason)
                                     },
+                                    onCancelProcessing = {
+                                        onCancelVerification()
+                                        liveNeutralBitmap = null
+                                        liveChallengeBitmap = null
+                                        scanStage = 0
+                                        step = FaceVerifyStep.LIVE_SCAN
+                                    },
                                     onRetryScan = {
                                         onResetUiState()
                                         liveNeutralBitmap = null
                                         liveChallengeBitmap = null
                                         scanStage = 0
                                         step = FaceVerifyStep.LIVE_SCAN
-                                    },
-                                    onChangePhoto = {
-                                        onResetUiState()
-                                        step = FaceVerifyStep.UPLOAD_PHOTO
                                     },
                                     onDone = {
                                         onResetUiState()
@@ -559,10 +563,9 @@ private fun IdentityStatusHeaderCard(
 @Composable
 private fun VerificationStepProgressBar(activeStep: FaceVerifyStep) {
     val steps = listOf(
-        FaceVerifyStep.OVERVIEW to "1. Policy",
-        FaceVerifyStep.UPLOAD_PHOTO to "2. Real Photo",
-        FaceVerifyStep.LIVE_SCAN to "3. Live Scan",
-        FaceVerifyStep.RESULT to "4. Verified"
+        FaceVerifyStep.OVERVIEW to "1. Consent",
+        FaceVerifyStep.LIVE_SCAN to "2. Live Liveness",
+        FaceVerifyStep.RESULT to "3. Verified"
     )
     val currentIdx = steps.indexOfFirst { it.first == activeStep }.coerceAtLeast(0)
     Row(
@@ -665,14 +668,14 @@ private fun OverviewConsentCard(
 
             // Security Policy Highlights
             SecurityRuleRow(
-                icon = Icons.Default.PhotoLibrary,
-                title = "1. Real Profile Photo + Live Camera Scan",
-                desc = "AI compares your uploaded real photograph with a real-time liveness scan to block fake photos or video replays."
+                icon = Icons.Default.CameraAlt,
+                title = "1. Live Front Camera Only (No Gallery Uploads)",
+                desc = "Real-time lighting, sharpness, blink & head-turn checks block screenshots, printed photos, and video replays."
             )
             SecurityRuleRow(
                 icon = Icons.Default.Lock,
                 title = "2. Strict One Face – One Account Policy",
-                desc = "Each person's face can only be registered with one account globally across LALA LIVE, regardless of Gmail or phone."
+                desc = "Each person's face is verified against global duplicate & device caps across LALA LIVE."
             )
             SecurityRuleRow(
                 icon = Icons.Default.Security,
@@ -841,150 +844,12 @@ private fun SecurityRuleRow(
 }
 
 @Composable
-private fun UploadProfilePhotoStepCard(
-    pickedPhotoBitmap: Bitmap?,
-    photoDecodeError: String?,
-    isReplacementMode: Boolean,
-    onPickPhoto: () -> Unit,
-    onProceedToLiveScan: () -> Unit,
-    onBackStep: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = ScannerCard,
-        border = BorderStroke(1.dp, ScannerBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = if (isReplacementMode) "Step 1: Upload New Real Photo" else "Step 1: Upload Your Real Profile Photo",
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.ExtraBold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = "Upload a clear, unedited front-facing photo of your real face. Avoid heavy filters, sunglasses, or group photos.",
-                color = Color(0xFF94A3B8),
-                fontSize = 12.sp,
-                textAlign = TextAlign.Center
-            )
-
-            Box(
-                modifier = Modifier
-                    .size(176.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF0A1222))
-                    .border(
-                        width = 2.5.dp,
-                        brush = Brush.linearGradient(listOf(ScannerCyan, ScannerBlue)),
-                        shape = CircleShape
-                    )
-                    .clickable(onClick = onPickPhoto)
-                    .testTag("face_upload_photo_preview"),
-                contentAlignment = Alignment.Center
-            ) {
-                if (pickedPhotoBitmap != null) {
-                    Image(
-                        bitmap = pickedPhotoBitmap.asImageBitmap(),
-                        contentDescription = "Selected Profile Photograph",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PhotoLibrary,
-                            contentDescription = "Select Real Profile Photo",
-                            tint = ScannerCyan,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Text(
-                            text = "Tap to Upload Photo",
-                            color = ScannerCyan,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-
-            if (!photoDecodeError.isNullOrBlank()) {
-                Text(
-                    text = photoDecodeError,
-                    color = FaceVerificationPalette.DangerRed,
-                    fontSize = 12.sp,
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            OutlinedButton(
-                onClick = onPickPhoto,
-                border = BorderStroke(1.dp, ScannerCyan.copy(alpha = 0.7f)),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("face_choose_photo_btn")
-            ) {
-                Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = ScannerCyan, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (pickedPhotoBitmap != null) "Change Profile Photo" else "Select Real Profile Photo",
-                    color = ScannerCyan,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onBackStep,
-                    border = BorderStroke(1.dp, ScannerBorder),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(0.4f)
-                        .height(50.dp)
-                ) {
-                    Text("Back", color = Color(0xFFCBD5E1))
-                }
-                Button(
-                    onClick = onProceedToLiveScan,
-                    enabled = pickedPhotoBitmap != null,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ScannerBlue,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(0.6f)
-                        .height(50.dp)
-                        .testTag("face_continue_to_live_scan_btn")
-                ) {
-                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Next: Live Scan", fontWeight = FontWeight.ExtraBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun LiveFaceScanStepCard(
     hasCameraPermission: Boolean,
     cameraError: String?,
     scanStage: Int,
     challenge: LivenessChallenge,
+    minQuality: Double,
     capturingFrame: Boolean,
     liveNeutralBitmap: Bitmap?,
     liveChallengeBitmap: Bitmap?,
@@ -994,11 +859,12 @@ private fun LiveFaceScanStepCard(
     onCapturedNeutral: (Bitmap) -> Unit,
     onCapturedChallenge: (Bitmap) -> Unit,
     onRetake: () -> Unit,
-    onBackToPhoto: () -> Unit
+    onBackToOverview: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var liveQualityReport by remember { mutableStateOf<FaceFrameQualityAnalyzer.FrameQualityReport?>(null) }
 
     val scanAnim = rememberInfiniteTransition(label = "biometric_scan_line")
     val scanLineY by scanAnim.animateFloat(
@@ -1010,6 +876,13 @@ private fun LiveFaceScanStepCard(
         ),
         label = "scan_line_y"
     )
+
+    val hudColor = when {
+        liveQualityReport == null -> if (scanStage == 0) ScannerCyan else ScannerGold
+        liveQualityReport?.isAcceptable == true -> FaceVerificationPalette.EmeraldOk
+        liveQualityReport?.outcomeCode == "too_dark" -> FaceVerificationPalette.DangerRed
+        else -> FaceVerificationPalette.WarningAmber
+    }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -1023,7 +896,7 @@ private fun LiveFaceScanStepCard(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = if (scanStage == 0) "Live Scan 1 of 2 — Neutral Face" else "Live Scan 2 of 2 — Liveness Challenge",
+                text = if (scanStage == 0) "Live Scan 1 of 2 — Neutral Face" else "Live Scan 2 of 2 — Active Liveness",
                 color = Color.White,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.ExtraBold
@@ -1039,7 +912,7 @@ private fun LiveFaceScanStepCard(
                     text = if (scanStage == 0) {
                         "Center your real face inside the oval, look straight ahead in good lighting, and tap Capture."
                     } else {
-                        "Liveness Challenge: ${challenge.instruction}, then tap Complete Verification."
+                        "Active Liveness Challenge: ${challenge.instruction}, then tap Complete Verification."
                     },
                     color = if (scanStage == 0) Color(0xFFBAE6FD) else Color(0xFFFDE68A),
                     fontSize = 12.5.sp,
@@ -1087,17 +960,20 @@ private fun LiveFaceScanStepCard(
                     }
                 }
             } else {
-                // Live CameraX Preview with Biometric Oval Reticle & Animated Scan Beam
+                // Live CameraX Preview + Real-Time Quality ImageAnalysis + Biometric Oval Reticle
                 val previewView = remember(context) {
                     PreviewView(context).apply {
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                     }
                 }
 
-                DisposableEffect(lifecycleOwner, previewView) {
+                DisposableEffect(lifecycleOwner, previewView, minQuality) {
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                     var boundProvider: ProcessCameraProvider? = null
-                    val executor = ContextCompat.getMainExecutor(context)
+                    val mainExecutor = ContextCompat.getMainExecutor(context)
+                    val analysisExecutor = Executors.newSingleThreadExecutor()
+                    val lastAnalyzedMs = AtomicLong(0L)
+
                     cameraProviderFuture.addListener({
                         runCatching {
                             val provider = cameraProviderFuture.get()
@@ -1116,25 +992,55 @@ private fun LiveFaceScanStepCard(
                             val capture = ImageCapture.Builder()
                                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                                 .setResolutionSelector(resolutionSelector)
-                                .setJpegQuality(82)
+                                .setJpegQuality(85)
                                 .build()
+                            val analysis = ImageAnalysis.Builder()
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build().also { analyzer ->
+                                    analyzer.setAnalyzer(analysisExecutor) { image ->
+                                        try {
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastAnalyzedMs.get() >= 350L) {
+                                                lastAnalyzedMs.set(now)
+                                                val yPlane = image.planes.firstOrNull()
+                                                if (yPlane != null) {
+                                                    val report = FaceFrameQualityAnalyzer.analyzeYPlane(
+                                                        yBuffer = yPlane.buffer,
+                                                        rowStride = yPlane.rowStride,
+                                                        pixelStride = yPlane.pixelStride,
+                                                        width = image.width,
+                                                        height = image.height,
+                                                        minQuality = minQuality
+                                                    )
+                                                    mainExecutor.execute {
+                                                        liveQualityReport = report
+                                                    }
+                                                }
+                                            }
+                                        } catch (_: Throwable) {
+                                        } finally {
+                                            runCatching { image.close() }
+                                        }
+                                    }
+                                }
                             val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
                                 CameraSelector.DEFAULT_FRONT_CAMERA
                             } else {
                                 CameraSelector.DEFAULT_BACK_CAMERA
                             }
                             provider.unbindAll()
-                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
+                            provider.bindToLifecycle(lifecycleOwner, selector, preview, capture, analysis)
                             imageCapture = capture
                             onCameraError(null)
                         }.onFailure { err ->
                             Log.e("FaceScanCamera", "CameraX bind failed", err)
                             onCameraError("Could not start live camera: ${err.message}")
                         }
-                    }, executor)
+                    }, mainExecutor)
 
                     onDispose {
                         runCatching { boundProvider?.unbindAll() }
+                        runCatching { analysisExecutor.shutdown() }
                         imageCapture = null
                     }
                 }
@@ -1145,7 +1051,7 @@ private fun LiveFaceScanStepCard(
                         .aspectRatio(0.82f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(Color.Black)
-                        .border(2.dp, if (scanStage == 0) ScannerCyan else ScannerGold, RoundedCornerShape(20.dp))
+                        .border(2.5.dp, hudColor, RoundedCornerShape(20.dp))
                         .testTag("face_live_camera_viewport")
                 ) {
                     AndroidView(
@@ -1159,22 +1065,18 @@ private fun LiveFaceScanStepCard(
                         val ovalH = size.height * 0.68f
                         val left = (size.width - ovalW) / 2f
                         val top = (size.height - ovalH) / 2f
-                        val hudColor = if (scanStage == 0) ScannerCyan else ScannerGold
 
-                        // Subtle dark vignette frame
                         drawRoundRect(
-                            color = Color.Black.copy(alpha = 0.25f),
+                            color = Color.Black.copy(alpha = 0.24f),
                             size = size,
                             cornerRadius = CornerRadius(20f, 20f)
                         )
-                        // Oval face guide
                         drawOval(
                             color = hudColor,
                             topLeft = Offset(left, top),
                             size = Size(ovalW, ovalH),
                             style = Stroke(width = 4.dp.toPx())
                         )
-                        // Animated horizontal biometric laser scan line inside the oval
                         val beamY = top + (ovalH * scanLineY)
                         drawLine(
                             brush = Brush.horizontalGradient(
@@ -1188,7 +1090,7 @@ private fun LiveFaceScanStepCard(
                         )
                     }
 
-                    // Live stage indicator pill at top
+                    // Top live stage indicator pill
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = Color.Black.copy(alpha = 0.68f),
@@ -1197,12 +1099,34 @@ private fun LiveFaceScanStepCard(
                             .padding(top = 10.dp)
                     ) {
                         Text(
-                            text = if (scanStage == 0) "● NEUTRAL FRAME" else "● LIVENESS CHECK",
+                            text = if (scanStage == 0) "● NEUTRAL FRAME" else "● BLINK & HEAD-TURN CHECK",
                             color = if (scanStage == 0) ScannerCyan else ScannerGold,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
+                    }
+
+                    // Bottom real-time on-device quality guidance pill
+                    liveQualityReport?.let { report ->
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Black.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, hudColor.copy(alpha = 0.75f)),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 10.dp, start = 12.dp, end = 12.dp)
+                        ) {
+                            Text(
+                                text = "${if (report.isAcceptable) "✓" else "!"} ${report.guidance} (${(report.qualityScore * 100).roundToInt()}%)",
+                                color = if (report.isAcceptable) FaceVerificationPalette.EmeraldOk else Color(0xFFFDE68A),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            )
+                        }
                     }
 
                     if (capturingFrame) {
@@ -1275,7 +1199,7 @@ private fun LiveFaceScanStepCard(
                     onCapturingChanged(true)
                     onCameraError(null)
                     val mainExecutor = ContextCompat.getMainExecutor(context)
-                    val bgExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+                    val bgExecutor = Executors.newSingleThreadExecutor()
                     cap.takePicture(
                         bgExecutor,
                         object : ImageCapture.OnImageCapturedCallback() {
@@ -1283,7 +1207,7 @@ private fun LiveFaceScanStepCard(
                                 val bmp = try {
                                     com.example.core.SafeBitmapLoader.imageProxyToSafeDownscaledBitmap(
                                         image = image,
-                                        maxEdgePx = 960
+                                        maxEdgePx = 640
                                     )
                                 } finally {
                                     runCatching { image.close() }
@@ -1338,11 +1262,11 @@ private fun LiveFaceScanStepCard(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
-                    onClick = onBackToPhoto,
+                    onClick = onBackToOverview,
                     border = BorderStroke(1.dp, ScannerBorder),
                     modifier = Modifier.weight(1f).height(46.dp)
                 ) {
-                    Text("Change Photo", color = Color(0xFFCBD5E1), fontSize = 12.sp)
+                    Text("Back", color = Color(0xFFCBD5E1), fontSize = 12.sp)
                 }
                 OutlinedButton(
                     onClick = onRetake,
@@ -1364,8 +1288,8 @@ private fun VerificationResultCard(
     appealReason: String,
     onAppealReasonChange: (String) -> Unit,
     onSubmitDuplicateAppeal: (String) -> Unit,
+    onCancelProcessing: () -> Unit,
     onRetryScan: () -> Unit,
-    onChangePhoto: () -> Unit,
     onDone: () -> Unit
 ) {
     Surface(
@@ -1383,6 +1307,13 @@ private fun VerificationResultCard(
         ) {
             when (uiState) {
                 is FaceVerificationUiState.Processing -> {
+                    var elapsedSeconds by remember(uiState.startedAtMillis) { mutableIntStateOf(0) }
+                    LaunchedEffect(uiState.startedAtMillis) {
+                        while (true) {
+                            elapsedSeconds = ((System.currentTimeMillis() - uiState.startedAtMillis) / 1000L).toInt().coerceAtLeast(0)
+                            kotlinx.coroutines.delay(1000L)
+                        }
+                    }
                     CircularProgressIndicator(
                         color = ScannerCyan,
                         strokeWidth = 4.dp,
@@ -1392,15 +1323,44 @@ private fun VerificationResultCard(
                         statusCode = FaceVerificationStatus.PROCESSING.code,
                         darkSurface = true
                     )
+                    val fraction = (uiState.stepIndex.toFloat() / uiState.totalSteps.coerceAtLeast(1).toFloat()).coerceIn(0.1f, 1f)
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = ScannerCyan,
+                        trackColor = Color(0xFF1E293B),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                    )
                     Text(
                         text = uiState.stepLabel,
                         color = Color(0xFFCBD5E1),
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
+                    Text(
+                        text = "Elapsed: ${elapsedSeconds}s • Auto-timeout guard active",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp
+                    )
+                    OutlinedButton(
+                        onClick = onCancelProcessing,
+                        border = BorderStroke(1.dp, FaceVerificationPalette.DangerRed.copy(alpha = 0.65f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .testTag("face_cancel_processing_btn")
+                    ) {
+                        Text("Cancel & Retake Scan", color = Color(0xFFFCA5A5), fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 is FaceVerificationUiState.VerifiedSuccess -> {
+                    val verifiedTimeStr = remember(uiState.verifiedAtMillis) {
+                        SimpleDateFormat("MMM dd, yyyy • HH:mm", Locale.US).format(Date(uiState.verifiedAtMillis))
+                    }
                     Box(
                         modifier = Modifier
                             .size(72.dp)
@@ -1416,10 +1376,11 @@ private fun VerificationResultCard(
                         )
                     }
                     Text(
-                        text = "Face Verified!",
+                        text = "Verified",
                         color = Color.White,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.testTag("face_verified_final_title")
                     )
                     BlueTickBadge(
                         blueTickVerified = true,
@@ -1428,11 +1389,19 @@ private fun VerificationResultCard(
                         size = 18.dp
                     )
                     Text(
-                        text = "Your Blue Tick verification badge is now active on your profile and User ID.",
+                        text = "Your Face Identification is now unlocked and your Blue Tick badge is active on your account.",
                         color = Color(0xFFBAE6FD),
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
+                    if (uiState.verificationId.isNotBlank()) {
+                        Text(
+                            text = "Verification ID: ${uiState.verificationId} • $verifiedTimeStr",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1600,24 +1569,18 @@ private fun VerificationResultCard(
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Button(
+                        onClick = onRetryScan,
+                        colors = ButtonDefaults.buttonColors(containerColor = ScannerBlue),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("face_retry_live_scan_btn")
                     ) {
-                        OutlinedButton(
-                            onClick = onChangePhoto,
-                            border = BorderStroke(1.dp, ScannerBorder),
-                            modifier = Modifier.weight(1f).height(48.dp)
-                        ) {
-                            Text("Change Photo", color = Color(0xFFCBD5E1))
-                        }
-                        Button(
-                            onClick = onRetryScan,
-                            colors = ButtonDefaults.buttonColors(containerColor = ScannerBlue),
-                            modifier = Modifier.weight(1f).height(48.dp)
-                        ) {
-                            Text("Retake Live Scan", fontWeight = FontWeight.Bold)
-                        }
+                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Retake Live Scan", fontWeight = FontWeight.Bold)
                     }
                 }
 

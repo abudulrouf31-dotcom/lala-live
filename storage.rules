@@ -113,8 +113,11 @@ service firebase.storage {
       return request.resource != null &&
         request.resource.size > 0 &&
         request.resource.size <= maxSizeBytes &&
-        request.resource.contentType != null &&
-        request.resource.contentType.matches('^image/(png|gif|webp|jpeg|jpg)$');
+        request.resource.contentType != null && (
+          request.resource.contentType.matches('^image/(png|gif|webp|jpeg|jpg)$') ||
+          request.resource.contentType.matches('^video/(mp4|webm)$') ||
+          request.resource.contentType.matches('^application/(json|octet-stream)$')
+        );
     }
 
     // 9. Official Custom Badge Artwork: official/badges/{fileName}
@@ -124,31 +127,31 @@ service firebase.storage {
       allow delete: if isCeo();
     }
 
-    // 10. Official Custom Frame Artwork (PNG/GIF/WebP): official/frames/{fileName}
+    // 10. Official Custom Frame Artwork (PNG/GIF/WebP/Lottie/SVGA/MP4): official/frames/{fileName}
     match /official/frames/{fileName} {
       allow read: if isSignedIn();
-      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow create, update: if isCeo() && isValidVirtualItemUpload(15 * 1024 * 1024);
       allow delete: if isCeo();
     }
 
-    // 11. Official Custom Entry Animations (PNG/GIF/WebP): official/entries/{fileName}
+    // 11. Official Custom Entry Animations (PNG/GIF/WebP/Lottie/SVGA/MP4): official/entries/{fileName}
     match /official/entries/{fileName} {
       allow read: if isSignedIn();
-      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow create, update: if isCeo() && isValidVirtualItemUpload(15 * 1024 * 1024);
       allow delete: if isCeo();
     }
 
-    // 12. Official Custom Special Effects (PNG/GIF/WebP): official/effects/{fileName}
+    // 12. Official Custom Special Effects (PNG/GIF/WebP/Lottie/SVGA/MP4): official/effects/{fileName}
     match /official/effects/{fileName} {
       allow read: if isSignedIn();
-      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow create, update: if isCeo() && isValidVirtualItemUpload(15 * 1024 * 1024);
       allow delete: if isCeo();
     }
 
     // 13. Official Dynamic Virtual Store Assets: official/virtual_items/{fileName}
     match /official/virtual_items/{fileName} {
       allow read: if isSignedIn();
-      allow create, update: if isCeo() && isValidVirtualItemUpload(10 * 1024 * 1024);
+      allow create, update: if isCeo() && isValidVirtualItemUpload(15 * 1024 * 1024);
       allow delete: if isCeo();
     }
 

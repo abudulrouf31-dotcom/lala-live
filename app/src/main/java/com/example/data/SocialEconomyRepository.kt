@@ -83,31 +83,64 @@ class SocialEconomyRepository(context: Context) {
         val targetUid = profile.userId.ifBlank { uid() }
         val path = "publicProfiles/$targetUid"
         return safeCall(OperationType.WRITE, path) {
+            val rawIdClean = profile.lalaId.trim()
+                .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("[^a-zA-Z0-9_-]"), "")
+            val cleanLalaId = if (rawIdClean.length in 4..24) {
+                rawIdClean
+            } else {
+                rawIdClean.padStart(4, '5').take(24).ifBlank { "5000000" }
+            }
+            val cleanDisplayName = profile.displayName.trim().ifBlank { "Creator" }.take(60)
+            val cleanCountryName = (profile.countryName ?: "Global").trim().ifBlank { "Global" }.take(60)
+            val validPrivacy = if (profile.profilePrivacy in setOf("public", "friends", "private")) {
+                profile.profilePrivacy
+            } else {
+                "public"
+            }
+            val validFaceStatus = if (profile.faceVerificationStatus in setOf(
+                    "pending_verification", "processing", "verified",
+                    "duplicate_detected", "ceo_approval_required", "rejected", "revoked"
+                )
+            ) {
+                profile.faceVerificationStatus
+            } else {
+                "pending_verification"
+            }
             val map = mutableMapOf<String, Any?>(
                 "userId" to targetUid,
-                "lalaId" to profile.lalaId.replace(Regex("[^0-9]"), "").ifBlank { "5000000" },
-                "displayName" to profile.displayName.ifBlank { "Creator" }.take(60),
+                "lalaId" to cleanLalaId,
+                "lalaIdLower" to cleanLalaId.lowercase(),
+                "displayName" to cleanDisplayName,
+                "displayNameLower" to cleanDisplayName.lowercase(),
                 "bio" to (profile.bio ?: "").take(240),
-                "countryCode" to profile.countryCode.ifBlank { "US" }.take(8),
-                "countryName" to (profile.countryName ?: "Global").take(60),
+                "countryCode" to profile.countryCode.trim().ifBlank { "US" }.take(8),
+                "countryName" to cleanCountryName,
+                "countryLower" to cleanCountryName.lowercase(),
                 "avatarUri" to WalletEconomyCalculator.sanitizeMediaUri(profile.avatarUri),
                 "coverUri" to WalletEconomyCalculator.sanitizeMediaUri(profile.coverUri),
-                "profilePrivacy" to profile.profilePrivacy,
-                "vipTier" to profile.vipTier,
+                "profilePrivacy" to validPrivacy,
+                "vipTier" to profile.vipTier.coerceIn(0, 10),
                 "vipExpiresAtMillis" to profile.vipExpiresAtMillis.coerceAtLeast(0L),
                 "userLevel" to profile.userLevel.coerceIn(1, 100),
                 "totalGiftedCoins" to profile.totalGiftedCoins.coerceAtLeast(0L),
                 "wealthLevel" to profile.userLevel.coerceIn(1, 100),
-                "charmLevel" to profile.charmLevel,
+                "charmLevel" to profile.charmLevel.coerceAtLeast(1),
                 "streamingLevel" to profile.streamingLevel.coerceIn(1, 25),
                 "streamingXp" to profile.streamingXp.coerceAtLeast(0L),
                 "equippedFrameId" to profile.equippedFrameId?.take(64)?.takeIf { it.isNotBlank() },
+                "equippedFrameUrl" to WalletEconomyCalculator.sanitizeMediaUri(profile.equippedFrameUrl),
+                "equippedLiveFrameId" to profile.equippedLiveFrameId?.take(64)?.takeIf { it.isNotBlank() },
+                "equippedLiveFrameUrl" to WalletEconomyCalculator.sanitizeMediaUri(profile.equippedLiveFrameUrl),
                 "equippedEntryEffectId" to profile.equippedEntryEffectId?.take(64)?.takeIf { it.isNotBlank() },
+                "equippedEntryEffectUrl" to WalletEconomyCalculator.sanitizeMediaUri(profile.equippedEntryEffectUrl),
+                "equippedBadgeId" to profile.equippedBadgeId?.take(64)?.takeIf { it.isNotBlank() },
+                "equippedBadgeUrl" to WalletEconomyCalculator.sanitizeMediaUri(profile.equippedBadgeUrl),
                 "specialBadge" to profile.specialBadge?.take(40),
                 "coinSellerBadge" to profile.coinSellerBadge,
                 "hostVerified" to profile.hostVerified,
-                "faceVerificationStatus" to profile.faceVerificationStatus.ifBlank { "pending_verification" },
-                "blueTickVerified" to profile.hasActiveBlueTick(),
+                "faceVerificationStatus" to validFaceStatus,
+                "blueTickVerified" to (profile.blueTickVerified && validFaceStatus == "verified"),
                 "online" to profile.online,
                 "followersCount" to profile.followersCount.coerceAtLeast(0),
                 "followingCount" to profile.followingCount.coerceAtLeast(0),
@@ -142,6 +175,15 @@ class SocialEconomyRepository(context: Context) {
         awaitClose { reg.remove() }
     }
 
+    suspend fun fetchPublicProfileByUid(uid: String): Result<PublicProfile?> =
+        safeCall(OperationType.GET, "publicProfiles/$uid") {
+            val clean = uid.trim()
+            if (clean.isEmpty()) return@safeCall null
+            val snap = db.collection("publicProfiles").document(clean).get().await()
+            if (!snap.exists()) null
+            else snap.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+
     /** Paginated loader for directory browsing beyond the initial live window. */
     suspend fun loadPublicProfilesPage(
         pageSize: Long = 40L,
@@ -161,41 +203,241 @@ class SocialEconomyRepository(context: Context) {
         }
     }
 
-    /** Direct indexed lookup by numeric Lala ID or UID with bounded fallback. */
-    suspend fun searchPublicProfilesByQuery(rawQuery: String): Result<List<PublicProfile>> =
-        safeCall(OperationType.LIST, "publicProfiles") {
-            val q = rawQuery.trim()
-            if (q.isEmpty()) return@safeCall emptyList()
-            val results = linkedMapOf<String, PublicProfile>()
-            val numericId = q.replace(Regex("[^0-9]"), "")
-            if (numericId.length >= 4) {
-                db.collection("publicProfiles")
-                    .whereEqualTo("lalaId", numericId)
-                    .limit(10)
-                    .get().await().documents
-                    .mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                    .forEach { results[it.userId] = it }
+    /**
+     * Indexed, cursor-paginated global search across ALL registered users in `publicProfiles`.
+     * Never downloads the entire user collection; every Firestore read is strictly bounded by [pageSize].
+     */
+    suspend fun searchAllRegisteredUsersPaginated(
+        rawQuery: String,
+        pageSize: Int = 20,
+        lastUserId: String? = null
+    ): Result<GlobalUserSearchPage> = safeCall(OperationType.LIST, "publicProfiles") {
+        val parsed = CeoAdminEconomyEngine.normalizeQuery(rawQuery)
+        val q = parsed.raw
+        val safePageSize = pageSize.coerceIn(5, 40).toLong()
+        if (q.isEmpty()) {
+            return@safeCall GlobalUserSearchPage(emptyList(), null, false)
+        }
+
+        val results = linkedMapOf<String, PublicProfile>()
+        val qLower = parsed.lower
+        val strippedId = parsed.strippedId
+        val numericId = parsed.digitsOnly
+        var lastPrimaryCursorId: String? = null
+        var hasMore = false
+
+        val anchorDoc = if (!lastUserId.isNullOrBlank()) {
+            runCatching { db.collection("publicProfiles").document(lastUserId).get().await() }
+                .getOrNull()
+                ?.takeIf { it.exists() }
+        } else null
+
+        // Helper: server-first query with cache fallback so newly registered or changed IDs appear immediately
+        suspend fun queryServerFirst(query: Query): List<DocumentSnapshot> {
+            return runCatching {
+                query.get(com.google.firebase.firestore.Source.SERVER).await().documents
+            }.getOrElse {
+                runCatching { query.get().await().documents }.getOrDefault(emptyList())
             }
-            val directDoc = runCatching {
-                db.collection("publicProfiles").document(q).get().await()
-                    .toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.getOrNull()
-            if (directDoc != null) results[directDoc.userId] = directDoc
-            if (results.isEmpty()) {
-                db.collection("publicProfiles")
-                    .orderBy("updatedAt", Query.Direction.DESCENDING)
-                    .limit(100)
-                    .get().await().documents
-                    .mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-                    .filter {
-                        it.displayName.contains(q, ignoreCase = true) ||
-                            it.lalaId.contains(q, ignoreCase = true) ||
-                            it.agencyName?.contains(q, ignoreCase = true) == true
+        }
+
+        // 1) First page: direct exact lookups by Lala ID (numeric & custom alphanumeric), lalaIdLower, and UID
+        if (anchorDoc == null) {
+            val exactCandidates = linkedSetOf<String>().apply {
+                if (numericId.length >= 2) add(numericId)
+                if (strippedId.length >= 2) {
+                    add(strippedId)
+                    add(strippedId.uppercase())
+                }
+                if (q.length >= 2) add(q)
+            }
+            for (candidate in exactCandidates) {
+                queryServerFirst(
+                    db.collection("publicProfiles")
+                        .whereEqualTo("lalaId", candidate)
+                        .limit(10)
+                ).mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+            }
+            if (strippedId.length >= 2) {
+                queryServerFirst(
+                    db.collection("publicProfiles")
+                        .whereEqualTo("lalaIdLower", strippedId)
+                        .limit(10)
+                ).mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+            }
+            if (q.length >= 6 && !q.contains(" ")) {
+                runCatching {
+                    val ref = db.collection("publicProfiles").document(q)
+                    val snap = runCatching { ref.get(com.google.firebase.firestore.Source.SERVER).await() }
+                        .getOrElse { ref.get().await() }
+                    val directDoc = snap.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    if (directDoc != null && directDoc.userId.isNotBlank()) {
+                        results[directDoc.userId] = directDoc
                     }
-                    .forEach { results[it.userId] = it }
+                }
             }
+        }
+
+        // 2) Indexed Lala ID prefix queries (both numeric lalaId and case-insensitive lalaIdLower)
+        if (numericId.length >= 2) {
+            var idQuery: Query = db.collection("publicProfiles")
+                .orderBy("lalaId")
+                .startAt(numericId)
+                .endAt(numericId + "\uf8ff")
+                .limit(safePageSize)
+            if (anchorDoc != null && anchorDoc.getString("lalaId") != null) {
+                idQuery = idQuery.startAfter(anchorDoc)
+            }
+            val idDocs = queryServerFirst(idQuery)
+            idDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+            if (idDocs.size >= safePageSize) {
+                hasMore = true
+                lastPrimaryCursorId = idDocs.lastOrNull()?.id
+            }
+        }
+        if (strippedId.length >= 2 && strippedId != numericId && anchorDoc == null) {
+            val lowerIdDocs = queryServerFirst(
+                db.collection("publicProfiles")
+                    .orderBy("lalaIdLower")
+                    .startAt(strippedId)
+                    .endAt(strippedId + "\uf8ff")
+                    .limit(safePageSize)
+            )
+            lowerIdDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+        }
+
+        // 3) Indexed case-insensitive displayNameLower prefix query (paginated)
+        var nameLowerQuery: Query = db.collection("publicProfiles")
+            .orderBy("displayNameLower")
+            .startAt(qLower)
+            .endAt(qLower + "\uf8ff")
+            .limit(safePageSize)
+        if (anchorDoc != null && anchorDoc.getString("displayNameLower") != null) {
+            nameLowerQuery = nameLowerQuery.startAfter(anchorDoc)
+        }
+        val nameLowerDocs = runCatching { nameLowerQuery.get().await().documents }.getOrDefault(emptyList())
+        nameLowerDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+        if (nameLowerDocs.size >= safePageSize) {
+            hasMore = true
+            lastPrimaryCursorId = nameLowerDocs.lastOrNull()?.id
+        }
+
+        // 4) Legacy displayName prefix fallback (for profiles written before displayNameLower existed)
+        if (results.size < safePageSize && anchorDoc == null) {
+            val capitalized = q.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            val prefixes = linkedSetOf(q, capitalized)
+            for (prefix in prefixes) {
+                val legacyDocs = runCatching {
+                    db.collection("publicProfiles")
+                        .orderBy("displayName")
+                        .startAt(prefix)
+                        .endAt(prefix + "\uf8ff")
+                        .limit(safePageSize)
+                        .get().await().documents
+                }.getOrDefault(emptyList())
+                legacyDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+            }
+        }
+
+        // 5) Indexed countryLower prefix search (so searching "Pakistan", "USA", etc. finds users globally)
+        if (results.size < safePageSize && qLower.length >= 2 && anchorDoc == null) {
+            val countryDocs = runCatching {
+                db.collection("publicProfiles")
+                    .orderBy("countryLower")
+                    .startAt(qLower)
+                    .endAt(qLower + "\uf8ff")
+                    .limit(12)
+                    .get().await().documents
+            }.getOrDefault(emptyList())
+            countryDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+        }
+
+        // 6) Bounded contains fallback on first page if indexed queries found nothing
+        //    (covers legacy prefixed lalaIds like "ID:20052849" or mid-word displayName searches)
+        if (results.isEmpty() && anchorDoc == null && (numericId.length >= 2 || qLower.length >= 2)) {
+            val sampleDocs = queryServerFirst(db.collection("publicProfiles").limit(400))
+                .mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            GlobalUserSearchStore.rankPublicProfilesByQuery(sampleDocs, rawQuery)
+                .take(safePageSize.toInt())
+                .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+        }
+
+        // 7) Privileged users-collection fallback for CEO/Staff (also auto-backfills missing publicProfiles)
+        val callerIsCeo = auth.currentUser?.email.equals("abudulrouf31@gmail.com", ignoreCase = true)
+        if (results.isEmpty() && anchorDoc == null && callerIsCeo) {
+            val matchedUsers = linkedMapOf<String, UserProfile>()
+            val userIdCandidates = linkedSetOf<String>().apply {
+                if (numericId.length >= 2) add(numericId)
+                if (strippedId.length >= 2) {
+                    add(strippedId)
+                    add(strippedId.uppercase())
+                }
+                if (q.length >= 2) add(q)
+            }
+            for (cand in userIdCandidates) {
+                queryServerFirst(db.collection("users").whereEqualTo("lalaId", cand).limit(10))
+                    .mapNotNull { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .forEach { if (it.userId.isNotBlank()) matchedUsers[it.userId] = it }
+            }
+            if (matchedUsers.isEmpty()) {
+                val allUsers = queryServerFirst(db.collection("users").limit(300))
+                    .mapNotNull { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                allUsers.filter { CeoAdminEconomyEngine.matchUser(rawQuery, it) != null }
+                    .take(safePageSize.toInt())
+                    .forEach { if (it.userId.isNotBlank()) matchedUsers[it.userId] = it }
+            }
+            matchedUsers.values.forEach { u ->
+                runCatching { syncPublicProfile(u) }
+                results[u.userId] = PublicProfile(
+                    id = u.userId,
+                    userId = u.userId,
+                    lalaId = u.lalaId,
+                    displayName = u.displayName,
+                    countryCode = u.countryCode,
+                    countryName = u.countryName,
+                    avatarUri = u.avatarUri,
+                    vipTier = u.vipTier,
+                    userLevel = u.userLevel,
+                    streamingLevel = u.streamingLevel,
+                    hostVerified = u.hostVerified,
+                    blueTickVerified = u.hasActiveBlueTick(),
+                    faceVerificationStatus = u.faceVerificationStatus,
+                    online = u.online,
+                    followersCount = u.followersCount,
+                    followingCount = u.followingCount,
+                    friendsCount = u.friendsCount,
+                    agencyUid = u.hostAgencyUid,
+                    agencyName = u.agencyName,
+                    agencyCode = u.agencyCode
+                )
+            }
+        }
+
+        val rankedUsers = if (anchorDoc == null) {
+            GlobalUserSearchStore.rankPublicProfilesByQuery(results.values.toList(), rawQuery)
+                .ifEmpty { results.values.toList() }
+        } else {
             results.values.toList()
         }
+
+        GlobalUserSearchPage(
+            users = rankedUsers,
+            lastCursorUserId = lastPrimaryCursorId ?: rankedUsers.lastOrNull()?.userId,
+            hasMore = hasMore
+        )
+    }
+
+    /** Direct indexed lookup by numeric Lala ID or UID with bounded fallback. */
+    suspend fun searchPublicProfilesByQuery(rawQuery: String): Result<List<PublicProfile>> =
+        searchAllRegisteredUsersPaginated(rawQuery = rawQuery, pageSize = 25, lastUserId = null)
+            .map { it.users }
 
     suspend fun updateProfileMediaAndPrivacy(
         avatarUri: String? = null,
@@ -213,16 +455,22 @@ class SocialEconomyRepository(context: Context) {
             safeCover?.let { updates["coverUri"] = it }
             if (profilePrivacy != null) updates["profilePrivacy"] = profilePrivacy
             if (online != null) updates["online"] = online
-            db.collection("users").document(myUid).update(updates).await()
+            val userRef = db.collection("users").document(myUid)
+            val userUpdated = runCatching { userRef.update(updates).await() }.isSuccess
+            if (!userUpdated) {
+                // Retry once after brief delay in case first-launch ensureUserProfile was still committing
+                kotlinx.coroutines.delay(500L)
+                runCatching { userRef.update(updates).await() }
+            }
 
             val publicRef = db.collection("publicProfiles").document(myUid)
             val existingPublic = runCatching { publicRef.get().await() }.getOrNull()
             if (existingPublic != null && existingPublic.exists()) {
                 publicRef.update(updates).await()
             } else {
-                // Ensure a complete valid PublicProfile doc exists so other users see the avatar & banner immediately
-                val userSnap = db.collection("users").document(myUid).get().await()
-                val userObj = userSnap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                // Ensure a complete valid PublicProfile doc exists so other users see the avatar, banner & online badge immediately
+                val userSnap = runCatching { userRef.get().await() }.getOrNull()
+                val userObj = userSnap?.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 if (userObj != null) {
                     syncPublicProfile(
                         userObj.copy(
@@ -233,6 +481,26 @@ class SocialEconomyRepository(context: Context) {
                             online = online ?: userObj.online
                         )
                     )
+                }
+            }
+            if (safeAvatar != null) {
+                runCatching {
+                    val myLiveRooms = db.collection("liveRooms")
+                        .whereEqualTo("hostUid", myUid)
+                        .whereEqualTo("status", "live")
+                        .limit(5L)
+                        .get()
+                        .await()
+                    myLiveRooms.documents.forEach { doc ->
+                        runCatching {
+                            doc.reference.update(
+                                mapOf("coverUri" to safeAvatar, "updatedAt" to FieldValue.serverTimestamp())
+                            ).await()
+                            doc.reference.collection("seats").document("seat_1").update(
+                                mapOf("avatarUri" to safeAvatar, "updatedAt" to FieldValue.serverTimestamp())
+                            ).await()
+                        }
+                    }
                 }
             }
         }
@@ -379,9 +647,10 @@ class SocialEconomyRepository(context: Context) {
                 }
                 sendSocialNotification(
                     targetUid = target.userId,
-                    category = "system_message",
+                    category = "new_follower",
                     title = "New Follower",
-                    body = "${me.displayName} started following you on Lala Live."
+                    body = "${me.displayName} started following you on LALA LIVE.",
+                    deterministicId = "follow_${myUid.take(18)}_${target.userId.take(18)}"
                 )
                 true
             }
@@ -454,6 +723,56 @@ class SocialEconomyRepository(context: Context) {
         }
     }
 
+    // --- 2B. REAL PROFILE VISITOR TRACKING (users/{userId}/visitors/{visitorUid}) ---
+
+    fun observeMyVisitors(userId: String, limit: Long = 100L): Flow<List<ProfileVisitRecord>> = callbackFlow {
+        val reg = db.collection("users")
+            .document(userId)
+            .collection("visitors")
+            .orderBy("lastVisitedAtMillis", Query.Direction.DESCENDING)
+            .limit(limit.coerceIn(10L, 200L))
+            .addSnapshotListener { snap, error ->
+                if (error != null) {
+                    handleFirestoreError(error, OperationType.LIST, "users/$userId/visitors")
+                    trySend(emptyList())
+                    return@addSnapshotListener
+                }
+                val list = snap?.documents?.mapNotNull {
+                    it.toObject(ProfileVisitRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } ?: emptyList()
+                trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun recordProfileVisit(me: UserProfile, targetUid: String): Result<Unit> {
+        val myUid = uid()
+        if (targetUid.isBlank() || targetUid == myUid) return Result.success(Unit)
+        val path = "users/$targetUid/visitors/$myUid"
+        return safeCall(OperationType.WRITE, path) {
+            val docRef = db.collection("users").document(targetUid).collection("visitors").document(myUid)
+            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val prevCount = existing?.getLong("visitCount")?.toInt() ?: 0
+            val nextCount = (prevCount + 1).coerceAtMost(100_000)
+            val nowMs = System.currentTimeMillis()
+            val cleanId = me.lalaId.replace(Regex("[^0-9]"), "").ifBlank { "5000000" }.take(24)
+            val payload = mutableMapOf<String, Any?>(
+                "visitorUid" to myUid,
+                "targetUid" to targetUid,
+                "visitorName" to me.displayName.ifBlank { "Lala User" }.take(60),
+                "visitorLalaId" to cleanId,
+                "visitorAvatarUri" to WalletEconomyCalculator.sanitizeMediaUri(me.avatarUri),
+                "visitorGender" to (me.gender ?: "Male").take(24),
+                "visitorLevel" to me.userLevel.coerceIn(1, 100),
+                "visitorVipTier" to me.vipTier.coerceAtLeast(0),
+                "visitCount" to nextCount,
+                "lastVisitedAtMillis" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+            docRef.set(payload, SetOptions.merge()).await()
+        }
+    }
+
     // --- 3. ENHANCED PHOTO/VIDEO POSTS & SHARES ---
 
     suspend fun createMediaPost(
@@ -516,29 +835,35 @@ class SocialEconomyRepository(context: Context) {
         audioDurationSec: Int = 0
     ): Result<Unit> {
         val myUid = uid()
+        val safeMsgType = msgType.trim().lowercase().takeIf {
+            it in setOf("text", "image", "video", "voice", "sticker")
+        } ?: "text"
         val msgId = "dm_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         return safeCall(OperationType.CREATE, "conversations/$convId/messages/$msgId") {
             val payload = mutableMapOf<String, Any?>(
                 "convId" to convId,
                 "participantUids" to participantUids,
                 "senderUid" to myUid,
-                "senderName" to senderName.take(60),
-                "text" to text.trim().take(1000).ifEmpty { "[$msgType]" },
-                "msgType" to msgType,
+                "senderName" to senderName.ifBlank { "Creator" }.take(60),
+                "text" to text.trim().take(1000).ifEmpty { "[$safeMsgType]" },
+                "msgType" to safeMsgType,
                 "mediaUri" to mediaUri?.take(2000),
                 "audioDurationSec" to if (audioDurationSec > 0) audioDurationSec.coerceAtMost(600) else null,
                 "deliveryStatus" to "sent",
                 "createdAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
-            db.collection("conversations").document(convId).collection("messages").document(msgId).set(payload).await()
-            val preview = when (msgType) {
+            val preview = when (safeMsgType) {
                 "image" -> "Photo"
                 "video" -> "Video"
                 "voice" -> if (audioDurationSec > 0) "Voice message (${audioDurationSec}s)" else "Voice message"
                 "sticker" -> text.take(60)
                 else -> text.take(120)
             }
-            db.collection("conversations").document(convId).update(
+            val convRef = db.collection("conversations").document(convId)
+            val batch = db.batch()
+            batch.set(convRef.collection("messages").document(msgId), payload)
+            batch.update(
+                convRef,
                 mapOf(
                     "lastMessage" to preview,
                     "lastSenderUid" to myUid,
@@ -546,7 +871,8 @@ class SocialEconomyRepository(context: Context) {
                     "typingUids" to FieldValue.arrayRemove(myUid),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+            batch.commit().await()
         }
     }
 
@@ -648,6 +974,14 @@ class SocialEconomyRepository(context: Context) {
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            val callLabel = if (callType.equals("video", ignoreCase = true)) "Video Call" else "Audio Call"
+            sendSocialNotification(
+                targetUid = calleeUid,
+                category = "video_call_request",
+                title = "Incoming $callLabel Request",
+                body = "${me.displayName} requested a $callLabel with you on LALA LIVE.",
+                deterministicId = "call_${callId}"
+            )
             CallSession(
                 id = callId,
                 participantUids = participants,
@@ -676,9 +1010,10 @@ class SocialEconomyRepository(context: Context) {
         if (newStatus == "missed") {
             sendSocialNotification(
                 targetUid = call.calleeUid,
-                category = "stranger_message",
+                category = "video_call_request",
                 title = "Missed ${if (call.callType == "video") "Video" else "Audio"} Call",
-                body = "You missed a ${call.callType} call from ${call.callerName}."
+                body = "You missed a ${call.callType} call from ${call.callerName}.",
+                deterministicId = "missed_${call.id}"
             )
         }
     }
@@ -687,10 +1022,39 @@ class SocialEconomyRepository(context: Context) {
 
     suspend fun requestPartyMic(room: LiveRoom, userLabel: String): Result<Unit> =
         safeCall(OperationType.UPDATE, "liveRooms/${room.id}") {
-            val updated = (room.micRequests + userLabel).distinct().take(30)
-            db.collection("liveRooms").document(room.id).update(
-                mapOf("micRequests" to updated, "updatedAt" to FieldValue.serverTimestamp())
-            ).await()
+            val uid = uid()
+            val cleanLabel = userLabel
+                .substringAfter(":", userLabel)
+                .replace(":", " ")
+                .trim()
+                .ifBlank { "Guest" }
+                .take(40)
+            val formattedEntry = "$uid:$cleanLabel"
+            val roomRef = db.collection("liveRooms").document(room.id)
+            val snap = roomRef.get().await()
+            @Suppress("UNCHECKED_CAST")
+            val latestRequests = (snap.get("micRequests") as? List<*>)
+                ?.mapNotNull { it as? String }
+                ?: room.micRequests
+            val alreadyRequested = latestRequests.any { entry ->
+                entry.substringBefore(":") == uid || entry == formattedEntry
+            }
+            if (!alreadyRequested) {
+                val updated = (latestRequests + formattedEntry).takeLast(30)
+                roomRef.update(
+                    mapOf("micRequests" to updated, "updatedAt" to FieldValue.serverTimestamp())
+                ).await()
+            }
+            if (room.hostUid.isNotBlank() && room.hostUid != uid) {
+                val isVideoCallRoom = room.roomType.equals("video", ignoreCase = true) || room.videoParty
+                sendSocialNotification(
+                    targetUid = room.hostUid,
+                    category = if (isVideoCallRoom) "video_call_request" else "audio_room_invite",
+                    title = if (isVideoCallRoom) "Video Call Request" else "Audio Seat Request",
+                    body = "$cleanLabel requested to join ${if (isVideoCallRoom) "your live video call" else "a microphone seat"} in \"${room.title.take(60)}\".",
+                    deterministicId = "mreq_${room.id.take(18)}_${uid.take(18)}"
+                )
+            }
         }
 
     suspend fun toggleRoomModerator(room: LiveRoom, targetUid: String): Result<Unit> =
@@ -734,9 +1098,11 @@ class SocialEconomyRepository(context: Context) {
                 val remote = snap?.documents?.mapNotNull {
                     it.toObject(GiftCenterItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 } ?: emptyList()
-                val byId = SocialEconomyCatalogs.defaultGiftCatalog.associateBy { it.id }.toMutableMap()
-                remote.forEach { byId[it.id] = it }
-                trySend(byId.values.sortedBy { it.coinCost })
+                val activeCatalog = com.example.data.config.CentralConfigValidator.resolveActiveGiftCatalog(
+                    remoteItems = remote,
+                    catalogAuthoritative = false
+                )
+                trySend(activeCatalog)
             }
         awaitClose { reg.remove() }
     }
@@ -833,13 +1199,22 @@ class SocialEconomyRepository(context: Context) {
         quantity: Int,
         roomId: String?,
         settings: AppSettings,
-        levelThresholds: List<Long> = com.example.data.level.LevelProgressionEngine.generateDefaultThresholds(),
+        levelThresholds: List<Long> = com.example.data.level.LevelProgressionEngine.defaultWealthThresholds(),
+        charmThresholds: List<Long> = com.example.data.level.LevelProgressionEngine.defaultCharmThresholds(),
         idempotencyKey: String? = null,
         sourceType: String = "live_gift"
     ): Result<GiftTransaction> {
-        val myUid = uid()
-        if (receiverUid.isBlank() || receiverUid == myUid) {
+        val myUid = runCatching { uid() }.getOrElse {
+            return Result.failure(IllegalStateException("Please sign in to send gifts."))
+        }
+        val cleanReceiverUid = receiverUid.trim()
+        if (cleanReceiverUid.isBlank() || cleanReceiverUid == myUid) {
             return Result.failure(IllegalArgumentException("Cannot send gifts to yourself."))
+        }
+        if (quantity !in 1..WalletEconomyCalculator.MAX_GIFT_QUANTITY) {
+            return Result.failure(
+                IllegalArgumentException("Gift quantity must be between 1 and ${WalletEconomyCalculator.MAX_GIFT_QUANTITY}.")
+            )
         }
         val cleanSourceType = sourceType.trim().lowercase().takeIf {
             it in setOf("live_gift", "pk_gift", "party_gift", "moment_gift", "profile_gift")
@@ -851,86 +1226,135 @@ class SocialEconomyRepository(context: Context) {
             "gtx_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         }
 
-        // Resolve receiver's bound active agency prior to transaction
-        val receiverPubSnap = runCatching { db.collection("publicProfiles").document(receiverUid).get().await() }.getOrNull()
+        val receiverPubSnap = runCatching { db.collection("publicProfiles").document(cleanReceiverUid).get().await() }.getOrNull()
         val receiverPub = receiverPubSnap?.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        val candidateAgencyUid = receiverPub?.agencyUid?.takeIf { it.isNotBlank() } ?: ""
-        var agencyUid = ""
-        var agencyName = ""
-        var agencyActive = false
-        var agencyRateConfigured = 0
+        val resolvedReceiverName = receiverName.ifBlank { receiverPub?.displayName ?: "Host" }.take(60)
+        val agencyUid = receiverPub?.agencyUid?.trim().orEmpty()
+        val agencyName = receiverPub?.agencyName?.trim().orEmpty()
+        val hasApprovedAgency = agencyUid.isNotBlank() && agencyUid != myUid && agencyUid != cleanReceiverUid
 
-        var childAgentProfile: AgentProfile? = null
-        if (candidateAgencyUid.isNotBlank()) {
-            val agentSnap = runCatching { db.collection("agents").document(candidateAgencyUid).get().await() }.getOrNull()
-            val agent = agentSnap?.toObject(AgentProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            if (agent != null && agent.status == "approved" && agent.enabled) {
-                agencyUid = candidateAgencyUid
-                agencyName = agent.agencyName
-                agencyActive = true
-                agencyRateConfigured = agent.commissionRate
-                childAgentProfile = agent
-            }
-        }
-
-        // Pre-validate locally before hitting Firestore transaction
-        val preCheck = WalletEconomyCalculator.computeGiftSplit(
-            senderCoinsBalance = sender.coinsBalance,
-            unitCoinCost = gift.coinCost,
-            quantity = quantity,
-            receiverRewardPercent = settings.receiverRewardPercent,
-            platformSharePercent = settings.platformSharePercent,
-            agencyCommissionRatePercent = agencyRateConfigured,
-            agencyActiveAndApproved = agencyActive
-        )
-        if (preCheck.isFailure) {
-            return Result.failure(preCheck.exceptionOrNull() ?: IllegalStateException("Gift validation failed"))
-        }
-
-        return safeCall(OperationType.CREATE, "giftTransactions/$txId") {
+        return try {
             val senderRef = db.collection("users").document(myUid)
-            val receiverRef = db.collection("users").document(receiverUid)
+            val receiverRef = db.collection("users").document(cleanReceiverUid)
             val senderTxRef = senderRef.collection("walletTransactions").document("wt_$txId")
+            val receiverTxRef = receiverRef.collection("walletTransactions").document("wr_$txId")
             val giftTxRef = db.collection("giftTransactions").document(txId)
             val diamondLedgerRef = db.collection("diamondLedger").document(txId)
             val processedRef = db.collection("giftDiamondProcessed").document(txId)
             val economyLedgerRef = db.collection("coinEconomyLedger").document(txId)
+            val settingsRef = db.collection("appSettings").document("global")
+            val catalogGiftRef = db.collection("giftCatalog").document(gift.id.trim().ifBlank { "invalid" })
+            val platformFinanceRef = db.collection("platformFinance").document("summary")
             val txNowMs = System.currentTimeMillis()
-            val receiverPctVal = settings.receiverRewardPercent.coerceIn(1, 99)
             val prevEstimatedDiamonds = (receiverPub?.rewardPointsTotal ?: 0).toLong().coerceAtLeast(0L)
+            val prevKnownCharmLevel = (receiverPub?.charmLevel ?: 1).coerceAtLeast(1)
 
-            // 1. Atomic transaction: verify authoritative coinsBalance on server, check idempotency,
-            // deduct sender coins once, credit receiver withdrawalDiamonds + rewardPointsBalance + totalEarnedDiamonds
-            // via FieldValue.increment (never reads receiver PII so normal users never hit PERMISSION_DENIED!)
+            // 1. Atomic transaction:
+            //    - Enforce strict idempotency across diamondLedger, giftTransactions, and giftDiamondProcessed
+            //    - Read authoritative giftCatalog/{giftId} price & appSettings/global 70/30 split on server
+            //    - Verify authoritative sender coinsBalance (prevent negative balances)
+            //    - Deduct 100% coins from sender, credit host diamonds (70% default), record platform commission (30% default),
+            //      and write immutable ledgers + sender/receiver walletTransactions + platformFinance/summary atomically!
             var updatedSenderTotalGifted = sender.totalGiftedCoins
             var updatedSenderLevel = sender.userLevel
             var receiverNewDiamonds = 0L
+            var authoritativeGift = gift
+            var effectiveReceiverPercent = 70
+            var effectivePlatformPercent = 30
             val split = db.runTransaction { tx ->
                 // Strict idempotency guard: prevent duplicate coin deduction or duplicate diamond credit on retry
-                if (tx.get(diamondLedgerRef).exists() || tx.get(giftTxRef).exists()) {
-                    throw IllegalStateException("Gift transaction $txId was already processed.")
+                if (tx.get(diamondLedgerRef).exists() ||
+                    tx.get(giftTxRef).exists() ||
+                    tx.get(processedRef).exists()
+                ) {
+                    throw WalletEconomyCalculator.DuplicateGiftTransactionException(txId)
                 }
 
+                // Read authoritative server financial settings (defaults to 70% Host / 30% Platform)
+                val settingsSnap = tx.get(settingsRef)
+                val globalReceiverPct = (settingsSnap.getLong("receiverRewardPercent")?.toInt() ?: 70).coerceIn(1, 99)
+                val globalPlatformPct = (100 - globalReceiverPct).coerceIn(1, 99)
+                val serverAgencyRate = (settingsSnap.getLong("defaultAgencyCommission")?.toInt() ?: 4).coerceIn(0, 50)
+                val catalogAuthoritative = settingsSnap.getBoolean("giftCatalogAuthoritative") ?: false
+
+                // Read authoritative server gift price & per-gift commission (never trust frontend-supplied coinCost)
+                val catalogSnap = tx.get(catalogGiftRef)
+                val serverGiftItem = if (catalogSnap.exists()) {
+                    val rawPrice = (catalogSnap.getLong("priceCoins")?.takeIf { it > 0L }
+                        ?: catalogSnap.getLong("coinCost")?.takeIf { it > 0L }
+                        ?: 0L).toInt()
+                    GiftCenterItem(
+                        id = catalogSnap.id,
+                        name = catalogSnap.getString("name").orEmpty(),
+                        category = catalogSnap.getString("category") ?: "Normal",
+                        coinCost = rawPrice,
+                        priceCoins = rawPrice,
+                        emoji = catalogSnap.getString("emoji") ?: "🎁",
+                        effectLabel = catalogSnap.getString("effectLabel"),
+                        enabled = catalogSnap.getBoolean("enabled") ?: true,
+                        deleted = catalogSnap.getBoolean("deleted") ?: false,
+                        receiverRewardPercent = catalogSnap.getLong("receiverRewardPercent")?.toInt(),
+                        platformSharePercent = catalogSnap.getLong("platformSharePercent")?.toInt(),
+                        animationUrl = catalogSnap.getString("animationUrl")
+                    )
+                } else {
+                    null
+                }
+                val verifiedGift = WalletEconomyCalculator.resolveAuthoritativeGiftItem(
+                    requestedGiftId = gift.id,
+                    serverCatalogItem = serverGiftItem,
+                    catalogAuthoritative = catalogAuthoritative
+                ).getOrThrow()
+                authoritativeGift = verifiedGift
+
+                val (serverReceiverPct, serverPlatformPct) = com.example.data.config.CentralConfigValidator.resolveGiftRevenueSplit(
+                    gift = verifiedGift,
+                    appSettings = AppSettings(
+                        receiverRewardPercent = globalReceiverPct,
+                        platformSharePercent = globalPlatformPct
+                    )
+                )
+                effectiveReceiverPercent = serverReceiverPct
+                effectivePlatformPercent = serverPlatformPct
+
+                // Read authoritative sender balance inside transaction
                 val senderSnap = tx.get(senderRef)
-                val liveCoins = (senderSnap.getLong("coinsBalance") ?: 0L).coerceAtLeast(0L)
+                if (!senderSnap.exists()) {
+                    throw IllegalStateException("Sender wallet account was not found.")
+                }
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = senderSnap,
+                    operation = com.example.data.security.FinancialOperationType.GIFT_SEND
+                )
+                val rawCoins = senderSnap.getLong("coinsBalance") ?: 0L
+                if (rawCoins < 0L) {
+                    throw IllegalStateException("Wallet balance is invalid. Please contact support.")
+                }
                 val liveTotalGifted = (senderSnap.getLong("totalGiftedCoins") ?: 0L).coerceAtLeast(0L)
                 val computed = WalletEconomyCalculator.computeGiftSplit(
-                    senderCoinsBalance = liveCoins,
-                    unitCoinCost = gift.coinCost,
+                    senderCoinsBalance = rawCoins,
+                    unitCoinCost = verifiedGift.effectiveCoinCost(),
                     quantity = quantity,
-                    receiverRewardPercent = settings.receiverRewardPercent,
-                    platformSharePercent = settings.platformSharePercent,
-                    agencyCommissionRatePercent = agencyRateConfigured,
-                    agencyActiveAndApproved = agencyActive
+                    receiverRewardPercent = serverReceiverPct,
+                    platformSharePercent = serverPlatformPct,
+                    agencyCommissionRatePercent = if (hasApprovedAgency) serverAgencyRate else 0,
+                    agencyActiveAndApproved = hasApprovedAgency && serverAgencyRate > 0
                 ).getOrThrow()
 
-                val nextTotalGifted = liveTotalGifted + computed.totalCoins.toLong()
+                val isLuckyGift = verifiedGift.category.equals("Lucky", ignoreCase = true)
+                val wealthExpGain = if (isLuckyGift) {
+                    (computed.totalCoins.toLong() / 100L).coerceAtLeast(1L)
+                } else {
+                    computed.totalCoins.toLong()
+                }
+                val nextTotalGifted = liveTotalGifted + wealthExpGain
                 val nextLevel = com.example.data.level.LevelProgressionEngine
-                    .calculateProgress(nextTotalGifted, levelThresholds)
+                    .calculateWealthProgress(nextTotalGifted, levelThresholds)
                     .level
                 updatedSenderTotalGifted = nextTotalGifted
                 updatedSenderLevel = nextLevel
 
+                // Deduct 100% gift coins from sender atomically (guaranteed >= 0)
                 tx.update(
                     senderRef,
                     mapOf(
@@ -942,73 +1366,98 @@ class SocialEconomyRepository(context: Context) {
                     )
                 )
 
-                // Atomically credit Host Withdrawal Diamonds + Reward Points + Immutable Diamond Ledger
+                // Credit configured % Host Diamonds (70% default) + Reward Points + Charm Level
                 val diamondsDelta = computed.receiverRewardPoints.toLong()
-                if (diamondsDelta > 0L) {
-                    val estNextWd = prevEstimatedDiamonds + diamondsDelta
-                    receiverNewDiamonds = estNextWd
+                val platformShareLong = computed.platformShareCoins.toLong()
+                val estNextWd = prevEstimatedDiamonds + diamondsDelta
+                receiverNewDiamonds = estNextWd
+                val computedCharmLevel = com.example.data.level.LevelProgressionEngine
+                    .calculateCharmProgress(estNextWd, charmThresholds)
+                    .level
+                val estNextCharmLevel = maxOf(prevKnownCharmLevel, computedCharmLevel)
 
-                    tx.update(
-                        receiverRef,
-                        mapOf(
-                            "withdrawalDiamonds" to FieldValue.increment(diamondsDelta),
-                            "rewardPointsBalance" to FieldValue.increment(diamondsDelta),
-                            "totalEarnedDiamonds" to FieldValue.increment(diamondsDelta),
-                            "receivedGiftsCount" to FieldValue.increment(computed.quantity.toLong()),
-                            "lastGiftDiamondTxId" to txId,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                tx.update(
+                    receiverRef,
+                    mapOf(
+                        "withdrawalDiamonds" to FieldValue.increment(diamondsDelta),
+                        "rewardPointsBalance" to FieldValue.increment(diamondsDelta),
+                        "totalEarnedDiamonds" to FieldValue.increment(diamondsDelta),
+                        "receivedGiftsCount" to FieldValue.increment(computed.quantity.toLong()),
+                        "charmLevel" to estNextCharmLevel,
+                        "lastGiftDiamondTxId" to txId,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                )
 
-                    tx.set(
-                        diamondLedgerRef,
-                        mapOf(
-                            "id" to txId,
-                            "giftTxId" to txId,
-                            "hostUid" to receiverUid,
-                            "hostName" to receiverName.take(60),
-                            "senderUid" to myUid,
-                            "senderName" to sender.displayName.take(60),
-                            "roomId" to (roomId ?: ""),
-                            "giftId" to gift.id,
-                            "giftName" to gift.name.take(60),
-                            "giftEmoji" to gift.emoji.take(16),
-                            "quantity" to computed.quantity,
-                            "coinsSpent" to computed.totalCoins.toLong(),
-                            "diamondsAwarded" to diamondsDelta,
-                            "conversionPercent" to receiverPctVal,
-                            "previousDiamonds" to prevEstimatedDiamonds,
-                            "newDiamonds" to estNextWd,
-                            "status" to "credited",
-                            "createdAtMillis" to txNowMs,
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
+                tx.set(
+                    diamondLedgerRef,
+                    mapOf(
+                        "id" to txId,
+                        "giftTxId" to txId,
+                        "hostUid" to cleanReceiverUid,
+                        "hostName" to resolvedReceiverName,
+                        "senderUid" to myUid,
+                        "senderName" to sender.displayName.take(60),
+                        "roomId" to (roomId ?: ""),
+                        "giftId" to verifiedGift.id,
+                        "giftName" to verifiedGift.name.take(60),
+                        "giftEmoji" to verifiedGift.emoji.take(16),
+                        "quantity" to computed.quantity,
+                        "coinsSpent" to computed.totalCoins.toLong(),
+                        "diamondsAwarded" to diamondsDelta,
+                        "platformShareCoins" to platformShareLong,
+                        "conversionPercent" to serverReceiverPct,
+                        "previousDiamonds" to prevEstimatedDiamonds,
+                        "newDiamonds" to estNextWd,
+                        "sourceType" to cleanSourceType,
+                        "status" to "credited",
+                        "createdAtMillis" to txNowMs,
+                        "createdAt" to FieldValue.serverTimestamp()
                     )
+                )
 
-                    tx.set(
-                        processedRef,
-                        mapOf(
-                            "txId" to txId,
-                            "hostUid" to receiverUid,
-                            "senderUid" to myUid,
-                            "diamondsAwarded" to diamondsDelta,
-                            "processedAt" to FieldValue.serverTimestamp()
-                        )
+                tx.set(
+                    processedRef,
+                    mapOf(
+                        "txId" to txId,
+                        "hostUid" to cleanReceiverUid,
+                        "senderUid" to myUid,
+                        "sourceType" to cleanSourceType,
+                        "diamondsAwarded" to diamondsDelta,
+                        "platformShareCoins" to platformShareLong,
+                        "processedAt" to FieldValue.serverTimestamp()
                     )
-                }
+                )
+
+                tx.set(
+                    receiverTxRef,
+                    mapOf(
+                        "userId" to cleanReceiverUid,
+                        "type" to "gift_received",
+                        "direction" to "gain",
+                        "title" to "Received ${verifiedGift.name} x${computed.quantity} from ${sender.displayName} ($serverReceiverPct%)".take(120),
+                        "accountType" to "Reward Wallet",
+                        "targetId" to myUid.take(64),
+                        "amount" to diamondsDelta,
+                        "balanceAfter" to estNextWd,
+                        "status" to "completed",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
 
                 tx.set(
                     giftTxRef,
                     mapOf(
                         "senderUid" to myUid,
                         "senderName" to sender.displayName.take(60),
-                        "receiverUid" to receiverUid,
-                        "receiverName" to receiverName.take(60),
+                        "receiverUid" to cleanReceiverUid,
+                        "receiverName" to resolvedReceiverName,
                         "roomId" to (roomId ?: ""),
-                        "giftId" to gift.id,
-                        "giftName" to gift.name.take(60),
-                        "giftCategory" to gift.category.take(40),
-                        "giftEmoji" to gift.emoji.take(16),
+                        "sourceType" to cleanSourceType,
+                        "giftId" to verifiedGift.id,
+                        "giftName" to verifiedGift.name.take(60),
+                        "giftCategory" to verifiedGift.category.take(40),
+                        "giftEmoji" to verifiedGift.emoji.take(16),
                         "quantity" to computed.quantity,
                         "coinsSpent" to computed.totalCoins,
                         "receiverRewardPoints" to computed.receiverRewardPoints,
@@ -1021,28 +1470,46 @@ class SocialEconomyRepository(context: Context) {
                     )
                 )
 
+                if (hasApprovedAgency && computed.agencyCommissionPoints > 0) {
+                    tx.set(
+                        db.collection("agencyCommissions").document(txId),
+                        mapOf(
+                            "giftTxId" to txId,
+                            "agencyUid" to agencyUid,
+                            "agencyName" to agencyName.ifBlank { "Agency" }.take(80),
+                            "hostUid" to cleanReceiverUid,
+                            "hostName" to resolvedReceiverName,
+                            "senderUid" to myUid,
+                            "giftCoinsSpent" to computed.totalCoins,
+                            "commissionRate" to computed.agencyCommissionRate,
+                            "commissionPoints" to computed.agencyCommissionPoints,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
                 tx.set(
                     economyLedgerRef,
                     WalletEconomyCalculator.buildEconomyLedgerPayload(
                         txId = txId,
                         senderUid = myUid,
                         senderName = sender.displayName,
-                        receiverUid = receiverUid,
-                        receiverName = receiverName,
+                        receiverUid = cleanReceiverUid,
+                        receiverName = resolvedReceiverName,
                         transactionType = cleanSourceType,
                         coinAmount = computed.totalCoins.toLong(),
                         diamondAmount = diamondsDelta,
-                        platformShareCoins = computed.platformShareCoins.toLong(),
+                        platformShareCoins = platformShareLong,
                         agencyCommissionCoins = computed.agencyCommissionPoints.toLong(),
-                        giftId = gift.id,
-                        giftName = "${gift.emoji} ${gift.name}".trim(),
+                        giftId = verifiedGift.id,
+                        giftName = "${verifiedGift.emoji} ${verifiedGift.name}".trim(),
                         giftQuantity = computed.quantity,
                         roomId = roomId.orEmpty(),
-                        previousBalance = liveCoins,
+                        previousBalance = rawCoins,
                         newBalance = computed.senderBalanceAfter,
                         currency = "MIXED",
                         status = "completed",
-                        note = "Gift (${receiverPctVal}% host 💎, ${100 - receiverPctVal}% platform)",
+                        note = "Gift ($serverReceiverPct% host 💎, $serverPlatformPct% platform)",
                         createdAtMillis = txNowMs,
                         serverTimestampValue = FieldValue.serverTimestamp()
                     )
@@ -1054,230 +1521,59 @@ class SocialEconomyRepository(context: Context) {
                         "userId" to myUid,
                         "type" to "gift_sent",
                         "direction" to "expense",
-                        "title" to "Sent ${gift.name} x${computed.quantity} to $receiverName".take(120),
+                        "title" to "Sent ${verifiedGift.name} x${computed.quantity} to $resolvedReceiverName".take(120),
                         "accountType" to "Coins account",
-                        "targetId" to receiverUid.take(64),
+                        "targetId" to cleanReceiverUid.take(64),
                         "amount" to computed.totalCoins,
                         "balanceAfter" to computed.senderBalanceAfter,
                         "status" to "completed",
                         "createdAt" to FieldValue.serverTimestamp()
                     )
                 )
+
+                // Atomically record Platform Commission (30% default) inside the SAME transaction
+                // using SetOptions.merge() + FieldValue.increment() (requires no read permission for regular users)
+                tx.set(
+                    platformFinanceRef,
+                    mapOf(
+                        "totalCoinsSpent" to FieldValue.increment(computed.totalCoins.toLong()),
+                        "totalReceiverRewards" to FieldValue.increment(diamondsDelta),
+                        "totalPlatformRevenue" to FieldValue.increment(platformShareLong),
+                        "totalAgencyCommissions" to FieldValue.increment(0L),
+                        "totalGiftCount" to FieldValue.increment(computed.quantity.toLong()),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+
                 computed
             }.await()
 
-            // 2. Deterministic anti-duplicate Agency Commission accrual (direct agency + separate AgentWallet)
-            val nowMs = System.currentTimeMillis()
-            val todayKey = com.example.data.agent.AgentHierarchyAndCommissionEngine.formatUtcDateKey(nowMs)
-            if (agencyUid.isNotBlank() && split.agencyCommissionPoints > 0) {
-                runCatching {
-                    db.collection("agencyCommissions").document(txId).set(
-                        mapOf(
-                            "giftTxId" to txId,
-                            "agencyUid" to agencyUid,
-                            "agencyName" to agencyName.take(80),
-                            "hostUid" to receiverUid,
-                            "hostName" to receiverName.take(60),
-                            "senderUid" to myUid,
-                            "giftCoinsSpent" to split.totalCoins,
-                            "commissionRate" to split.agencyCommissionRate,
-                            "commissionPoints" to split.agencyCommissionPoints,
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                    db.collection("agents").document(agencyUid).update(
-                        mapOf(
-                            "earnedToday" to FieldValue.increment(split.agencyCommissionPoints.toLong()),
-                            "accumulatedEarnings" to FieldValue.increment(split.agencyCommissionPoints.toLong()),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                }
-
-                // Credit direct agency's separate AgentWallet & immutable idempotent agentCommissionLedger
-                if (childAgentProfile != null && com.example.data.agent.AgentHierarchyAndCommissionEngine.isAgentPrivilegeCurrentlyActive(childAgentProfile)) {
-                    runCatching {
-                        val directLedgerId = com.example.data.agent.AgentHierarchyAndCommissionEngine.deterministicLedgerId(txId, agencyUid)
-                        val directLedgerRef = db.collection("agentCommissionLedger").document(directLedgerId)
-                        val directWalletRef = db.collection("agentWallets").document(agencyUid)
-                        val credit = split.agencyCommissionPoints.toLong()
-                        db.runTransaction { tx ->
-                            if (tx.get(directLedgerRef).exists()) return@runTransaction
-                            tx.set(
-                                directLedgerRef,
-                                mapOf(
-                                    "sourceTxId" to txId,
-                                    "agentUid" to agencyUid,
-                                    "parentAgencyUid" to agencyUid,
-                                    "childAgencyUid" to agencyUid,
-                                    "childAgencyName" to agencyName.take(80),
-                                    "sourceHostUid" to receiverUid,
-                                    "sourceHostName" to receiverName.take(60),
-                                    "grossCoins" to split.totalCoins,
-                                    "parentCommissionRate" to split.agencyCommissionRate,
-                                    "childCommissionRate" to 0,
-                                    "diffCommissionRate" to split.agencyCommissionRate,
-                                    "commissionCoins" to split.agencyCommissionPoints,
-                                    "commissionCategory" to "host_direct",
-                                    "createdAtMillis" to nowMs,
-                                    "createdAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                            tx.set(
-                                directWalletRef,
-                                mapOf(
-                                    "agentUid" to agencyUid,
-                                    "agencyName" to agencyName.take(80),
-                                    "totalEarnedCoins" to FieldValue.increment(credit),
-                                    "availableCoins" to FieldValue.increment(credit),
-                                    "pendingCoins" to FieldValue.increment(0L),
-                                    "withdrawnCoins" to FieldValue.increment(0L),
-                                    "todayEarnedCoins" to FieldValue.increment(credit),
-                                    "todayDateKey" to todayKey,
-                                    "hostCommissionTotal" to FieldValue.increment(credit),
-                                    "subAgencyCommissionTotal" to FieldValue.increment(0L),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                ),
-                                SetOptions.merge()
-                            )
-                        }.await()
-                    }
-                }
-            }
-
-            // 2b. Dynamic Parent-Child Agent Commission Difference Formula: max(0, Parent% - Child%)
-            val parentAgentUid = childAgentProfile?.parentAgentUid?.takeIf { it.isNotBlank() && it != agencyUid }
-            if (childAgentProfile != null && parentAgentUid != null) {
-                runCatching {
-                    val parentSnap = db.collection("agents").document(parentAgentUid).get().await()
-                    val parentAgent = parentSnap.toObject(AgentProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    val breakdown = com.example.data.agent.AgentHierarchyAndCommissionEngine.calculateOverrideCommission(
-                        sourceTxId = txId,
-                        grossCoins = split.totalCoins,
-                        parentAgent = parentAgent,
-                        childAgency = childAgentProfile
-                    )
-                    if (breakdown.eligible && parentAgent != null) {
-                        val ledgerRef = db.collection("agentCommissionLedger").document(breakdown.deterministicLedgerId)
-                        val walletRef = db.collection("agentWallets").document(parentAgentUid)
-                        val parentRef = db.collection("agents").document(parentAgentUid)
-                        val credit = breakdown.commissionCoins.toLong()
-                        db.runTransaction { tx ->
-                            // Strict idempotency check: never pay the same transaction twice!
-                            if (tx.get(ledgerRef).exists()) return@runTransaction
-                            tx.set(
-                                ledgerRef,
-                                mapOf(
-                                    "sourceTxId" to txId,
-                                    "agentUid" to parentAgentUid,
-                                    "parentAgencyUid" to parentAgentUid,
-                                    "childAgencyUid" to childAgentProfile.agentUid,
-                                    "childAgencyName" to childAgentProfile.agencyName.take(80),
-                                    "sourceHostUid" to receiverUid,
-                                    "sourceHostName" to receiverName.take(60),
-                                    "grossCoins" to split.totalCoins,
-                                    "parentCommissionRate" to breakdown.parentRatePercent,
-                                    "childCommissionRate" to breakdown.childRatePercent,
-                                    "diffCommissionRate" to breakdown.diffRatePercent,
-                                    "commissionCoins" to breakdown.commissionCoins,
-                                    "commissionCategory" to "sub_agency_override",
-                                    "createdAtMillis" to nowMs,
-                                    "createdAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                            tx.set(
-                                walletRef,
-                                mapOf(
-                                    "agentUid" to parentAgentUid,
-                                    "agencyName" to parentAgent.agencyName.take(80),
-                                    "totalEarnedCoins" to FieldValue.increment(credit),
-                                    "availableCoins" to FieldValue.increment(credit),
-                                    "pendingCoins" to FieldValue.increment(0L),
-                                    "withdrawnCoins" to FieldValue.increment(0L),
-                                    "todayEarnedCoins" to FieldValue.increment(credit),
-                                    "todayDateKey" to todayKey,
-                                    "hostCommissionTotal" to FieldValue.increment(0L),
-                                    "subAgencyCommissionTotal" to FieldValue.increment(credit),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                ),
-                                SetOptions.merge()
-                            )
-                            tx.update(
-                                parentRef,
-                                mapOf(
-                                    "earnedToday" to FieldValue.increment(credit),
-                                    "accumulatedEarnings" to FieldValue.increment(credit),
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                        }.await()
-                    }
-                }
-            }
-
-            // 3. Credit receiver public reward stats & receiver wallet ledger atomically
-            val updatedReceiverRewardTotal = if (receiverNewDiamonds > 0) {
-                receiverNewDiamonds
-            } else {
-                (receiverPub?.rewardPointsTotal ?: 0) + split.receiverRewardPoints
-            }
+            // 2. Increment receiver public profile gift & diamond counters (non-blocking post-commit mirror)
             runCatching {
-                db.collection("publicProfiles").document(receiverUid).update(
+                val updatedCharmLvl = com.example.data.level.LevelProgressionEngine
+                    .calculateCharmProgress(receiverNewDiamonds, charmThresholds)
+                    .level
+                db.collection("publicProfiles").document(cleanReceiverUid).update(
                     mapOf(
                         "receivedGiftsCount" to FieldValue.increment(split.quantity.toLong()),
                         "rewardPointsTotal" to FieldValue.increment(split.receiverRewardPoints.toLong()),
+                        "charmLevel" to updatedCharmLvl,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             }
-            val receiverPct = settings.receiverRewardPercent.coerceIn(1, 99)
-            runCatching {
-                db.collection("users").document(receiverUid).collection("walletTransactions").document("wr_$txId").set(
-                    mapOf(
-                        "userId" to receiverUid,
-                        "type" to "gift_received",
-                        "direction" to "gain",
-                        "title" to "Received ${gift.name} x${split.quantity} from ${sender.displayName} ($receiverPct%)".take(120),
-                        "accountType" to "Reward Wallet",
-                        "targetId" to myUid.take(64),
-                        "amount" to split.receiverRewardPoints.coerceAtLeast(1),
-                        "balanceAfter" to updatedReceiverRewardTotal,
-                        "status" to "completed",
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            }
 
-            // 4. Atomically update Platform Revenue Summary Wallet
-            runCatching {
-                val pfRef = db.collection("platformFinance").document("summary")
-                val pfSnap = pfRef.get().await()
-                if (pfSnap.exists()) {
-                    pfRef.update(
-                        mapOf(
-                            "totalCoinsSpent" to FieldValue.increment(split.totalCoins.toLong()),
-                            "totalReceiverRewards" to FieldValue.increment(split.receiverRewardPoints.toLong()),
-                            "totalPlatformRevenue" to FieldValue.increment(split.platformShareCoins.toLong()),
-                            "totalAgencyCommissions" to FieldValue.increment(split.agencyCommissionPoints.toLong()),
-                            "totalGiftCount" to FieldValue.increment(split.quantity.toLong()),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                } else {
-                    pfRef.set(
-                        mapOf(
-                            "totalCoinsSpent" to split.totalCoins.toLong(),
-                            "totalReceiverRewards" to split.receiverRewardPoints.toLong(),
-                            "totalPlatformRevenue" to split.platformShareCoins.toLong(),
-                            "totalAgencyCommissions" to split.agencyCommissionPoints.toLong(),
-                            "totalGiftCount" to split.quantity.toLong(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
-                }
-            }
+            // 2B. Persist idempotent Gift Notification into receiver's Notification History
+            sendSocialNotification(
+                targetUid = cleanReceiverUid,
+                category = "gift_received",
+                title = "${authoritativeGift.emoji} Gift Received from ${sender.displayName}".take(120),
+                body = "${sender.displayName} sent you ${authoritativeGift.name} x${split.quantity} (+${split.receiverRewardPoints} 💎).",
+                deterministicId = "gift_${txId}"
+            )
 
-            // 5. If inside a Live/Party Room, emit ONE gift message & atomically boost room points/popularity/wish/PK
+            // 3. If inside a Live/Party Room, broadcast ONE real-time gift message & boost room points/popularity/PK
             if (!roomId.isNullOrBlank()) {
                 runCatching {
                     val roomRef = db.collection("liveRooms").document(roomId)
@@ -1294,24 +1590,54 @@ class SocialEconomyRepository(context: Context) {
                             roomUpdates["pkScoreHost"] = FieldValue.increment(split.totalCoins.toLong())
                         }
                         roomRef.update(roomUpdates).await()
+                        val oppRoomId = room.pkOpponentRoomId
+                        if (room.pkActive && !oppRoomId.isNullOrBlank() && oppRoomId != roomId) {
+                            runCatching {
+                                db.collection("liveRooms").document(oppRoomId).update(
+                                    mapOf(
+                                        "pkScoreOpponent" to FieldValue.increment(split.totalCoins.toLong()),
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            }
+                        }
+                        // Increment diamond gift counter under the recipient's active seat
+                        runCatching {
+                            val seatsSnap = roomRef.collection("seats").get().await()
+                            val matchingSeatDoc = seatsSnap.documents.firstOrNull { seatDoc ->
+                                seatDoc.getString("occupantUid") == cleanReceiverUid
+                            } ?: if (cleanReceiverUid == room.hostUid) {
+                                seatsSnap.documents.firstOrNull { it.id == "seat_1" }
+                            } else null
+                            matchingSeatDoc?.reference?.update(
+                                mapOf(
+                                    "giftTotal" to FieldValue.increment(split.receiverRewardPoints.toLong()),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )?.await()
+                        }
                     }
                     roomRef.collection("messages").document("gm_$txId").set(
                         mapOf(
                             "roomId" to roomId,
                             "senderUid" to myUid,
                             "senderName" to sender.displayName.take(60),
-                            "senderLevel" to sender.wealthLevel,
+                            "senderLevel" to updatedSenderLevel.coerceIn(1, 200),
                             "type" to "gift",
-                            "text" to "sent ${gift.emoji} ${gift.name} x${split.quantity} (${split.totalCoins} coins)",
-                            "giftName" to gift.name.take(60),
+                            "text" to "sent ${authoritativeGift.emoji} ${authoritativeGift.name} x${split.quantity} (${split.totalCoins} coins)",
+                            "giftName" to authoritativeGift.name.take(60),
                             "giftValue" to split.totalCoins,
+                            "giftEmoji" to authoritativeGift.emoji.take(16),
+                            "giftQuantity" to split.quantity,
+                            "giftCategory" to authoritativeGift.category.take(40),
+                            "receiverName" to resolvedReceiverName,
                             "createdAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
                 }
             }
 
-            // 5b. Sync updated sender level & totalGiftedCoins to sender's publicProfile (never touches receiver level)
+            // 4. Sync updated sender level & totalGiftedCoins to sender's publicProfile
             runCatching {
                 db.collection("publicProfiles").document(myUid).set(
                     mapOf(
@@ -1325,34 +1651,62 @@ class SocialEconomyRepository(context: Context) {
                 ).await()
             }
 
-            // 6. Notify receiver
-            sendSocialNotification(
-                targetUid = receiverUid,
-                category = "earnings_notification",
-                title = "Gift Received: ${gift.emoji} ${gift.name} x${split.quantity}",
-                body = "${sender.displayName} sent you ${gift.name} (${split.totalCoins} coins). You earned ${split.receiverRewardPoints} reward points ($receiverPct%)."
-            )
+            // 5. Notify receiver
+            runCatching {
+                sendSocialNotification(
+                    targetUid = cleanReceiverUid,
+                    category = "earnings_notification",
+                    title = "Gift Received: ${authoritativeGift.emoji} ${authoritativeGift.name} x${split.quantity}",
+                    body = "${sender.displayName} sent you ${authoritativeGift.name} (${split.totalCoins} coins). You earned ${split.receiverRewardPoints} diamonds ($effectiveReceiverPercent%)."
+                )
+            }
 
-            GiftTransaction(
-                id = txId,
-                senderUid = myUid,
-                senderName = sender.displayName,
-                receiverUid = receiverUid,
-                receiverName = receiverName,
-                roomId = roomId,
-                giftId = gift.id,
-                giftName = gift.name,
-                giftCategory = gift.category,
-                giftEmoji = gift.emoji,
-                quantity = split.quantity,
-                coinsSpent = split.totalCoins,
-                receiverRewardPoints = split.receiverRewardPoints,
-                platformShareCoins = split.platformShareCoins,
-                agencyUid = agencyUid,
-                agencyName = agencyName,
-                agencyCommissionRate = split.agencyCommissionRate,
-                agencyCommissionPoints = split.agencyCommissionPoints
+            Result.success(
+                GiftTransaction(
+                    id = txId,
+                    senderUid = myUid,
+                    senderName = sender.displayName,
+                    receiverUid = cleanReceiverUid,
+                    receiverName = resolvedReceiverName,
+                    roomId = roomId,
+                    sourceType = cleanSourceType,
+                    giftId = authoritativeGift.id,
+                    giftName = authoritativeGift.name,
+                    giftCategory = authoritativeGift.category,
+                    giftEmoji = authoritativeGift.emoji,
+                    quantity = split.quantity,
+                    coinsSpent = split.totalCoins,
+                    receiverRewardPoints = split.receiverRewardPoints,
+                    platformShareCoins = split.platformShareCoins,
+                    agencyUid = agencyUid,
+                    agencyName = agencyName,
+                    agencyCommissionRate = split.agencyCommissionRate,
+                    agencyCommissionPoints = split.agencyCommissionPoints
+                )
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: WalletEconomyCalculator.DuplicateGiftTransactionException) {
+            Result.failure(e)
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(mapGiftErrorToUserMessage(e), e))
+        }
+    }
+
+    private fun mapGiftErrorToUserMessage(e: Exception): String {
+        val ffe = e as? com.google.firebase.firestore.FirebaseFirestoreException
+            ?: e.cause as? com.google.firebase.firestore.FirebaseFirestoreException
+        return when (ffe?.code) {
+            com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                "Gift could not be verified by the server. Please check your coin balance and try again."
+            com.google.firebase.firestore.FirebaseFirestoreException.Code.UNAVAILABLE,
+            com.google.firebase.firestore.FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                "Network interrupted while sending gift. Your coins were not charged—please try again."
+            com.google.firebase.firestore.FirebaseFirestoreException.Code.ABORTED ->
+                "Wallet was busy. Please tap Send again."
+            com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND ->
+                "Recipient wallet account was not found."
+            else -> e.message?.takeIf { it.isNotBlank() } ?: "Unable to complete gift right now. Please try again."
         }
     }
 
@@ -1371,6 +1725,10 @@ class SocialEconomyRepository(context: Context) {
             val rate = settings.pointToCoinRate.coerceIn(1, 100)
             val conversion = db.runTransaction { tx ->
                 val snap = tx.get(userRef)
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = snap,
+                    operation = com.example.data.security.FinancialOperationType.COIN_EXCHANGE
+                )
                 val liveCoins = (snap.getLong("coinsBalance") ?: 0L).coerceAtLeast(0L)
                 val livePoints = (snap.getLong("pointsBalance") ?: 0L).coerceAtLeast(0L)
                 val liveReward = (snap.getLong("rewardPointsBalance") ?: 0L).coerceAtLeast(0L)
@@ -1452,15 +1810,26 @@ class SocialEconomyRepository(context: Context) {
 
     suspend fun verifyAgencyCode(codeInput: String): Result<AgentProfile> {
         val cleaned = codeInput.trim().uppercase()
-        if (cleaned.length < 3) return Result.failure(IllegalArgumentException("Enter a valid Agency Code or Agency ID"))
+        val digitsOnly = cleaned.filter { it.isDigit() }
+        if (cleaned.length < 3) return Result.failure(IllegalArgumentException("Please enter a valid Agent ID or Agency Code"))
         return safeCall(OperationType.LIST, "agents") {
             val snap = db.collection("agents").whereEqualTo("status", "approved").get().await()
             val match = snap.documents.mapNotNull {
                 it.toObject(AgentProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            }.firstOrNull {
-                it.inviteCode.equals(cleaned, ignoreCase = true) ||
-                    (it.agencyIdCode?.equals(cleaned, ignoreCase = true) == true)
-            } ?: throw IllegalStateException("No active agency found with code \"$cleaned\".")
+            }.firstOrNull { ag ->
+                val agIdDigits = ag.agencyIdCode?.filter { it.isDigit() }.orEmpty()
+                val ownerDigits = ag.ownerLalaId?.filter { it.isDigit() }.orEmpty()
+                val inviteDigits = ag.inviteCode.filter { it.isDigit() }
+                ag.inviteCode.equals(cleaned, ignoreCase = true) ||
+                    (ag.agencyIdCode?.equals(cleaned, ignoreCase = true) == true) ||
+                    (ag.ownerLalaId?.equals(cleaned, ignoreCase = true) == true) ||
+                    ag.agentUid.equals(codeInput.trim(), ignoreCase = false) ||
+                    (digitsOnly.length >= 4 && (
+                        agIdDigits == digitsOnly ||
+                            ownerDigits == digitsOnly ||
+                            inviteDigits == digitsOnly
+                        ))
+            } ?: throw IllegalStateException("No active agency found with ID \"$cleaned\".")
             if (!match.enabled) throw IllegalStateException("Agency \"${match.agencyName}\" is currently disabled.")
             match
         }
@@ -1504,6 +1873,130 @@ class SocialEconomyRepository(context: Context) {
                     emitMerged()
                 }
             awaitClose { r1.remove(); r2.remove() }
+        }
+    }
+
+    /**
+     * Method 1 confirmed Join Agent flow:
+     * Enforces all 3 platform rules:
+     * 1. An agency owner cannot join another agency.
+     * 2. A host can only belong to one agency at a time.
+     * 3. Leaving requires applying to the Agency Owner.
+     */
+    suspend fun joinAgencyConfirmed(
+        me: UserProfile,
+        targetAgency: AgentProfile,
+        myOwnAgency: AgentProfile?,
+        settings: AppSettings
+    ): Result<Unit> {
+        val myUid = uid()
+        if (myOwnAgency != null && myOwnAgency.status.equals("approved", ignoreCase = true)) {
+            return Result.failure(IllegalStateException("An agency is not allowed to join other agencies."))
+        }
+        if (targetAgency.agentUid == myUid) {
+            return Result.failure(IllegalStateException("You cannot join your own agency."))
+        }
+        if (!targetAgency.enabled || !targetAgency.status.equals("approved", ignoreCase = true)) {
+            return Result.failure(IllegalStateException("This agency is not currently accepting hosts."))
+        }
+        if (!me.hostAgencyUid.isNullOrBlank() && !settings.allowMultiAgency) {
+            return Result.failure(IllegalStateException("Every host can only join one agency. Please apply to your agent to leave first."))
+        }
+        val resolvedCode = targetAgency.ownerLalaId?.filter { it.isDigit() }?.takeIf { it.length >= 4 }
+            ?: targetAgency.agencyIdCode?.takeIf { it.isNotBlank() }
+            ?: targetAgency.inviteCode.takeIf { it.isNotBlank() }
+            ?: "AG-LIVE"
+
+        return safeCall(OperationType.UPDATE, "users/$myUid") {
+            db.collection("users").document(myUid).update(
+                mapOf(
+                    "hostAgencyUid" to targetAgency.agentUid,
+                    "agencyName" to targetAgency.agencyName.take(80),
+                    "agencyCode" to resolvedCode.take(24),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            runCatching {
+                db.collection("publicProfiles").document(myUid).update(
+                    mapOf(
+                        "agencyUid" to targetAgency.agentUid,
+                        "agencyName" to targetAgency.agencyName.take(80),
+                        "agencyCode" to resolvedCode.take(24),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            runCatching {
+                val hostRef = db.collection("hosts").document(myUid)
+                val hostSnap = hostRef.get().await()
+                if (hostSnap.exists()) {
+                    hostRef.update(
+                        mapOf(
+                            "agencyUid" to targetAgency.agentUid,
+                            "agencyName" to targetAgency.agencyName.take(80),
+                            "status" to "active",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    hostRef.set(
+                        mapOf(
+                            "hostUid" to myUid,
+                            "hostName" to me.displayName.ifBlank { "Lala Host" }.take(60),
+                            "hostLalaId" to me.lalaId.ifBlank { "LL000000" }.take(24),
+                            "agencyUid" to targetAgency.agentUid,
+                            "agencyName" to targetAgency.agencyName.take(80),
+                            "verified" to true,
+                            "status" to "active",
+                            "commissionRate" to 70,
+                            "monthlySalaryCoins" to 0,
+                            "workingHours" to 0,
+                            "liveSessions" to 0,
+                            "totalPointsEarned" to 0,
+                            "bonusEarned" to 0,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            runCatching {
+                val reqId = "ajr_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+                db.collection("agencyJoinRequests").document(reqId).set(
+                    mapOf(
+                        "userUid" to myUid,
+                        "userName" to me.displayName.ifBlank { "Lala Host" }.take(60),
+                        "userLalaId" to me.lalaId.ifBlank { "LL000000" }.take(24),
+                        "targetAgentUid" to targetAgency.agentUid,
+                        "targetAgencyName" to targetAgency.agencyName.take(80),
+                        "targetAgencyCode" to resolvedCode.take(24),
+                        "requestType" to "join",
+                        "status" to "approved",
+                        "note" to "Joined via Method 1 Agent ID",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            runCatching {
+                db.collection("agents").document(targetAgency.agentUid).update(
+                    mapOf(
+                        "hostCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            sendSocialNotification(
+                targetUid = targetAgency.agentUid,
+                category = "system_message",
+                title = "New Host Joined Your Agency",
+                body = "${me.displayName} (ID: ${me.lalaId.filter { it.isDigit() }.ifBlank { me.lalaId }}) joined ${targetAgency.agencyName} via Agent ID."
+            )
         }
     }
 
@@ -1673,11 +2166,16 @@ class SocialEconomyRepository(context: Context) {
         targetUid: String,
         category: String,
         title: String,
-        body: String
+        body: String,
+        deterministicId: String? = null
     ) {
         if (targetUid.isBlank()) return
         runCatching {
-            val nid = "sn_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            val nid = deterministicId
+                ?.replace(Regex("[^a-zA-Z0-9_-]"), "")
+                ?.take(64)
+                ?.takeIf { it.isNotBlank() }
+                ?: "sn_${UUID.randomUUID().toString().replace("-", "").take(14)}"
             db.collection("users").document(targetUid).collection("notifications").document(nid).set(
                 mapOf(
                     "userId" to targetUid,

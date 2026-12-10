@@ -970,8 +970,33 @@ export function CeoPolicyCenterPage() {
 
           {section === "s8_withdrawal_fees" && (
             <LuxuryCard
-              title="8. Withdrawal Fees & Tax Charges (By Payout Rail)"
-              subtitle="Transparent fee & tax percentages shown to hosts & agents before withdrawal confirmation"
+              title="8. Withdrawal Fees, Min Fee & Tax Charges (By Payout Rail)"
+              subtitle="Live Fee %, Minimum Fee ($/u), and Tax % synced to Android 'My income' screen"
+              action={
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((p) => {
+                      const existingIds = new Set(p.withdrawalPolicy.paymentMethods.map((m) => m.methodId));
+                      const toAdd = [
+                        { methodId: "usdt_binance", displayName: "USDT (Binance)", region: "Global", currencyCode: "USD", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "Within 24 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+                        { methodId: "usdt_binance_pay", displayName: "USDT Binance Pay", region: "Global", currencyCode: "USD", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "Instant – 24 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+                      ].filter((m) => !existingIds.has(m.methodId));
+                      if (toAdd.length === 0) return p;
+                      return {
+                        ...p,
+                        withdrawalPolicy: {
+                          ...p.withdrawalPolicy,
+                          paymentMethods: [...toAdd, ...p.withdrawalPolicy.paymentMethods],
+                        },
+                      };
+                    })
+                  }
+                  className={btnSecondaryCls}
+                >
+                  + Ensure USDT Binance &amp; Binance Pay
+                </button>
+              }
             >
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2 text-xs">
                 {draft.withdrawalPolicy.paymentMethods.map((m, idx) => (
@@ -980,8 +1005,8 @@ export function CeoPolicyCenterPage() {
                       <div className="font-bold text-zinc-100">{m.displayName}</div>
                       <div className="text-[10px] text-zinc-400">{m.region} • {m.currencyCode}</div>
                     </div>
-                    <div className="flex gap-2">
-                      <label className="w-20">
+                    <div className="flex gap-1.5">
+                      <label className="w-16">
                         <span className="text-[9px] text-zinc-500">Fee %</span>
                         <input
                           type="number"
@@ -997,7 +1022,23 @@ export function CeoPolicyCenterPage() {
                           }
                         />
                       </label>
-                      <label className="w-20">
+                      <label className="w-16">
+                        <span className="text-[9px] text-zinc-500">Min ($/u)</span>
+                        <input
+                          type="number"
+                          step="0.1"
+                          className={inputCls}
+                          value={m.minFeeUsd ?? 1.5}
+                          onChange={(e) =>
+                            setDraft((p) => {
+                              const next = [...p.withdrawalPolicy.paymentMethods];
+                              next[idx] = { ...next[idx], minFeeUsd: Number(e.target.value) || 0 };
+                              return { ...p, withdrawalPolicy: { ...p.withdrawalPolicy, paymentMethods: next } };
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="w-16">
                         <span className="text-[9px] text-zinc-500">Tax %</span>
                         <input
                           type="number"

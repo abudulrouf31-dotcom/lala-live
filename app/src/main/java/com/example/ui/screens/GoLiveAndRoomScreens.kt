@@ -54,11 +54,7 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.*
-import com.example.data.live.GoLiveReadinessGate
-import com.example.data.live.GoLiveReadinessResult
-import com.example.data.live.LiveRoomLifecycleEngine
-import com.example.data.live.NetworkQualityLevel
-import com.example.data.live.SeatInvitation
+import com.example.data.live.*
 import com.example.live.music.LiveMusicTrack
 import com.example.live.music.LiveMusicUiState
 import com.example.live.network.ConnectivityUiState
@@ -106,11 +102,19 @@ fun GoLiveSetupScreen(
     onStopZegoPreLivePreview: (TextureView?) -> Unit = {},
     onSwitchZegoCamera: (Boolean) -> Unit = {},
     onUploadCoverPhoto: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+    onUploadPartyBackground: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+    friendsList: List<PublicProfile> = emptyList(),
+    onInviteFriend: (PublicProfile) -> Unit = {},
     onScheduleEvent: (title: String, category: String, whenLabel: String) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
     onOpenRanking: () -> Unit,
     onOpenFaceVerification: () -> Unit = {},
     onOpenEditProfile: () -> Unit = {},
+    requireFaceVerification: Boolean = false,
+    requireProfileAndCover: Boolean = false,
+    isStartingLive: Boolean = false,
+    liveStartError: String? = null,
+    onDismissLiveStartError: () -> Unit = {},
     onLaunchConfigured: (LiveLaunchConfig) -> Unit
 ) {
     val handleSafeBack = {
@@ -119,15 +123,21 @@ fun GoLiveSetupScreen(
     }
     BackHandler(onBack = handleSafeBack)
     val context = LocalContext.current
+    val partyRulesPrefs = remember(context) {
+        context.getSharedPreferences("lala_party_rules_prefs", android.content.Context.MODE_PRIVATE)
+    }
 
     var isPartyMode by remember { mutableStateOf(initialPartyMode) }
-    var partySubMode by remember { mutableStateOf("voice") } // "video" | "voice"
+    var partySubMode by remember { mutableStateOf("voice") } // "voice" | "video" | "voice_video"
     var seatCount by remember { mutableIntStateOf(6) }
+    var videoSeatCount by remember { mutableIntStateOf(0) }
+    var selectedBgKey by remember { mutableStateOf("velvet") }
+    var customBgUrl by remember { mutableStateOf<String?>(null) }
     var streamQuality by remember(zegoState.telemetry.userTargetPreset) {
         mutableStateOf(zegoState.telemetry.userTargetPreset)
     }
-    var title by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Chatting") }
+    var title by remember(profile?.displayName) { mutableStateOf(profile?.displayName.orEmpty()) }
+    var category by remember { mutableStateOf(PartyRoomCatalogs.partyTags.first()) }
     var privateRoom by remember { mutableStateOf(false) }
     var roomPassword by remember { mutableStateOf("") }
     var roomIntro by remember { mutableStateOf("") }
@@ -143,12 +153,34 @@ fun GoLiveSetupScreen(
     var useFrontCamera by remember { mutableStateOf(true) }
 
     var showCoverPolicyScreen by remember { mutableStateOf(false) }
+    var showPartyCoverSheet by remember { mutableStateOf(false) }
+    var showPartyBackgroundSheet by remember { mutableStateOf(false) }
+    var showPartySeatModeSheet by remember { mutableStateOf(false) }
+    var showPartyInviteSheet by remember { mutableStateOf(false) }
+    var showPartyRulesDialog by remember(isPartyMode) {
+        mutableStateOf(isPartyMode && !partyRulesPrefs.getBoolean("party_rules_accepted", false))
+    }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showBeautyStudioSheet by remember { mutableStateOf(false) }
     var readinessWarning by remember { mutableStateOf<String?>(null) }
 
-    val readiness = remember(profile, coverUri) {
-        GoLiveReadinessGate.evaluate(profile = profile, selectedCoverUri = coverUri)
+    val encodedPartyTheme = remember(selectedBgKey, customBgUrl, partySubMode, videoSeatCount) {
+        PartyRoomConfigCodec.encode(
+            backgroundKey = selectedBgKey,
+            customBackgroundUrl = customBgUrl,
+            seatMode = partySubMode,
+            videoSeatCount = videoSeatCount
+        )
+    }
+
+    val readiness = remember(profile, coverUri, requireFaceVerification, requireProfileAndCover) {
+        GoLiveReadinessGate.evaluate(
+            profile = profile,
+            selectedCoverUri = coverUri,
+            requireFaceVerification = requireFaceVerification,
+            requireProfileAndCover = requireProfileAndCover,
+            requireCoverPhoto = false
+        )
     }
     LaunchedEffect(readiness.canGoLive) {
         if (readiness.canGoLive) readinessWarning = null
@@ -159,10 +191,27 @@ fun GoLiveSetupScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasAudioPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        hasCameraPerm = result[Manifest.permission.CAMERA] == true
+        hasCameraPerm = result[Manifest.permission.CAMERA]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        hasAudioPerm = result[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+    }
+    LaunchedEffect(Unit) {
+        val missing = buildList {
+            if (!hasCameraPerm) add(Manifest.permission.CAMERA)
+            if (!hasAudioPerm) add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (missing.isNotEmpty()) {
+            permLauncher.launch(missing.toTypedArray())
+        }
     }
 
     if (showCoverPolicyScreen) {
@@ -174,7 +223,7 @@ fun GoLiveSetupScreen(
             onPickNewCover = { picked ->
                 onUploadCoverPhoto(picked) { savedDataUri ->
                     coverUri = savedDataUri
-                    uploadsUsed = (uploadsUsed + 1).coerceAtMost(5)
+                    uploadsUsed = (uploadsUsed + 1).coerceAtMost(3)
                 }
             },
             onBack = { showCoverPolicyScreen = false }
@@ -182,8 +231,539 @@ fun GoLiveSetupScreen(
         return
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(LalaLuxuryColors.StageAbyss)) {
-        // Backdrop: Real ZEGOCLOUD GPU Beauty Camera Preview when configured, CameraX fallback if unconfigured
+    if (isPartyMode) {
+        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF14071B))) {
+            PartyRoomBackgroundLayer(
+                roomTheme = encodedPartyTheme,
+                videoParty = partySubMode != "voice",
+                modifier = Modifier.fillMaxSize()
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                // Top Row: Rules icon + Close X
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0x55180A26),
+                        border = BorderStroke(0.7.dp, Color(0x44FFFFFF)),
+                        modifier = Modifier.clickable { showPartyRulesDialog = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = "Party Rules", tint = Color(0xFFFDE68A), modifier = Modifier.size(14.dp))
+                            Text("Rules", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    IconButton(
+                        onClick = handleSafeBack,
+                        modifier = Modifier.testTag("go_live_close_button")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close Party Setup", tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                }
+
+                // Scrollable Setup Card + Live Seat Preview
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Clean Translucent Top Setup Card (Cover + Title X/100 + Party Tags)
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0x8A1A0E26),
+                        border = BorderStroke(0.8.dp, Color(0x33FFFFFF)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(66.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFF2D1642))
+                                        .border(1.dp, Color(0x66FFFFFF), RoundedCornerShape(14.dp))
+                                        .clickable { showPartyCoverSheet = true }
+                                        .testTag("go_live_change_cover_box")
+                                ) {
+                                    val previewModel = remember(coverUri) {
+                                        resolveLalaImageModel(coverUri?.takeIf { it.isNotBlank() })
+                                    }
+                                    if (previewModel != null) {
+                                        AsyncImage(
+                                            model = previewModel,
+                                            contentDescription = "Room Cover",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(Brush.linearGradient(listOf(Color(0xFF5B21B6), Color(0xFF9333EA)))),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Default.AddPhotoAlternate,
+                                                contentDescription = "Add Required Cover",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .background(Color(0xCC8B5CF6))
+                                            .padding(vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (coverUri.isNullOrBlank()) "Cover" else "Change",
+                                            fontSize = 10.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.width(10.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    TextField(
+                                        value = title,
+                                        onValueChange = { if (it.length <= 100) title = it },
+                                        placeholder = {
+                                            Text("Enter party room title (11-100 chars)", fontSize = 13.5.sp, color = Color.White.copy(alpha = 0.6f))
+                                        },
+                                        maxLines = 2,
+                                        textStyle = LocalTextStyle.current.copy(fontSize = 14.5.sp, color = Color.White, fontWeight = FontWeight.SemiBold),
+                                        colors = TextFieldDefaults.colors(
+                                            focusedContainerColor = Color.Transparent,
+                                            unfocusedContainerColor = Color.Transparent,
+                                            focusedIndicatorColor = Color.Transparent,
+                                            unfocusedIndicatorColor = Color.Transparent,
+                                            cursorColor = Color(0xFFEC72F8)
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 52.dp)
+                                            .testTag("go_live_title_input")
+                                    )
+                                    Text(
+                                        text = "${title.length}/100",
+                                        fontSize = 11.sp,
+                                        color = if (title.length in 11..100) Color(0xFFD8B4FE) else Color.White.copy(alpha = 0.65f),
+                                        modifier = Modifier.align(Alignment.End)
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = Color(0x22FFFFFF))
+
+                            Text(
+                                text = "Choose your party tag:",
+                                fontSize = 11.5.sp,
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontWeight = FontWeight.Medium
+                            )
+
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(PartyRoomCatalogs.partyTags) { tag ->
+                                    val active = category == tag
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(
+                                                if (active) Brush.horizontalGradient(listOf(Color(0xFFEC72F8), Color(0xFFA87BFF)))
+                                                else Brush.horizontalGradient(listOf(Color(0x26FFFFFF), Color(0x26FFFFFF)))
+                                            )
+                                            .clickable { category = tag }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .testTag("party_tag_${tag.replace(" ", "_").lowercase()}")
+                                    ) {
+                                        Text(
+                                            text = tag,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live Seat Preview directly on selected background
+                    PartySetupSeatPreviewGrid(
+                        hostName = profile?.displayName ?: "Host",
+                        hostAvatarUri = profile?.avatarUri ?: coverUri,
+                        seatMode = partySubMode,
+                        seatCount = seatCount,
+                        videoSeatCount = videoSeatCount,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+
+                    GoLiveReadinessChecklistCard(
+                        readiness = readiness,
+                        warningMessage = readinessWarning,
+                        onVerifyFace = onOpenFaceVerification,
+                        onUploadProfilePhoto = onOpenEditProfile,
+                        onUploadCoverPhoto = { showPartyCoverSheet = true }
+                    )
+                }
+
+                // Bottom Controls: Share + Seat Count + Gallery / Start Party / More + Party|Live Switcher
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // Share + Seat Mode Quick Controls
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(42.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clickable { showPartyInviteSheet = true }
+                                .testTag("party_setup_share_btn")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x38FFFFFF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = "Share party", tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                            Text("Share", fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.88f))
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .clickable { showPartySeatModeSheet = true }
+                                .testTag("party_setup_seats_btn")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0x38FFFFFF)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = when (partySubMode) {
+                                        "video" -> Icons.Default.Videocam
+                                        "voice_video" -> Icons.Default.Duo
+                                        else -> Icons.Default.EventSeat
+                                    },
+                                    contentDescription = "Seat mode",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text("$seatCount", fontSize = 11.5.sp, color = Color.White.copy(alpha = 0.88f), fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (!readiness.canGoLive) {
+                        GoLiveReadinessChecklistCard(
+                            readiness = readiness,
+                            warningMessage = readinessWarning,
+                            onVerifyFace = onOpenFaceVerification,
+                            onUploadProfilePhoto = onOpenEditProfile,
+                            onUploadCoverPhoto = { showPartyCoverSheet = true }
+                        )
+                    }
+                    if (!liveStartError.isNullOrBlank()) {
+                        LiveStartErrorBanner(
+                            error = liveStartError,
+                            onDismiss = onDismissLiveStartError
+                        )
+                    }
+
+                    // Primary Row: Background Gallery + Start Party Gradient Pill + More/Beauty
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x38FFFFFF))
+                                .clickable { showPartyBackgroundSheet = true }
+                                .testTag("party_setup_bg_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Select party background", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+
+                        val remainingSteps = (readiness.requiredCount - readiness.completedCount).coerceAtLeast(0)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .clip(RoundedCornerShape(25.dp))
+                                .background(
+                                    if (isStartingLive) {
+                                        Brush.horizontalGradient(listOf(Color(0xFF8B5CF6), Color(0xFF6D28D9)))
+                                    } else {
+                                        Brush.horizontalGradient(listOf(Color(0xFFEC72F8), Color(0xFFA87BFF)))
+                                    }
+                                )
+                                .clickable(enabled = !isStartingLive) {
+                                    if (!readiness.canGoLive) {
+                                        readinessWarning = readiness.blockingMessage
+                                        when {
+                                            readiness.faceVerificationRequired && !readiness.hasFaceVerification -> onOpenFaceVerification()
+                                            readiness.profileAndCoverRequired && !readiness.hasProfilePhoto -> onOpenEditProfile()
+                                            readiness.effectiveCoverRequired && !readiness.hasCoverPhoto -> showPartyCoverSheet = true
+                                        }
+                                        return@clickable
+                                    }
+                                    val cleanTitle = title.trim().ifEmpty { "${profile?.displayName ?: "Lala"}'s $category Party" }
+                                    onLaunchConfigured(
+                                        LiveLaunchConfig(
+                                            title = cleanTitle.take(100),
+                                            category = category,
+                                            language = "English",
+                                            roomType = "voice_party",
+                                            seatCount = seatCount,
+                                            privateRoom = privateRoom,
+                                            coverUri = coverUri,
+                                            coverMode = coverMode,
+                                            allowAudienceGifts = allowAudienceGifts,
+                                            invisibleSpectators = invisibleSpectators,
+                                            micApprovalRequired = micApprovalRequired,
+                                            micRequestScope = micRequestScope,
+                                            roomIntro = roomIntro.trim().ifBlank { null },
+                                            roomPassword = roomPassword.trim().ifBlank { null },
+                                            videoParty = partySubMode == "video" || partySubMode == "voice_video",
+                                            roomTheme = encodedPartyTheme,
+                                            streamQuality = streamQuality
+                                        )
+                                    )
+                                }
+                                .testTag("go_live_start_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isStartingLive) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.2.dp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Starting Party...",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = if (!readiness.canGoLive) {
+                                        if (!readiness.hasCoverPhoto) "Select Cover Photo" else "Complete $remainingSteps Step(s)"
+                                    } else {
+                                        "Start party"
+                                    },
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x38FFFFFF))
+                                .clickable {
+                                    if (partySubMode != "voice") showBeautyStudioSheet = true else showMoreSheet = true
+                                }
+                                .testTag("go_live_more_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (partySubMode != "voice") Icons.Default.AutoFixHigh else Icons.Default.Tune,
+                                contentDescription = "Party Settings",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    // Bottom Party | Live Switcher
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(true to "Party", false to "Live").forEach { (partyFlag, label) ->
+                            val active = isPartyMode == partyFlag
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable { isPartyMode = partyFlag }
+                                    .testTag(if (partyFlag) "mode_switch_party" else "mode_switch_live")
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) Color.White else Color.White.copy(alpha = 0.55f)
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(18.dp)
+                                        .height(3.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) Color(0xFFEC72F8) else Color.Transparent)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showPartyRulesDialog) {
+            PartyRulesAgreementDialog(
+                onAgreed = {
+                    partyRulesPrefs.edit().putBoolean("party_rules_accepted", true).apply()
+                    showPartyRulesDialog = false
+                },
+                onDismiss = { showPartyRulesDialog = false }
+            )
+        }
+
+        if (showPartyCoverSheet) {
+            ChangeRoomCoverSheet(
+                currentCoverUri = coverUri ?: profile?.avatarUri,
+                dailyUploadsUsed = uploadsUsed,
+                onPickNewCover = { picked ->
+                    onUploadCoverPhoto(picked) { savedUrl ->
+                        coverUri = savedUrl
+                        uploadsUsed = (uploadsUsed + 1).coerceAtMost(3)
+                    }
+                },
+                onDismiss = { showPartyCoverSheet = false }
+            )
+        }
+
+        if (showPartyBackgroundSheet) {
+            SelectPartyBackgroundSheet(
+                selectedBgKey = selectedBgKey,
+                customBackgroundUrl = customBgUrl,
+                onSelectPreset = { presetId ->
+                    selectedBgKey = presetId
+                    customBgUrl = null
+                },
+                onUploadCustomBackground = { uri ->
+                    customBgUrl = uri.toString()
+                    selectedBgKey = "custom"
+                    onUploadPartyBackground(uri) { uploadedUrl ->
+                        customBgUrl = uploadedUrl
+                    }
+                },
+                onDismiss = { showPartyBackgroundSheet = false }
+            )
+        }
+
+        if (showPartySeatModeSheet) {
+            PartySeatModeSheet(
+                currentMode = partySubMode,
+                currentSeatCount = seatCount,
+                currentVideoSeats = videoSeatCount,
+                onConfirm = { mode, total, vidCount ->
+                    partySubMode = mode
+                    seatCount = total
+                    videoSeatCount = vidCount
+                },
+                onDismiss = { showPartySeatModeSheet = false }
+            )
+        }
+
+        if (showPartyInviteSheet) {
+            PartyInviteFriendsSheet(
+                friends = friendsList,
+                onInvite = onInviteFriend,
+                onDismiss = { showPartyInviteSheet = false }
+            )
+        }
+
+        if (showMoreSheet) {
+            PreLiveMoreSheet(
+                allowAudienceGifts = allowAudienceGifts,
+                invisibleSpectators = invisibleSpectators,
+                publicChatOpen = publicChatOpen,
+                roomPassword = roomPassword,
+                roomIntro = roomIntro,
+                micApprovalRequired = micApprovalRequired,
+                micRequestScope = micRequestScope,
+                onToggleAudienceGifts = { allowAudienceGifts = it },
+                onToggleInvisibleSpectators = { invisibleSpectators = it },
+                onTogglePublicChat = { publicChatOpen = it },
+                onSavePassword = { roomPassword = it },
+                onSaveIntro = { roomIntro = it },
+                onSaveSpeechSettings = { req, scope ->
+                    micApprovalRequired = req
+                    micRequestScope = scope
+                },
+                onScheduleEvent = onScheduleEvent,
+                onDismiss = { showMoreSheet = false }
+            )
+        }
+
+        if (showBeautyStudioSheet) {
+            ZegoBeautyStudioSheet(
+                settings = beautySettings,
+                isZegoConfigured = zegoState.isConfigured,
+                effectsEnvReady = zegoState.effectsEnvReady,
+                onUpdateSettings = onUpdateBeautySettings,
+                onDismiss = { showBeautyStudioSheet = false }
+            )
+        }
+        return
+    }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF0E0B1A))) {
+        // Backdrop: Bright, crystal-clear real ZEGOCLOUD GPU Camera Preview (no heavy dark purple haze)
         if ((!isPartyMode || partySubMode == "video") && hasCameraPerm) {
             if (zegoState.isConfigured) {
                 ZegoLocalPreviewSurface(
@@ -194,12 +774,18 @@ fun GoLiveSetupScreen(
             } else {
                 LiveCameraSurface(useFrontCamera = useFrontCamera, modifier = Modifier.fillMaxSize())
             }
+            // Light edge vignette only so text remains legible while face stays bright & clear
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0xA6140533), Color(0x381D0845), Color(0xDE0C0420))
+                            colorStops = arrayOf(
+                                0.0f to Color(0x44000000),
+                                0.25f to Color.Transparent,
+                                0.68f to Color.Transparent,
+                                1.0f to Color(0xAA000000)
+                            )
                         )
                     )
             )
@@ -212,521 +798,406 @@ fun GoLiveSetupScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar + Setup Card + Readiness Checklist + Income Ranking Banner
+            // Top Close + Frosted Cover & Title Card (Screenshot 1)
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LalaGlassCircleIconButton(
-                        icon = Icons.Default.Close,
-                        contentDescription = "Close Go Live",
-                        onClick = handleSafeBack,
-                        modifier = Modifier.testTag("go_live_close_button")
-                    )
-                    LalaCrownedLogoMark(showLiveRibbon = true, compact = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         if ((!isPartyMode || partySubMode == "video") && !hasCameraPerm) {
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = Color(0x88240A54),
-                                border = BorderStroke(1.dp, Color(0x88C89CFF)),
+                                color = Color(0x88000000),
                                 modifier = Modifier.clickable {
                                     permLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
                                 }
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(Icons.Default.CameraAlt, contentDescription = null, tint = LalaLuxuryColors.GoldBright, modifier = Modifier.size(14.dp))
-                                    Text("Camera", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    Icon(Icons.Default.CameraAlt, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                    Text("Enable Camera", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                                 }
                             }
                         } else if (!isPartyMode || partySubMode == "video") {
-                            LalaGlassCircleIconButton(
-                                icon = Icons.Default.Cameraswitch,
-                                contentDescription = "Flip Camera",
-                                onClick = {
-                                    val nextFront = !useFrontCamera
-                                    useFrontCamera = nextFront
-                                    if (zegoState.isConfigured) {
-                                        onSwitchZegoCamera(nextFront)
-                                    }
-                                }
-                            )
-                        }
-                        LalaGlassCircleIconButton(
-                            icon = if (privateRoom) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "Toggle Private Room",
-                            iconTint = if (privateRoom) LalaLuxuryColors.GoldBright else Color.White,
-                            onClick = { privateRoom = !privateRoom }
-                        )
-                    }
-                }
-
-                // Luminous Neon-Violet Translucent Top Setup Card (Cover + Title + Categories + Hourly Task)
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color(0xBD1A083C),
-                    border = BorderStroke(1.1.dp, Brush.linearGradient(listOf(Color(0x99E879F9), Color(0x667C3AED), Color(0x88FFC83D))))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Change Cover thumbnail (taps into LivePhotoPolicyScreen!)
                             Box(
                                 modifier = Modifier
-                                    .size(66.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF2B1059))
-                                    .border(1.4.dp, Brush.linearGradient(LalaLuxuryColors.GoldGradient), RoundedCornerShape(14.dp))
-                                    .clickable { showCoverPolicyScreen = true }
-                                    .testTag("go_live_change_cover_box")
-                            ) {
-                                val previewImg = coverUri?.takeIf { it.isNotBlank() }
-                                val decodedPreview = remember(previewImg) { resolveLalaImageModel(previewImg) }
-                                if (decodedPreview != null) {
-                                    AsyncImage(
-                                        model = decodedPreview,
-                                        contentDescription = "Stream Cover",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(Color(0xFF3A124C)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Default.AddPhotoAlternate,
-                                            contentDescription = "Add Required Live Cover",
-                                            tint = LalaLuxuryColors.GoldBright,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .background(Brush.verticalGradient(listOf(Color(0x881A063D), Color(0xDD14042E))))
-                                        .padding(vertical = 2.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        if (decodedPreview != null) "Change\nCover" else "Add Cover\nRequired",
-                                        fontSize = 8.5.sp,
-                                        lineHeight = 9.5.sp,
-                                        color = if (decodedPreview != null) LalaLuxuryColors.GoldBright else Color(0xFFFF9E9E),
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.width(10.dp))
-
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                // Compact inline title input
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    TextField(
-                                        value = title,
-                                        onValueChange = { if (it.length <= 80) title = it },
-                                        placeholder = {
-                                            Text("Please enter the content", fontSize = 14.sp, color = Color.White.copy(alpha = 0.85f), fontWeight = FontWeight.Medium)
-                                        },
-                                        singleLine = true,
-                                        textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, color = Color.White, fontWeight = FontWeight.SemiBold),
-                                        colors = TextFieldDefaults.colors(
-                                            focusedContainerColor = Color.Transparent,
-                                            unfocusedContainerColor = Color.Transparent,
-                                            focusedIndicatorColor = Color.Transparent,
-                                            unfocusedIndicatorColor = Color.Transparent,
-                                            cursorColor = LalaLuxuryColors.GoldBright
-                                        ),
-                                        trailingIcon = {
-                                            Icon(Icons.Default.Edit, contentDescription = null, tint = LalaLuxuryColors.GoldBright.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("go_live_title_input")
-                                    )
-                                }
-
-                                // Category pills
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(listOf("Chatting", "Singing", "Dancing", "Make Friends", "Music", "Gaming")) { cat ->
-                                        val selected = category == cat
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(
-                                                    if (selected) Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                                    else Brush.horizontalGradient(listOf(Color(0x553B167A), Color(0x55220A4D)))
-                                                )
-                                                .border(
-                                                    width = if (selected) 1.dp else 0.7.dp,
-                                                    color = if (selected) LalaLuxuryColors.GoldBright else Color(0x66C89CFF),
-                                                    shape = RoundedCornerShape(14.dp)
-                                                )
-                                                .clickable { category = cat }
-                                                .padding(horizontal = 11.dp, vertical = 4.5.dp)
-                                        ) {
-                                            Text(
-                                                text = cat,
-                                                fontSize = 11.sp,
-                                                color = Color.White,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = Color(0x33D8B4FE))
-
-                        // Hourly Task Earning Strip (1,000/h • 150,000 points left to level up)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenRanking),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
-                                    .background(Brush.linearGradient(LalaLuxuryColors.GoldGradient))
-                                    .border(1.dp, Color(0xFFFFF8D6), CircleShape),
+                                    .background(Color(0x44000000))
+                                    .clickable {
+                                        val nextFront = !useFrontCamera
+                                        useFrontCamera = nextFront
+                                        if (zegoState.isConfigured) {
+                                            onSwitchZegoCamera(nextFront)
+                                        }
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("$", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF471C00))
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("🪙 1,000/h", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = LalaLuxuryColors.GoldBright)
-                                    Text("150,000 points left to level up", fontSize = 10.sp, color = Color.White.copy(alpha = 0.8f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    items(listOf("3,000/h", "5,000/h", "9,000/h", "12,000/h")) { tier ->
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = Color(0x553B167A),
-                                            border = BorderStroke(0.8.dp, if (tier == "3,000/h") LalaLuxuryColors.GoldBright else Color(0x55C89CFF))
-                                        ) {
-                                            Text(
-                                                text = "⚡ $tier",
-                                                fontSize = 9.5.sp,
-                                                color = if (tier == "3,000/h") LalaLuxuryColors.GoldBright else Color.White,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = LalaLuxuryColors.GoldBright, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-
-                // Income Ranking Gold-Violet Banner
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(LalaLuxuryColors.RoyalDeep, LalaLuxuryColors.NeonMagenta, LalaLuxuryColors.GoldRich)
-                            )
-                        )
-                        .border(1.1.dp, Brush.horizontalGradient(LalaLuxuryColors.GoldGradient), RoundedCornerShape(16.dp))
-                        .clickable(onClick = onOpenRanking)
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Income Ranking", fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold, color = LalaLuxuryColors.GoldBright)
-                            Text("TAKE #1 • TAKE 6,000,000 POINTS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                        LalaCrownArtwork(modifier = Modifier.size(30.dp))
-                    }
-                }
-
-                // Mandatory Go Live Readiness Gate Card (Face Verification + Profile Photo + Live Cover Photo)
-                GoLiveReadinessChecklistCard(
-                    readiness = readiness,
-                    warningMessage = readinessWarning,
-                    onVerifyFace = onOpenFaceVerification,
-                    onUploadProfilePhoto = onOpenEditProfile,
-                    onUploadCoverPhoto = { showCoverPolicyScreen = true }
-                )
-            }
-
-            // Bottom Controls: Video|Voice + Seat Layout Grid (Party) OR Beauty + Go Live + More + Live|Party Switcher
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (isPartyMode) {
-                    // Video | Voice segmented pill
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color(0xAA1D0842),
-                        border = BorderStroke(1.dp, Color(0x77C89CFF))
-                    ) {
-                        Row(modifier = Modifier.padding(3.dp)) {
-                            listOf("video" to "Video", "voice" to "Voice").forEach { (key, label) ->
-                                val active = partySubMode == key
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(
-                                            if (active) Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                            else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
-                                        )
-                                        .border(
-                                            width = if (active) 0.8.dp else 0.dp,
-                                            color = if (active) LalaLuxuryColors.GoldBright else Color.Transparent,
-                                            shape = RoundedCornerShape(20.dp)
-                                        )
-                                        .clickable { partySubMode = key }
-                                        .padding(horizontal = 20.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (active) Color.White else Color.White.copy(alpha = 0.7f)
-                                    )
-                                }
+                                Icon(Icons.Default.Cameraswitch, contentDescription = "Flip Camera", tint = Color.White, modifier = Modifier.size(19.dp))
                             }
                         }
-                    }
-
-                    // Visual 6 / 9 / 12 / 18 Seat Grid Selector Icons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        listOf(6, 9, 12, 18).forEach { count ->
-                            SeatLayoutGridIcon(
-                                seatCount = count,
-                                selected = seatCount == count,
-                                onClick = { seatCount = count }
-                            )
-                        }
-                    }
-                }
-
-                // Quick Live Stream Quality Selector (SD 360p / HD 720p / Full HD 1080p)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color(0x88160635),
-                        border = BorderStroke(0.7.dp, Color(0x66C89CFF))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            listOf("SD 360p", "HD 720p", "Full HD 1080p").forEach { q ->
-                                val active = streamQuality == q
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(if (active) Brush.horizontalGradient(listOf(LalaLuxuryColors.RoyalPurple, LalaLuxuryColors.NeonMagenta)) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
-                                        .clickable { streamQuality = q }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                                        .testTag("go_live_quality_${q.replace(" ", "_")}")
-                                ) {
-                                    Text(
-                                        text = q,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
-                                        color = if (active) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.72f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Primary Action Row: (Beauty button in Video Live) + Royal Gradient CTA Pill + Circular "..." More button
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (!isPartyMode || partySubMode == "video") {
-                        val beautyActive = beautySettings.toEffectiveParams().active
                         Box(
                             modifier = Modifier
-                                .size(50.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
-                                .background(if (beautyActive) Color(0xCC4C1D95) else Color(0x99240A54))
-                                .border(
-                                    1.2.dp,
-                                    if (beautyActive) LalaLuxuryColors.GoldBright else Color(0x88C89CFF),
-                                    CircleShape
-                                )
-                                .clickable { showBeautyStudioSheet = true }
-                                .testTag("go_live_beauty_btn"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    Icons.Default.FaceRetouchingNatural,
-                                    contentDescription = "Open Zego Beauty Studio",
-                                    tint = if (beautyActive) LalaLuxuryColors.GoldBright else Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = if (beautyActive) "Beauty" else "Off",
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    } else {
-                        Spacer(Modifier.size(50.dp))
-                    }
-
-                    val remainingSteps = 3 - readiness.completedCount
-                    LalaRoyalGradientPillButton(
-                        text = if (!readiness.canGoLive) {
-                            "Complete $remainingSteps Step${if (remainingSteps == 1) "" else "s"} to Go Live"
-                        } else if (isPartyMode) {
-                            "Hold A Party"
-                        } else {
-                            "Go Live"
-                        },
-                        onClick = {
-                            if (!readiness.canGoLive) {
-                                readinessWarning = readiness.blockingMessage
-                                when {
-                                    !readiness.hasFaceVerification -> onOpenFaceVerification()
-                                    !readiness.hasProfilePhoto -> onOpenEditProfile()
-                                    !readiness.hasCoverPhoto -> showCoverPolicyScreen = true
-                                }
-                                return@LalaRoyalGradientPillButton
-                            }
-                            val finalTitle = title.trim().ifEmpty {
-                                if (isPartyMode) "$category Party Lounge" else "$category Live Stage"
-                            }
-                            onLaunchConfigured(
-                                LiveLaunchConfig(
-                                    title = finalTitle,
-                                    category = category,
-                                    language = "English",
-                                    roomType = if (isPartyMode) "voice_party" else "video",
-                                    seatCount = if (isPartyMode) seatCount else 0,
-                                    privateRoom = privateRoom,
-                                    coverUri = coverUri,
-                                    coverMode = coverMode,
-                                    allowAudienceGifts = allowAudienceGifts,
-                                    invisibleSpectators = invisibleSpectators,
-                                    micApprovalRequired = micApprovalRequired,
-                                    micRequestScope = micRequestScope,
-                                    roomIntro = roomIntro.trim().ifBlank { null },
-                                    roomPassword = roomPassword.trim().ifBlank { null },
-                                    videoParty = isPartyMode && partySubMode == "video",
-                                    roomTheme = roomTheme,
-                                    streamQuality = streamQuality
-                                )
-                            )
-                        },
-                        height = 52.dp,
-                        fontSize = if (readiness.canGoLive) 16.sp else 13.5.sp,
-                        borderColor = if (readiness.canGoLive) LalaLuxuryColors.GoldBright else Color(0xFFFF7A7A),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("go_live_start_button")
-                    )
-
-                    // Circular "..." More button with glowing red notification dot
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x99240A54))
-                                .border(1.dp, Color(0x88C89CFF), CircleShape)
+                                .background(Color(0x44000000))
                                 .clickable { showMoreSheet = true }
                                 .testTag("go_live_more_btn"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.MoreHoriz, contentDescription = "More live options", tint = Color.White)
+                            Icon(Icons.Default.MoreHoriz, contentDescription = "More live options", tint = Color.White, modifier = Modifier.size(20.dp))
                         }
                         Box(
                             modifier = Modifier
-                                .padding(top = 4.dp, end = 4.dp)
-                                .size(8.dp)
+                                .size(36.dp)
                                 .clip(CircleShape)
-                                .background(LalaLuxuryColors.HotPink)
+                                .background(Color(0x44000000))
+                                .clickable(onClick = handleSafeBack)
+                                .testTag("go_live_close_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close Go Live", tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                }
+
+                // Frosted Translucent Glass Cover + Title Card (Screenshot 1)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0x66000000),
+                    border = BorderStroke(0.6.dp, Color(0x33FFFFFF)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Left Square Cover Photo + Purple "Change" Pill
+                        Box(
+                            modifier = Modifier
+                                .size(74.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF2B2240))
+                                .clickable { showCoverPolicyScreen = true }
+                                .testTag("go_live_change_cover_box")
+                        ) {
+                            val previewImg = coverUri?.takeIf { it.isNotBlank() }
+                            val decodedPreview = remember(previewImg) { resolveLalaImageModel(previewImg) }
+                            if (decodedPreview != null) {
+                                AsyncImage(
+                                    model = decodedPreview,
+                                    contentDescription = "Stream Cover",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Brush.linearGradient(listOf(Color(0xFF5B21B6), Color(0xFF9333EA)))),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.AddPhotoAlternate,
+                                        contentDescription = "Change Cover",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .background(Color(0xE68B5CF6))
+                                    .padding(vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (coverUri.isNullOrBlank()) "Cover" else "Change",
+                                    fontSize = 10.5.sp,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.width(12.dp))
+
+                        // Right Editable Room Title + 0/30 Counter
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(74.dp)
+                        ) {
+                            TextField(
+                                value = title,
+                                onValueChange = { if (it.length <= 30) title = it },
+                                placeholder = {
+                                    Text(
+                                        "Add a live title...",
+                                        fontSize = 15.sp,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                },
+                                singleLine = true,
+                                textStyle = LocalTextStyle.current.copy(
+                                    fontSize = 15.5.sp,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    cursorColor = Color(0xFFE879F9)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.CenterStart)
+                                    .testTag("go_live_title_input")
+                            )
+                            Text(
+                                text = "${title.length}/30",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(end = 4.dp, bottom = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Readiness Gate Card when cover photo or admin requirement is incomplete
+                if (!readiness.canGoLive) {
+                    GoLiveReadinessChecklistCard(
+                        readiness = readiness,
+                        warningMessage = readinessWarning,
+                        onVerifyFace = onOpenFaceVerification,
+                        onUploadProfilePhoto = onOpenEditProfile,
+                        onUploadCoverPhoto = { showCoverPolicyScreen = true }
+                    )
+                }
+                if (!liveStartError.isNullOrBlank()) {
+                    LiveStartErrorBanner(
+                        error = liveStartError,
+                        onDismiss = onDismissLiveStartError
+                    )
+                }
+            }
+
+            // Bottom Overlay: Share & Fans Club -> Big Purple-Pink "Live" Pill + Beauty Wand -> Party | Live Switcher
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Share & Fans Club quick action icons (Screenshot 1)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(36.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, "Join my live stream on LALA LIVE!")
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share Live")) }
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White, modifier = Modifier.size(23.dp))
+                        Text("Share", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenRanking)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Default.FavoriteBorder, contentDescription = "Fans Club", tint = Color.White, modifier = Modifier.size(23.dp))
+                        Text("Fans Club", fontSize = 12.sp, color = Color.White, fontWeight = FontWeight.Medium)
+                    }
+                }
+
+                // Primary CTA Row: Centered Big Purple-Pink Pill ("Live") + Right Round Beauty Wand Button
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Spacer(Modifier.size(48.dp))
+
+                    val remainingSteps = (readiness.requiredCount - readiness.completedCount).coerceAtLeast(0)
+                    val ctaLabel = when {
+                        !readiness.canGoLive && !readiness.hasCoverPhoto -> "Select Cover Photo"
+                        !readiness.canGoLive -> "Complete $remainingSteps Step${if (remainingSteps == 1) "" else "s"}"
+                        isPartyMode -> "Start party"
+                        else -> "Live"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (isStartingLive) {
+                                    Brush.horizontalGradient(listOf(Color(0xFF8B5CF6), Color(0xFF6D28D9)))
+                                } else {
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xFFF067FF), Color(0xFFB57BFF), Color(0xFF9E6BFF))
+                                    )
+                                }
+                            )
+                            .clickable(enabled = !isStartingLive) {
+                                if (!readiness.canGoLive) {
+                                    readinessWarning = readiness.blockingMessage
+                                    when {
+                                        readiness.faceVerificationRequired && !readiness.hasFaceVerification -> onOpenFaceVerification()
+                                        readiness.profileAndCoverRequired && !readiness.hasProfilePhoto -> onOpenEditProfile()
+                                        readiness.effectiveCoverRequired && !readiness.hasCoverPhoto -> showCoverPolicyScreen = true
+                                    }
+                                    return@clickable
+                                }
+                                val finalTitle = title.trim().ifEmpty {
+                                    if (isPartyMode) "$category Party Lounge" else "$category Live"
+                                }
+                                onLaunchConfigured(
+                                    LiveLaunchConfig(
+                                        title = finalTitle,
+                                        category = category,
+                                        language = "English",
+                                        roomType = if (isPartyMode) "voice_party" else "video",
+                                        seatCount = if (isPartyMode) seatCount else 0,
+                                        privateRoom = privateRoom,
+                                        coverUri = coverUri,
+                                        coverMode = coverMode,
+                                        allowAudienceGifts = allowAudienceGifts,
+                                        invisibleSpectators = invisibleSpectators,
+                                        micApprovalRequired = micApprovalRequired,
+                                        micRequestScope = micRequestScope,
+                                        roomIntro = roomIntro.trim().ifBlank { null },
+                                        roomPassword = roomPassword.trim().ifBlank { null },
+                                        videoParty = isPartyMode && partySubMode == "video",
+                                        roomTheme = roomTheme,
+                                        streamQuality = streamQuality
+                                    )
+                                )
+                            }
+                            .testTag("go_live_start_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isStartingLive) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "Starting Live...",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = ctaLabel,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    // Right Round Beauty Wand Button (Screenshot 1)
+                    val beautyActive = beautySettings.toEffectiveParams().active
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (beautyActive) Color(0xAA8B5CF6) else Color(0x66000000))
+                            .border(
+                                width = if (beautyActive) 1.2.dp else 0.7.dp,
+                                color = if (beautyActive) Color(0xFFE879F9) else Color(0x55FFFFFF),
+                                shape = CircleShape
+                            )
+                            .clickable { showBeautyStudioSheet = true }
+                            .testTag("go_live_beauty_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.AutoFixHigh,
+                            contentDescription = "Beauty Filters",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
 
-                // Bottom Live | Party mode switcher with glowing gold indicator
+                // Bottom Party | Live Switcher with Short Pink Underline Pill (Screenshot 1)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(28.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf(false to "Live", true to "Party").forEach { (partyFlag, label) ->
+                    listOf(true to "Party", false to "Live").forEach { (partyFlag, label) ->
                         val active = isPartyMode == partyFlag
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .clickable { isPartyMode = partyFlag }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
                                 .testTag(if (partyFlag) "mode_switch_party" else "mode_switch_live")
                         ) {
                             Text(
                                 text = label,
-                                fontSize = 15.sp,
-                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
-                                color = if (active) LalaLuxuryColors.GoldBright else Color.White.copy(alpha = 0.62f)
+                                fontSize = if (active) 17.sp else 16.sp,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (active) Color.White else Color.White.copy(alpha = 0.65f)
                             )
-                            Spacer(Modifier.height(3.dp))
+                            Spacer(Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
-                                    .width(22.dp)
+                                    .width(14.dp)
                                     .height(3.dp)
                                     .clip(CircleShape)
-                                    .background(if (active) LalaLuxuryColors.GoldChampion else Color.Transparent)
+                                    .background(if (active) Color(0xFFEC4899) else Color.Transparent)
                             )
                         }
                     }
@@ -777,6 +1248,9 @@ private fun GoLiveReadinessChecklistCard(
     onUploadProfilePhoto: () -> Unit,
     onUploadCoverPhoto: () -> Unit
 ) {
+    // When Admin has turned all pre-live gates OFF, start Live directly with a clean stage UI
+    if (readiness.requiredCount == 0) return
+
     if (readiness.canGoLive) {
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -797,8 +1271,15 @@ private fun GoLiveReadinessChecklistCard(
                     tint = Color(0xFF34D399),
                     modifier = Modifier.size(18.dp)
                 )
+                val readySummary = buildList {
+                    if (readiness.faceVerificationRequired) add("Face Verified")
+                    if (readiness.profileAndCoverRequired) {
+                        add("Profile Photo")
+                        add("Live Cover Ready")
+                    }
+                }.joinToString(" • ")
                 Text(
-                    text = "Face Verified • Profile Photo • Live Cover Ready",
+                    text = readySummary.ifBlank { "Ready to Go Live" },
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFD1FAE5)
@@ -849,7 +1330,7 @@ private fun GoLiveReadinessChecklistCard(
                     color = Color(0x44FF7A7A)
                 ) {
                     Text(
-                        text = "${readiness.completedCount}/3 Done",
+                        text = "${readiness.completedCount}/${readiness.requiredCount} Done",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFFFD6D6),
@@ -868,30 +1349,82 @@ private fun GoLiveReadinessChecklistCard(
                 )
             }
 
-            GoLiveRequirementRow(
-                title = "Face Verification",
-                subtitle = if (readiness.hasFaceVerification) "Blue Tick verified" else "Verify your face to unlock live",
-                completed = readiness.hasFaceVerification,
-                actionLabel = "Verify",
-                actionTag = "go_live_req_face_btn",
-                onAction = onVerifyFace
+            if (readiness.faceVerificationRequired) {
+                GoLiveRequirementRow(
+                    title = "Face Verification",
+                    subtitle = if (readiness.hasFaceVerification) "Blue Tick verified" else "Verify your face to unlock live",
+                    completed = readiness.hasFaceVerification,
+                    actionLabel = "Verify",
+                    actionTag = "go_live_req_face_btn",
+                    onAction = onVerifyFace
+                )
+            }
+            if (readiness.profileAndCoverRequired) {
+                GoLiveRequirementRow(
+                    title = "Profile Photo",
+                    subtitle = if (readiness.hasProfilePhoto) "Profile avatar uploaded" else "Upload a clear profile photo",
+                    completed = readiness.hasProfilePhoto,
+                    actionLabel = "Add Photo",
+                    actionTag = "go_live_req_avatar_btn",
+                    onAction = onUploadProfilePhoto
+                )
+            }
+            if (readiness.effectiveCoverRequired) {
+                GoLiveRequirementRow(
+                    title = "Live Cover Photo",
+                    subtitle = if (readiness.hasCoverPhoto) "Live cover photo set" else "Upload or select a cover photo before going live",
+                    completed = readiness.hasCoverPhoto,
+                    actionLabel = "Select Cover",
+                    actionTag = "go_live_req_cover_btn",
+                    onAction = onUploadCoverPhoto
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveStartErrorBanner(
+    error: String,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xE63B0A1A),
+        border = BorderStroke(1.dp, Color(0xCCFB7185)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("go_live_error_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                Icons.Default.ErrorOutline,
+                contentDescription = "Live start error",
+                tint = Color(0xFFFDA4AF),
+                modifier = Modifier.size(18.dp)
             )
-            GoLiveRequirementRow(
-                title = "Profile Photo",
-                subtitle = if (readiness.hasProfilePhoto) "Profile avatar uploaded" else "Upload a clear profile photo",
-                completed = readiness.hasProfilePhoto,
-                actionLabel = "Add Photo",
-                actionTag = "go_live_req_avatar_btn",
-                onAction = onUploadProfilePhoto
+            Text(
+                text = error,
+                fontSize = 12.sp,
+                color = Color.White,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
             )
-            GoLiveRequirementRow(
-                title = "Live Cover Photo",
-                subtitle = if (readiness.hasCoverPhoto) "Live cover photo set" else "Upload your live cover photo",
-                completed = readiness.hasCoverPhoto,
-                actionLabel = "Add Cover",
-                actionTag = "go_live_req_cover_btn",
-                onAction = onUploadCoverPhoto
-            )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Dismiss error",
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }
@@ -973,10 +1506,13 @@ fun LiveRoomScreen(
     room: LiveRoom,
     messages: List<LiveRoomMessage>,
     seats: List<LiveRoomSeat>,
+    activeViewers: List<LiveRoomViewer> = emptyList(),
     effectiveCoins: Long,
     otherLiveRooms: List<LiveRoom> = emptyList(),
     giftCatalog: List<GiftCenterItem> = SocialEconomyCatalogs.defaultGiftCatalog,
     latestGiftEffect: GiftAnimationEvent? = null,
+    isSendingGift: Boolean = false,
+    onEnqueueRoomGiftAnimation: (GiftAnimationEvent) -> Unit = {},
     onClearGiftEffect: () -> Unit = {},
     onSendChat: (String) -> Unit,
     onSendSticker: (LiveStickerItem) -> Unit = {},
@@ -1039,12 +1575,37 @@ fun LiveRoomScreen(
     onUpdateBeautySettings: (ZegoBeautySettings) -> Unit = {},
     onAutoStreamQualityChange: (Boolean) -> Unit = {},
     onReconnectLiveNow: () -> Unit = {},
+    unreadMessagesCount: Int = 0,
+    onClearRoomChat: () -> Unit = {},
+    onUploadPartyBackground: (Uri, (String) -> Unit) -> Unit = { _, _ -> },
+    onSendGiftToTarget: ((gift: GiftCenterItem, quantity: Int, targetUid: String, targetName: String) -> Unit)? = null,
+    pkInvitations: List<PkInvitation> = emptyList(),
+    activeRandomPkSearchId: String? = null,
+    followedUids: Set<String> = emptySet(),
+    onInitiateRandomPk: (durationSeconds: Int) -> Unit = {},
+    onCancelRandomPk: () -> Unit = {},
+    onSendPkInvite: (targetRoom: LiveRoom, mode: String, durationSeconds: Int) -> Unit = { _, _, _ -> },
+    onRespondPkInvite: (PkInvitation, Boolean) -> Unit = { _, _ -> },
+    onToggleFollowUser: (PublicProfile) -> Unit = {},
+    onOpenDirectChatWithUser: (PublicProfile) -> Unit = {},
+    roomModeration: RoomModerationProps = RoomModerationProps(),
+    giftStatusBanner: String? = null,
     onReportRoom: () -> Unit,
     onEndOrLeave: (durationSeconds: Int) -> Unit
 ) {
     val brand = LocalLalaBrand.current
     val context = LocalContext.current
     val isHost = room.hostUid == currentUid
+    val roomRoles = roomModeration.roomRoles
+    val roomBans = roomModeration.roomBans
+    val myActiveRoomBan = roomModeration.myActiveRoomBan
+    val myRoomRole = remember(room.hostUid, room.moderatorUids, currentUid, roomRoles) {
+        RoomPermissionEngine.resolveRole(room, currentUid, roomRoles)
+    }
+    val myRoomPermissions = remember(room.hostUid, room.moderatorUids, currentUid, roomRoles) {
+        RoomPermissionEngine.resolvePermissions(room, currentUid, roomRoles)
+    }
+    val isRoomStaffOrOwner = myRoomRole == RoomRole.OWNER || myRoomRole == RoomRole.ADMIN || myRoomRole == RoomRole.MODERATOR
     val isPartyRoom = room.roomType == "voice_party"
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var pkRemainingSeconds by remember(room.pkActive, room.pkDurationSeconds) {
@@ -1071,43 +1632,75 @@ fun LiveRoomScreen(
     var heartBurstCounter by remember { mutableIntStateOf(0) }
     var roomEndedNotified by remember(room.id) { mutableStateOf(false) }
 
-    // Trigger synchronized Live Room Entry Effect when any VIP/framed/effect participant joins
+    // Trigger synchronized Live Room Entry Effect (Admin-uploaded Entrance Effects + 3D Vehicles + VIP Ribbons)
+    LaunchedEffect(room.id) {
+        val selfProfile = friendsList.firstOrNull { it.userId == currentUid }
+        val selfEntryId = selfProfile?.equippedEntryEffectId?.takeIf { it.isNotBlank() }
+        val selfEntryUrl = selfProfile?.equippedEntryEffectUrl?.takeIf { it.isNotBlank() }
+        if (selfProfile != null && (selfEntryId != null || selfEntryUrl != null)) {
+            activeEntryEffect = LiveRoomEntryEffectEvent(
+                id = "self_enter_${room.id}_${currentUid}",
+                userName = selfProfile.displayName.ifBlank { "Creator" },
+                userAvatarUri = selfProfile.avatarUri,
+                userLevel = maxOf(selfProfile.userLevel, selfProfile.wealthLevel).coerceAtLeast(1),
+                vipTier = selfProfile.vipTier,
+                frameId = selfProfile.equippedFrameId,
+                entryEffectId = selfEntryId,
+                userId = currentUid,
+                userLalaId = selfProfile.lalaId,
+                frameAssetUrl = selfProfile.equippedFrameUrl,
+                entryAssetUrl = selfEntryUrl
+            )
+        }
+    }
+
     LaunchedEffect(messages.size) {
         val latestJoin = messages.lastOrNull { it.type == "join" }
         if (latestJoin != null && latestJoin.id != lastEntryEffectMsgId) {
             lastEntryEffectMsgId = latestJoin.id
-            if (!latestJoin.entryEffectId.isNullOrBlank() || latestJoin.senderVipTier > 0 || !latestJoin.senderFrameId.isNullOrBlank()) {
+            val joinProfile = friendsList.firstOrNull { it.userId == latestJoin.senderUid }
+            val joinLevel = (latestJoin.senderLevel ?: joinProfile?.wealthLevel ?: 1)
+                .coerceIn(0, com.example.data.level.MAX_CONFIGURABLE_LEVEL)
+            val resolvedEntryId = latestJoin.entryEffectId?.takeIf { it.isNotBlank() }
+                ?: joinProfile?.equippedEntryEffectId?.takeIf { it.isNotBlank() }
+            val resolvedEntryUrl = joinProfile?.equippedEntryEffectUrl?.takeIf { it.isNotBlank() }
+            val resolvedFrameId = latestJoin.senderFrameId?.takeIf { it.isNotBlank() }
+                ?: joinProfile?.equippedFrameId?.takeIf { it.isNotBlank() }
+            if (joinLevel >= 1 || resolvedEntryId != null || resolvedEntryUrl != null || latestJoin.senderVipTier > 0 || resolvedFrameId != null) {
                 activeEntryEffect = LiveRoomEntryEffectEvent(
                     id = latestJoin.id,
                     userName = latestJoin.senderName,
-                    userAvatarUri = latestJoin.senderAvatarUri,
-                    userLevel = (latestJoin.senderLevel ?: 1).coerceIn(1, 100),
+                    userAvatarUri = latestJoin.senderAvatarUri ?: joinProfile?.avatarUri,
+                    userLevel = joinLevel,
                     vipTier = latestJoin.senderVipTier,
-                    frameId = latestJoin.senderFrameId,
-                    entryEffectId = latestJoin.entryEffectId,
-                    userId = latestJoin.senderUid
+                    frameId = resolvedFrameId,
+                    entryEffectId = resolvedEntryId,
+                    userId = latestJoin.senderUid,
+                    userLalaId = joinProfile?.lalaId.orEmpty(),
+                    frameAssetUrl = joinProfile?.equippedFrameUrl,
+                    entryAssetUrl = resolvedEntryUrl
                 )
             }
         }
     }
 
-    // Real-time ROOM_ENDED broadcast detection for viewers
-    val hasRoomEndedSignal = !isHost && (
-        room.status == "ended" ||
-            messages.any { it.stickerCode == LiveRoomLifecycleEngine.ROOM_ENDED_EVENT_PREFIX }
-        )
+    // Real-time ROOM_ENDED / permanent closure detection for viewers and moderation-terminated hosts
+    val isPermanentlyClosed = !room.status.equals("live", ignoreCase = true) || room.endedAtMillis > 0L
+    val hasRoomEndedSignal = isPermanentlyClosed ||
+        (!isHost && messages.any { it.stickerCode == LiveRoomLifecycleEngine.ROOM_ENDED_EVENT_PREFIX })
     LaunchedEffect(hasRoomEndedSignal) {
         if (hasRoomEndedSignal && !roomEndedNotified) {
             roomEndedNotified = true
-            delay(1800L)
+            delay(if (isHost) 300L else 900L)
             onEndOrLeave(elapsedSeconds)
         }
     }
 
-    // Real-time Kick Out detection for viewers
+    // Real-time Kick Out & Active Timed/Lifetime Ban ejection for viewers
     val isKickedOut = !isHost && currentUid in room.kickedUids
-    LaunchedEffect(isKickedOut) {
-        if (isKickedOut && !roomEndedNotified) {
+    val isActivelyBannedNow = !isHost && myActiveRoomBan != null && myActiveRoomBan.isActiveAt(System.currentTimeMillis())
+    LaunchedEffect(isKickedOut, isActivelyBannedNow) {
+        if ((isKickedOut || isActivelyBannedNow) && !roomEndedNotified) {
             roomEndedNotified = true
             onEndOrLeave(elapsedSeconds)
         }
@@ -1117,12 +1710,21 @@ fun LiveRoomScreen(
     var showGiftSheet by remember { mutableStateOf(false) }
     var showEmojiSheet by remember { mutableStateOf(false) }
     var showHostToolsSheet by remember { mutableStateOf(false) }
+    var showPartyToolsSheet by remember { mutableStateOf(false) }
+    var showRolesAndBansSheet by remember { mutableStateOf(false) }
+    var banDialogTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showPartySeatModeSheet by remember { mutableStateOf(false) }
+    var showPartyBgSheet by remember { mutableStateOf(false) }
+    var showPartyInviteSheet by remember { mutableStateOf(false) }
+    var showClosePartyConfirm by remember { mutableStateOf(false) }
     var showAudioStudioSheet by remember { mutableStateOf(false) }
     var showMicSheet by remember { mutableStateOf(false) }
     var showGuardianSheet by remember { mutableStateOf(false) }
     var showAudienceSheet by remember { mutableStateOf(false) }
     var showPkSheet by remember { mutableStateOf(false) }
     var selectedSeat by remember { mutableStateOf<LiveRoomSeat?>(null) }
+    var inspectedUserProfile by remember { mutableStateOf<Tuple4User?>(null) }
+    var clearedMessageIds by remember(room.id) { mutableStateOf<Set<String>>(emptySet()) }
 
     // Password lock check for Key rooms
     val needsPassword = !isHost && !room.roomPassword.isNullOrBlank()
@@ -1130,24 +1732,44 @@ fun LiveRoomScreen(
     var enteredPassword by remember(room.id) { mutableStateOf("") }
     var passwordError by remember(room.id) { mutableStateOf(false) }
 
+    var hasAudioPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasCameraPerm by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
     val avPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { /* ZegoExpressEngine reads granted hardware permissions dynamically */ }
+    ) { granted ->
+        val prevAudio = hasAudioPerm
+        val prevCamera = hasCameraPerm
+        hasAudioPerm = granted[Manifest.permission.RECORD_AUDIO]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
+        hasCameraPerm = granted[Manifest.permission.CAMERA]
+            ?: (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+        if ((hasAudioPerm && !prevAudio) || (hasCameraPerm && !prevCamera)) {
+            onReconnectLiveNow()
+        }
+    }
 
-    LaunchedEffect(room.id, isHost, isPartyRoom) {
-        val needed = buildList {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                add(Manifest.permission.RECORD_AUDIO)
+    LaunchedEffect(room.id, isHost) {
+        if (isHost) {
+            val needsCamera = room.roomType == "video" || room.videoParty
+            val needed = buildList {
+                if (!hasAudioPerm) add(Manifest.permission.RECORD_AUDIO)
+                if (needsCamera && !hasCameraPerm) add(Manifest.permission.CAMERA)
             }
-            if ((isHost || room.videoParty) &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
-            ) {
-                add(Manifest.permission.CAMERA)
+            if (needed.isNotEmpty()) {
+                avPermissionLauncher.launch(needed.toTypedArray())
             }
         }
-        if (needed.isNotEmpty()) {
-            avPermissionLauncher.launch(needed.toTypedArray())
-        }
+    }
+
+    LaunchedEffect(room.id) {
         while (true) {
             delay(1000L)
             elapsedSeconds++
@@ -1163,7 +1785,73 @@ fun LiveRoomScreen(
         }
     }
 
-    BackHandler { showExitOrMinimizeDialog = true }
+    // Real-time room-wide gift animation observer: uses initial-snapshot baseline (clock-skew immune!)
+    // so BOTH Host, Receiver, and every Viewer always see gift overlays in real time on screen.
+    val seenGiftMsgIds = remember(room.id) { mutableSetOf<String>() }
+    var giftBaselineCaptured by remember(room.id) { mutableStateOf(false) }
+    LaunchedEffect(room.id, messages) {
+        val giftMsgs = messages.filter { it.type == "gift" && it.id.isNotBlank() }
+        if (!giftBaselineCaptured) {
+            // Seed existing historical gifts from the first loaded snapshot so they don't replay on entry,
+            // while any gift arriving right after entry triggers immediately regardless of device clock skew.
+            if (messages.isNotEmpty()) {
+                giftMsgs.forEach { seenGiftMsgIds.add(it.id) }
+                giftBaselineCaptured = true
+            } else {
+                // Empty room on entry -> mark baseline captured immediately so the very first gift animates!
+                giftBaselineCaptured = true
+            }
+            return@LaunchedEffect
+        }
+        giftMsgs.forEach { msg ->
+            if (seenGiftMsgIds.add(msg.id)) {
+                val txId = msg.id.removePrefix("gm_").ifBlank { msg.id }
+                val catalogMatch = giftCatalog.firstOrNull {
+                    it.name.equals(msg.giftName.orEmpty(), ignoreCase = true)
+                }
+                val resolvedCategory = msg.giftCategory?.ifBlank { null } ?: catalogMatch?.category ?: "Normal"
+                onEnqueueRoomGiftAnimation(
+                    GiftAnimationEvent(
+                        id = txId,
+                        senderName = msg.senderName.ifBlank { "Supporter" },
+                        receiverName = msg.receiverName?.ifBlank { null } ?: room.hostName,
+                        giftName = msg.giftName?.ifBlank { null } ?: catalogMatch?.name ?: "Gift",
+                        giftEmoji = msg.giftEmoji?.ifBlank { null } ?: catalogMatch?.emoji ?: "🎁",
+                        giftCategory = resolvedCategory,
+                        quantity = (msg.giftQuantity ?: 1).coerceAtLeast(1),
+                        totalCoins = (msg.giftValue ?: catalogMatch?.coinCost ?: 1).coerceAtLeast(1),
+                        animationUrl = catalogMatch?.animationUrl,
+                        isAnimated = catalogMatch?.isAnimated == true ||
+                            resolvedCategory.equals("Animated", ignoreCase = true) ||
+                            resolvedCategory.equals("Luxury", ignoreCase = true) ||
+                            resolvedCategory.equals("Royal", ignoreCase = true) ||
+                            resolvedCategory.equals("Vehicle", ignoreCase = true),
+                        hasSound = catalogMatch?.hasSound == true ||
+                            resolvedCategory.equals("Voice", ignoreCase = true) ||
+                            !catalogMatch?.soundUrl.isNullOrBlank(),
+                        soundUrl = catalogMatch?.soundUrl
+                    )
+                )
+            }
+        }
+    }
+
+    // Automatic clean exit if network stays disconnected for > 12s while inside a room
+    val isNetworkOffline = !connectivityState.isConnected
+    LaunchedEffect(isNetworkOffline, room.id) {
+        if (isNetworkOffline) {
+            delay(12_000L)
+            onEndOrLeave(elapsedSeconds)
+        }
+    }
+
+    BackHandler {
+        if (isHost) {
+            showExitOrMinimizeDialog = true
+        } else {
+            onEndOrLeave(elapsedSeconds)
+        }
+    }
 
     if (!passwordUnlocked) {
         Box(
@@ -1217,18 +1905,44 @@ fun LiveRoomScreen(
 
     val hostSeat = seats.firstOrNull { it.seatNumber == 1 }
     val mySeat = seats.firstOrNull { it.occupantUid == currentUid }
+    // When a viewer joins an audio seat or is accepted into a 4-person video call, request missing
+    // RECORD_AUDIO / CAMERA permissions immediately so ZEGOCLOUD begins publishing without delay.
+    LaunchedEffect(mySeat?.id, mySeat?.videoEnabled, isHost) {
+        if (!isHost && mySeat != null) {
+            val needsCamera = mySeat.videoEnabled && (room.roomType == "video" || room.videoParty)
+            val missing = buildList {
+                if (!hasAudioPerm) add(Manifest.permission.RECORD_AUDIO)
+                if (needsCamera && !hasCameraPerm) add(Manifest.permission.CAMERA)
+            }
+            if (missing.isNotEmpty()) {
+                avPermissionLauncher.launch(missing.toTypedArray())
+            }
+        }
+    }
     val activeBubblePreset = remember(room.textBubbleStyle) {
         LalaCatalogs.textBubblePresets.firstOrNull { it.id == room.textBubbleStyle } ?: LalaCatalogs.textBubblePresets.first()
     }
-    val filteredMessages = remember(messages, chatFilter) {
+    val filteredMessages = remember(messages, chatFilter, clearedMessageIds, room.chatClearedAtMillis) {
+        val clearedCutoff = room.chatClearedAtMillis
+        val visible = messages.filter { msg ->
+            if (msg.id in clearedMessageIds) return@filter false
+            if (clearedCutoff > 0L) {
+                val msgTime = msg.createdAt?.toDate()?.time
+                if (msgTime != null && msgTime < clearedCutoff) return@filter false
+            }
+            true
+        }
         when (chatFilter) {
-            "Room" -> messages.filter { it.type in listOf("system", "join", "gift", "megaphone") }
-            "Chat" -> messages.filter { it.type in listOf("chat", "sticker", "dice") }
-            else -> messages
+            "Room" -> visible.filter { it.type in listOf("system", "join", "gift", "megaphone") }
+            "Chat" -> visible.filter { it.type in listOf("chat", "sticker", "dice") }
+            else -> visible
         }
     }
     val cleanHostId = remember(room.hostLalaId) {
         room.hostLalaId.replace(Regex("[^0-9]"), "").ifBlank { "5000000" }
+    }
+    val decodedPartyTheme = remember(room.roomTheme, room.videoParty) {
+        PartyRoomConfigCodec.decode(room.roomTheme, room.videoParty)
     }
 
     Box(
@@ -1236,8 +1950,14 @@ fun LiveRoomScreen(
             .fillMaxSize()
             .background(Brush.verticalGradient(roomBackdropColors))
     ) {
-        // Cosmic concert stage spotlights & sparkles behind party rooms or PK stages
-        if (isPartyRoom || room.pkActive) {
+        // Party Room HD Photo / Custom Gallery Background OR Cosmic Concert Stage for PK
+        if (isPartyRoom) {
+            PartyRoomBackgroundLayer(
+                roomTheme = room.roomTheme,
+                videoParty = room.videoParty,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (room.pkActive) {
             LalaCosmicStageBackdrop(
                 baseColors = roomBackdropColors,
                 modifier = Modifier.fillMaxSize()
@@ -1288,7 +2008,16 @@ fun LiveRoomScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color(0x88080915), Color(0x22080915), Color(0xCC080915))))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0x52080915),
+                                Color.Transparent,
+                                Color.Transparent,
+                                Color(0x88080915)
+                            )
+                        )
+                    )
             )
         }
 
@@ -1301,154 +2030,183 @@ fun LiveRoomScreen(
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // --- TOP HUD ROW 1: Host Pill + Heart + Guardian Crown + Audience Stack + Close ---
+            // --- TOP HUD ROW 1: Host Profile Pill (opens Profile Card) + Viewer Count (0-based) + Close ---
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = Color(0x8821084A),
-                        border = BorderStroke(0.9.dp, LalaLuxuryColors.GoldBright.copy(alpha = 0.55f)),
-                        modifier = Modifier.clickable { showAudienceSheet = true }
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0x66000000),
+                        border = BorderStroke(0.7.dp, Color(0x38FFFFFF)),
+                        modifier = Modifier
+                            .clickable {
+                                inspectedUserProfile = Tuple4User(
+                                    uid = room.hostUid,
+                                    name = room.hostName,
+                                    numericId = cleanHostId,
+                                    avatarUri = room.coverUri,
+                                    country = room.hostCountry,
+                                    seat = hostSeat
+                                )
+                            }
+                            .testTag("live_host_profile_pill")
                     ) {
+                        val hostProfile = remember(friendsList, room.hostUid) {
+                            friendsList.firstOrNull { it.userId == room.hostUid }
+                        }
+                        val hostLiveAvatar = hostProfile?.avatarUri?.takeIf { it.isNotBlank() } ?: room.coverUri
+                        val hostFrameId = hostProfile?.equippedFrameId?.takeIf { it.isNotBlank() }
                         Row(
-                            modifier = Modifier.padding(start = 3.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
+                            modifier = Modifier.padding(start = 3.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .border(1.3.dp, Brush.linearGradient(LalaLuxuryColors.GoldGradient), CircleShape)
-                                    .padding(1.dp)
-                            ) {
-                                ProfileThumbCircle(room.coverUri, room.hostName, 30.dp)
+                            if (hostFrameId != null) {
+                                FramedUserAvatar(
+                                    avatarUri = hostLiveAvatar,
+                                    displayName = room.hostName,
+                                    frameId = hostFrameId,
+                                    frameAssetUrl = hostProfile.equippedFrameUrl,
+                                    size = 32.dp,
+                                    userLevel = hostProfile.wealthLevel,
+                                    vipTier = hostProfile.vipTier
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .border(1.2.dp, Color.White.copy(alpha = 0.7f), CircleShape)
+                                        .padding(1.dp)
+                                ) {
+                                    ProfileThumbCircle(hostLiveAvatar, room.hostName, 32.dp)
+                                }
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Column {
+                            Spacer(Modifier.width(7.dp))
+                            Column(modifier = Modifier.widthIn(max = 112.dp)) {
                                 Text(
-                                    text = room.hostName,
-                                    fontSize = 11.5.sp,
+                                    text = if (isPartyRoom) room.title.ifBlank { room.hostName } else room.hostName,
+                                    fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 86.dp)
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "❤️ ${room.pointsEarned}",
-                                    fontSize = 9.5.sp,
+                                    text = if (isPartyRoom) "ID:$cleanHostId" else "💎 ${room.pointsEarned}",
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = LalaLuxuryColors.GoldBright
+                                    color = if (isPartyRoom) Color.White.copy(alpha = 0.8f) else Color(0xFFF9A8D4)
                                 )
+                            }
+                            if (!isPartyRoom) {
+                                Spacer(Modifier.width(6.dp))
+                                val hostFollowed = room.hostUid in followedUids
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                if (hostFollowed) listOf(Color(0xFF9CA3AF), Color(0xFF6B7280))
+                                                else listOf(Color(0xFFFF6B9D), Color(0xFFEC4899))
+                                            )
+                                        )
+                                        .clickable {
+                                            if (isHost) {
+                                                showGuardianSheet = true
+                                            } else {
+                                                val matchedHost = friendsList.firstOrNull { it.userId == room.hostUid }
+                                                    ?: PublicProfile(
+                                                        userId = room.hostUid,
+                                                        displayName = room.hostName,
+                                                        lalaId = cleanHostId,
+                                                        avatarUri = room.coverUri,
+                                                        countryName = room.hostCountry
+                                                    )
+                                                onToggleFollowUser(matchedHost)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (hostFollowed) Icons.Default.Check else Icons.Rounded.Favorite,
+                                        contentDescription = if (isHost) "Fans Club" else "Follow Host",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Guardian Shield/Crown badge (opens Guardian Rules Sheet)
-                    Box(
-                        modifier = Modifier
-                            .size(29.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(LalaLuxuryColors.GoldGradient))
-                            .border(0.8.dp, Color(0xFFFFF8D6), CircleShape)
-                            .clickable { showGuardianSheet = true }
-                            .testTag("live_guardian_btn"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LalaCrownArtwork(modifier = Modifier.size(16.dp))
+                    if (!isPartyRoom) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(LalaLuxuryColors.GoldGradient))
+                                .border(0.8.dp, Color(0xFFFFF8D6), CircleShape)
+                                .clickable { showGuardianSheet = true }
+                                .testTag("live_guardian_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LalaCrownArtwork(modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
 
-                // Audience Count Chip + Share + Minimize + Close
+                // Exact 0-Based Viewer Count Chip (Host NOT counted) + Share + Minimize + Close
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color(0x8821084A),
-                        border = BorderStroke(0.8.dp, Color(0x88C89CFF)),
+                        color = Color(0x66000000),
+                        border = BorderStroke(0.7.dp, Color(0x38FFFFFF)),
                         modifier = Modifier
                             .clickable { showAudienceSheet = true }
                             .testTag("live_audience_chip")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            if (friendsList.isNotEmpty()) {
-                                ProfileThumbCircle(friendsList.first().avatarUri, friendsList.first().displayName, 18.dp)
-                            }
+                            val activeGuestCount = seats.count { !it.occupantUid.isNullOrBlank() && it.occupantUid != room.hostUid }
+                            val displayViewerCount = maxOf(
+                                activeViewers.size,
+                                room.viewerCount.coerceAtLeast(0),
+                                activeGuestCount,
+                                if (!isHost) 1 else 0
+                            )
+                            Icon(Icons.Default.Person, contentDescription = "Viewers", tint = Color.White, modifier = Modifier.size(14.dp))
                             Text(
-                                text = "${room.viewerCount}",
-                                fontSize = 11.sp,
+                                text = "$displayViewerCount",
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White
                             )
                         }
                     }
 
-                    // Native Share Live Room
+                    // Close Button (X) — Minimize/PiP lives cleanly inside the bottom ≡ menu
                     Box(
                         modifier = Modifier
                             .size(30.dp)
                             .clip(CircleShape)
-                            .background(Color(0x8821084A))
-                            .border(0.8.dp, Color(0x77C89CFF), CircleShape)
-                            .clickable {
-                                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "LALA LIVE")
-                                    putExtra(
-                                        Intent.EXTRA_TEXT,
-                                        "Join ${room.hostName}'s live room \"${room.title}\" (ID:$cleanHostId) on LALA LIVE!"
-                                    )
-                                }
-                                runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share Live Room")) }
-                            }
-                            .testTag("live_room_share_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = "Share Live Room", tint = Color.White, modifier = Modifier.size(15.dp))
-                    }
-
-                    // Minimize Live Without Ending
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(LalaLuxuryColors.MagentaVioletGradient))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.45f), CircleShape)
-                            .clickable {
-                                onMinimize(cameraEnabled, mySeat?.muted ?: hostSeat?.muted ?: false, useFrontCamera, elapsedSeconds)
-                            }
-                            .testTag("live_room_minimize_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.PictureInPictureAlt, contentDescription = "Minimize Live", tint = Color.White, modifier = Modifier.size(15.dp))
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x8821084A))
-                            .border(0.8.dp, Color(0x77C89CFF), CircleShape)
+                            .background(Color(0x55000000))
+                            .border(0.7.dp, Color(0x38FFFFFF), CircleShape)
                             .clickable { showExitOrMinimizeDialog = true }
                             .testTag("live_room_exit_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Close, contentDescription = "End or Leave Live", tint = Color.White, modifier = Modifier.size(17.dp))
+                        Icon(Icons.Default.Close, contentDescription = "End or Leave Live", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
 
-            // --- TOP HUD ROW 2 (UNIFIED TOP STATUS BAR): Hour • Smart Quality/Ping • Zego ON • Timer • Wish • ID ---
-            val mins = elapsedSeconds / 60
-            val secs = elapsedSeconds % 60
-            val pct = ((mins * 100) / 60).coerceIn(0, 100)
+            // --- TOP HUD ROW 2 (CLEAN STATUS BAR): Hour Ranking Diamonds/Coins only ---
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1456,78 +2214,77 @@ fun LiveRoomScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                HudMiniChip(text = "🪙 Hour", bg = Color(0x73000000)) { onOpenFeatureRoute("ranking") }
-                LiveNetworkTelemetryChip(
-                    connectivity = connectivityState,
-                    zegoState = zegoState,
-                    networkQuality = networkQuality,
-                    onClick = { showTelemetrySheet = true }
-                )
-                ZegoRtcStatusChip(zegoState = zegoState)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0x73111827),
-                    border = BorderStroke(0.7.dp, Color(0x66FBBF24))
-                ) {
-                    Text(
-                        text = "⏱ %02d:%02d • %d%%".format(mins, secs, pct),
-                        fontSize = 10.sp,
-                        color = Color(0xFFFDE68A),
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0x73312E81),
-                    border = BorderStroke(0.7.dp, Color(0x66818CF8)),
-                    modifier = Modifier
-                        .clickable { showHostToolsSheet = true }
-                        .testTag("live_wish_chip")
-                ) {
-                    Text(
-                        text = "⭐ Wish ${room.wishProgress}/${room.wishTarget}",
-                        fontSize = 10.sp,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-                HudMiniChip(text = "ID:$cleanHostId", bg = Color(0x66000000)) { showAudienceSheet = true }
-                HudMiniChip(text = "✨ Fest", bg = Color(0x99EC4899)) { onOpenFeatureRoute("ranking") }
-                if (isPartyRoom) {
-                    HudMiniChip(text = "📜 Rule", bg = Color(0x66000000)) { showGuardianSheet = true }
-                }
+                HudMiniChip(
+                    text = if (room.pointsEarned > 0L) "🪙 Hour • ${room.pointsEarned}" else "🪙 Hour",
+                    bg = Color(0x73000000)
+                ) { onOpenFeatureRoute("ranking") }
                 if (isRecording) {
                     HudMiniChip(text = "● REC", bg = Color(0xCCDC2626)) { isRecording = false }
                 }
             }
 
-            // Adaptive network optimization / recovery notice chip (auto-appears on weak link or recovery)
-            zegoState.telemetry.adaptiveNotice?.takeIf { it.isNotBlank() }?.let { notice ->
+            // Actionable Mic / Camera permission banner for hosts and seated speakers
+            val needsMicNow = (isHost || mySeat != null) && !hasAudioPerm
+            val needsCamNow = (isHost || mySeat != null) && (!isPartyRoom || room.videoParty) && !hasCameraPerm
+            if (needsMicNow || needsCamNow) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color(0xB3161B33),
-                    border = BorderStroke(0.8.dp, Color(0x8838BDF8)),
+                    color = Color(0xCC991B1B),
+                    border = BorderStroke(0.8.dp, Color(0xFFFCA5A5)),
                     modifier = Modifier
-                        .clickable { showTelemetrySheet = true }
-                        .testTag("live_adaptive_network_notice")
+                        .clickable {
+                            val req = buildList {
+                                if (needsMicNow) add(Manifest.permission.RECORD_AUDIO)
+                                if (needsCamNow) add(Manifest.permission.CAMERA)
+                            }
+                            if (req.isNotEmpty()) avPermissionLauncher.launch(req.toTypedArray())
+                        }
+                        .testTag("live_enable_av_perm_banner")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.AutoGraph, contentDescription = null, tint = Color(0xFF7DD3FC), modifier = Modifier.size(13.dp))
+                        Icon(Icons.Default.MicOff, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
                         Text(
-                            text = notice,
-                            fontSize = 10.sp,
-                            color = Color(0xFFE0F2FE),
+                            text = if (needsCamNow && needsMicNow) "Camera & Mic permission off — Tap to Enable"
+                            else if (needsCamNow) "Camera permission off — Tap to Enable"
+                            else "Mic permission off — Tap to Enable",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // ZegoCloud RTC error / setup diagnostic banner with one-tap Retry
+            val zegoDiagnostic = zegoState.lastError?.takeIf { it.isNotBlank() }
+                ?: zegoState.configurationNotice?.takeIf { it.isNotBlank() }
+            if (zegoDiagnostic != null) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xCC7C2D12),
+                    border = BorderStroke(0.8.dp, Color(0xFFFBBF24)),
+                    modifier = Modifier
+                        .clickable { onReconnectLiveNow() }
+                        .testTag("live_zego_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Retry ZegoCloud", tint = Color(0xFFFDE68A), modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "$zegoDiagnostic • Tap to Retry",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFEF3C7),
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1581,6 +2338,21 @@ fun LiveRoomScreen(
                 }
             }
 
+            // --- INCOMING REAL-TIME PK CHALLENGE BANNER (for Live Host) ---
+            val incomingPkInvite = remember(pkInvitations, currentUid, isHost, room.pkActive) {
+                if (!isHost || room.pkActive) null
+                else pkInvitations.firstOrNull {
+                    it.targetUid == currentUid && it.status == "pending" && it.fromUid != currentUid
+                }
+            }
+            incomingPkInvite?.let { pkInv ->
+                IncomingPkInviteBanner(
+                    invite = pkInv,
+                    onAccept = { onRespondPkInvite(pkInv, true) },
+                    onDecline = { onRespondPkInvite(pkInv, false) }
+                )
+            }
+
             // --- STAGE AREA: PK Split-Screen OR Party Multi-Seat Grid OR Full-Screen Video Spacer ---
             if (room.pkActive) {
                 PkSplitBattleStage(
@@ -1599,6 +2371,20 @@ fun LiveRoomScreen(
                     onToggleOpponentAudio = { opponentAudioMuted = !opponentAudioMuted },
                     onBoostFlower = onBoostPkFlower,
                     onOpenGiftSheet = { showGiftSheet = true },
+                    onOpponentClick = {
+                        val oppUid = room.pkOpponentUid.orEmpty()
+                        if (oppUid.isNotBlank()) {
+                            val oppProfile = friendsList.firstOrNull { it.userId == oppUid }
+                            inspectedUserProfile = Tuple4User(
+                                uid = oppUid,
+                                name = room.pkOpponentName ?: oppProfile?.displayName ?: "PK Opponent",
+                                numericId = oppProfile?.lalaId.orEmpty(),
+                                avatarUri = room.pkOpponentAvatar ?: oppProfile?.avatarUri,
+                                country = oppProfile?.countryName ?: "Global",
+                                seat = null
+                            )
+                        }
+                    },
                     zegoState = zegoState,
                     onBindZegoLocal = onBindZegoLocal,
                     onUnbindZegoLocal = onUnbindZegoLocal,
@@ -1612,6 +2398,7 @@ fun LiveRoomScreen(
                     currentUid = currentUid,
                     useFrontCamera = useFrontCamera,
                     onSeatClick = { selectedSeat = it },
+                    knownProfiles = friendsList,
                     zegoState = zegoState,
                     onBindZegoLocal = onBindZegoLocal,
                     onUnbindZegoLocal = onUnbindZegoLocal,
@@ -1619,103 +2406,187 @@ fun LiveRoomScreen(
                     onUnbindZegoRemote = onUnbindZegoRemote
                 )
             } else {
-                // Video Live keeps center stage clear for camera preview + neat right-side host control rail
+                // Video Live: Clean unobstructed host camera (Cam/Flip/Mic moved into ≡ menu) + guest call rail
+                val activeVideoGuests = remember(seats, room.hostUid) {
+                    VideoCallSeatPolicy.activeGuestSeats(room, seats)
+                        .take(VideoCallSeatPolicy.MAX_VIDEO_GUESTS)
+                }
                 Box(
                     modifier = Modifier
-                        .weight(0.55f)
+                        .weight(1.75f)
                         .fillMaxWidth()
                 ) {
-                    if (isHost) {
-                        val hostMuted = hostSeat?.muted == true
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = Color(0x660B1024),
-                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.16f)),
+                    if (activeVideoGuests.isNotEmpty()) {
+                        FourPersonVideoCallGuestRail(
+                            room = room,
+                            guestSeats = activeVideoGuests,
+                            currentUid = currentUid,
+                            isHost = isHost,
+                            hasCameraPerm = hasCameraPerm,
+                            zegoState = zegoState,
+                            onBindZegoLocal = onBindZegoLocal,
+                            onUnbindZegoLocal = onUnbindZegoLocal,
+                            onBindZegoRemote = onBindZegoRemote,
+                            onUnbindZegoRemote = onUnbindZegoRemote,
+                            onFlipSelfCamera = {
+                                useFrontCamera = !useFrontCamera
+                                onZegoSwitchCamera(useFrontCamera)
+                            },
+                            onSeatAction = onSeatAction,
+                            onSeatClick = { selectedSeat = it },
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 6.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                VideoSideControlIcon(
-                                    icon = if (cameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                                    label = if (cameraEnabled) "Cam" else "Off",
-                                    active = cameraEnabled,
-                                    testTagName = "video_host_cam_toggle",
-                                    onClick = {
-                                        cameraEnabled = !cameraEnabled
-                                        onZegoCameraToggle(cameraEnabled)
-                                    }
-                                )
-                                VideoSideControlIcon(
-                                    icon = Icons.Default.Cameraswitch,
-                                    label = "Flip",
-                                    active = true,
-                                    testTagName = "video_host_flip_cam",
-                                    onClick = {
-                                        useFrontCamera = !useFrontCamera
-                                        onZegoSwitchCamera(useFrontCamera)
-                                    }
-                                )
-                                VideoSideControlIcon(
-                                    icon = if (hostMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                    label = if (hostMuted) "Muted" else "Mic",
-                                    active = !hostMuted,
-                                    testTagName = "video_host_mic_toggle",
-                                    onClick = {
-                                        val nextMuted = !hostMuted
-                                        hostSeat?.let { onSeatAction(it, "mute") }
-                                        onZegoMicMute(nextMuted)
-                                    }
+                                .padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            // Real-time Host Call / Mic Request Banner with 1-tap Accept & Reject
+            if (isHost && room.micRequests.isNotEmpty()) {
+                val latestReq = room.micRequests.last()
+                val latestName = latestReq.substringAfter(":", latestReq).ifBlank { "Viewer" }
+                val pendingCount = room.micRequests.size
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xE6201048),
+                    border = BorderStroke(1.dp, LalaLuxuryColors.GoldBright),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showMicSheet = true }
+                        .testTag("host_pending_call_request_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isPartyRoom) Icons.Default.Mic else Icons.Default.VideoCall,
+                            contentDescription = "Pending call request",
+                            tint = LalaLuxuryColors.GoldBright,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "$latestName wants to join ${if (isPartyRoom) "mic seat" else "video call"}",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (pendingCount > 1) {
+                                Text(
+                                    text = "+${pendingCount - 1} more pending • Tap to review all",
+                                    color = LalaLuxuryColors.GoldBright,
+                                    fontSize = 10.sp
                                 )
                             }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0x33EF4444),
+                            modifier = Modifier
+                                .clickable { onRejectMicRequest(latestReq) }
+                                .testTag("banner_reject_call_req")
+                        ) {
+                            Text(
+                                text = "Reject",
+                                color = Color(0xFFFCA5A5),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xFF10B981),
+                            modifier = Modifier
+                                .clickable { onApproveMicRequest(latestReq) }
+                                .testTag("banner_accept_call_req")
+                        ) {
+                            Text(
+                                text = "Accept",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
                         }
                     }
                 }
             }
 
-            // Pinned Room Announcement Banner (Host editable)
-            if (!room.announcementText.isNullOrBlank() || isHost) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0x99250A54),
-                    border = BorderStroke(0.9.dp, Brush.horizontalGradient(listOf(LalaLuxuryColors.GoldBright, Color(0xAAC89CFF)))),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = isHost) { showAnnouncementDialog = true }
-                        .testTag("live_room_announcement_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // Collapsible Room Announcement: hidden into tiny 📢 icon button when empty or collapsed
+            val hasAnnouncementText = !room.announcementText.isNullOrBlank()
+            var announcementExpanded by remember(room.id, hasAnnouncementText) { mutableStateOf(hasAnnouncementText) }
+            if (hasAnnouncementText || isHost) {
+                if (hasAnnouncementText && announcementExpanded) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0x99250A54),
+                        border = BorderStroke(0.9.dp, Brush.horizontalGradient(listOf(LalaLuxuryColors.GoldBright, Color(0xAAC89CFF)))),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (isHost) showAnnouncementDialog = true else announcementExpanded = false
+                            }
+                            .testTag("live_room_announcement_banner")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Campaign,
-                            contentDescription = "Announcement",
-                            tint = LalaLuxuryColors.GoldBright,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = room.announcementText?.takeIf { it.isNotBlank() }
-                                ?: "Tap to pin a room announcement...",
-                            color = Color.White.copy(alpha = if (room.announcementText.isNullOrBlank()) 0.72f else 0.96f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        if (isHost) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = LalaLuxuryColors.GoldBright.copy(alpha = 0.85f),
+                                imageVector = Icons.Rounded.Campaign,
+                                contentDescription = "Announcement",
+                                tint = LalaLuxuryColors.GoldBright,
                                 modifier = Modifier.size(15.dp)
                             )
+                            Text(
+                                text = room.announcementText.orEmpty(),
+                                color = Color.White.copy(alpha = 0.96f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Hide announcement",
+                                tint = LalaLuxuryColors.GoldBright.copy(alpha = 0.9f),
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clickable { announcementExpanded = false }
+                                    .testTag("live_room_announcement_collapse")
+                            )
+                        }
+                    }
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0x88250A54),
+                            border = BorderStroke(0.8.dp, LalaLuxuryColors.GoldBright.copy(alpha = 0.75f)),
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clickable {
+                                    if (hasAnnouncementText) announcementExpanded = true
+                                    else if (isHost) showAnnouncementDialog = true
+                                }
+                                .testTag("live_room_announcement_pill")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Campaign,
+                                    contentDescription = if (hasAnnouncementText) "Show announcement" else "Pin announcement",
+                                    tint = LalaLuxuryColors.GoldBright,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1732,334 +2603,48 @@ fun LiveRoomScreen(
                 )
             }
 
-            // --- LEFT VERTICAL FILTER TABS (All | Room | Chat) + LIVE MESSAGE STREAM ---
-            val chatListState = rememberLazyListState()
-            LaunchedEffect(filteredMessages.size) {
-                if (filteredMessages.isNotEmpty()) {
-                    chatListState.animateScrollToItem(filteredMessages.lastIndex)
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                // Vertical pill tabs matching Poppo screenshots
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    listOf("All", "Room", "Chat").forEach { tab ->
-                        val active = chatFilter == tab
-                        Box(
-                            modifier = Modifier
-                                .width(42.dp)
-                                .clip(RoundedCornerShape(11.dp))
-                                .background(
-                                    if (active) Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                    else Brush.horizontalGradient(listOf(Color(0x731C083D), Color(0x7314052E)))
-                                )
-                                .border(
-                                    width = 0.8.dp,
-                                    color = if (active) LalaLuxuryColors.GoldBright else Color(0x55C89CFF),
-                                    shape = RoundedCornerShape(11.dp)
-                                )
-                                .clickable { chatFilter = tab }
-                                .padding(vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = tab,
-                                fontSize = 10.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                color = if (active) Color.White else Color.White.copy(alpha = 0.78f),
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-                }
-
-                // Auto-scrolling Live Chat Stream with Framed Avatar, Level 1–100, VIP, Agency & Mod Badges
-                LazyColumn(
-                    state = chatListState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp)
-                ) {
-                    items(filteredMessages, key = { it.id }) { msg ->
-                        val msgBubble = remember(msg.bubbleStyle, activeBubblePreset) {
-                            LalaCatalogs.textBubblePresets.firstOrNull { it.id == msg.bubbleStyle } ?: activeBubblePreset
-                        }
-                        val bgColor = when (msg.type) {
-                            "system" -> Color(0x660B2942)
-                            "gift" -> Color(0x885E2B07)
-                            "megaphone" -> Color(0x884C1D95)
-                            "sticker", "dice" -> Color(0x882E1065)
-                            else -> Color(msgBubble.bgArgb)
-                        }
-                        val borderCol = when (msg.type) {
-                            "gift" -> Color(0x99FBBF24)
-                            "system" -> Color(0x5538BDF8)
-                            else -> Color(msgBubble.borderArgb).copy(alpha = 0.4f)
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = bgColor,
-                            border = BorderStroke(0.6.dp, borderCol),
-                            modifier = Modifier.clickable(enabled = msg.type != "system") {
-                                selectedMessageForMod = msg
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                if (msg.type != "system") {
-                                    val senderLvl = (msg.senderLevel ?: 1).coerceIn(1, 100)
-                                    FramedUserAvatar(
-                                        avatarUri = msg.senderAvatarUri,
-                                        displayName = msg.senderName,
-                                        frameId = msg.senderFrameId,
-                                        size = 20.dp,
-                                        userLevel = senderLvl,
-                                        vipTier = msg.senderVipTier
-                                    )
-                                    CompactLevelBadge(
-                                        level = senderLvl,
-                                        customArtworkUrl = customBadgeUrls[senderLvl.toString()]
-                                    )
-                                    if (msg.senderVipTier > 0) {
-                                        CompactVipTierBadge(vipTier = msg.senderVipTier)
-                                    }
-                                    if (msg.senderIsModerator) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = Color(0xFF0EA5E9)
-                                        ) {
-                                            Text(
-                                                "MOD",
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color.White,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                    if (!msg.senderAgencyBadge.isNullOrBlank()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = Color(0xFF7C3AED)
-                                        ) {
-                                            Text(
-                                                msg.senderAgencyBadge.take(10),
-                                                fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
-                                                maxLines = 1,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = when (msg.type) {
-                                        "system" -> msg.text
-                                        "join" -> "${msg.senderName} entered"
-                                        else -> "${msg.senderName}: ${msg.text}"
-                                    },
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
-                                    color = when (msg.type) {
-                                        "system" -> Color(0xFF7DD3FC)
-                                        "gift" -> Color(0xFFFDE68A)
-                                        else -> Color.White
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Optional expandable inline chat input bar
-            if (showChatInputBar) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = chatInput,
-                        onValueChange = { if (it.length <= 280) chatInput = it },
-                        placeholder = { Text(if (room.moderationLocked && !isHost) "Public chat locked" else "Say something...", fontSize = 12.sp, color = Color.White.copy(alpha = 0.65f)) },
-                        enabled = !room.moderationLocked || isHost,
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, color = Color.White),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = IndigoCta,
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.3f),
-                            focusedContainerColor = Color(0x88101220),
-                            unfocusedContainerColor = Color(0x88101220)
-                        ),
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("live_room_chat_input")
-                    )
-                    FilledIconButton(
-                        onClick = {
-                            if (chatInput.isNotBlank()) {
-                                onSendChat(chatInput)
-                                chatInput = ""
-                                showChatInputBar = false
-                            }
-                        },
-                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = IndigoCta),
-                        modifier = Modifier.testTag("live_room_send_chat")
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send chat", tint = Color.White)
-                    }
-                }
-            }
-
-            // --- BOTTOM POPPO ACTION BAR: Balanced & Properly Aligned Icons ---
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BottomActionCircle(
-                        icon = Icons.Default.ChatBubbleOutline,
-                        contentDesc = "Chat input",
-                        testTagName = "live_bar_chat_btn",
-                        onClick = { showChatInputBar = !showChatInputBar }
-                    )
-                    BottomActionCircle(
-                        icon = Icons.Default.EmojiEmotions,
-                        contentDesc = "Stickers and Dice",
-                        testTagName = "live_bar_emoji_btn",
-                        onClick = { showEmojiSheet = true }
-                    )
-                    BottomActionCircle(
-                        icon = Icons.Default.GridView,
-                        contentDesc = "Host Tools & Features",
-                        testTagName = "live_room_party_controls_btn",
-                        onClick = { showHostToolsSheet = true }
-                    )
-                    if (isPartyRoom) {
-                        val activeSeatForMic = mySeat ?: if (isHost) hostSeat else null
-                        if (activeSeatForMic != null) {
-                            val isMuted = activeSeatForMic.muted
-                            BottomActionCircle(
-                                icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
-                                contentDesc = if (isMuted) "Unmute microphone" else "Mute microphone",
-                                bg = if (isMuted) Color(0xCCEF4444) else Color(0xAA10B981),
-                                testTagName = "live_bar_party_mic_toggle",
-                                onClick = {
-                                    onSeatAction(activeSeatForMic, "mute")
-                                    onZegoMicMute(!isMuted)
-                                }
-                            )
-                        }
-                        BottomActionCircle(
-                            icon = Icons.Default.Chair,
-                            contentDesc = "Mic & Seat Management",
-                            badgeCount = if (isHost) room.micRequests.size else 0,
-                            testTagName = "live_bar_mic_btn",
-                            onClick = { showMicSheet = true }
-                        )
-                    } else if (isHost && room.micRequests.isNotEmpty()) {
-                        BottomActionCircle(
-                            icon = Icons.Default.Chair,
-                            contentDesc = "Mic Requests",
-                            badgeCount = room.micRequests.size,
-                            testTagName = "live_bar_mic_btn",
-                            onClick = { showMicSheet = true }
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    // PK Pill Button
-                    Box(
-                        modifier = Modifier
-                            .size(37.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (room.pkActive) Brush.linearGradient(listOf(LalaLuxuryColors.HotPink, LalaLuxuryColors.GoldRich))
-                                else Brush.linearGradient(listOf(Color(0xBB4B10A8), Color(0xBB23084F)))
-                            )
-                            .border(1.1.dp, if (room.pkActive) LalaLuxuryColors.GoldBright else Color(0xAAEA58FF), CircleShape)
-                            .clickable {
-                                if (isHost) showPkSheet = true else onBoostPkFlower()
-                            }
-                            .testTag("live_room_pk_toggle"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("PK", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-                    }
-
-                    // Real ZEGOCLOUD GPU Beauty Studio Button (Video Host & Seated Video Co-Host)
-                    if ((isHost || mySeat != null) && (!isPartyRoom || room.videoParty)) {
-                        val beautyActive = zegoState.beautySettings.toEffectiveParams().active
-                        BottomActionCircle(
-                            icon = Icons.Default.FaceRetouchingNatural,
-                            contentDesc = "Zego Beauty Filters",
-                            bg = if (beautyActive) Color(0xCCBE185D) else Color(0x8821084A),
-                            testTagName = "live_bar_beauty_btn",
-                            onClick = { showBeautyStudioSheet = true }
-                        )
-                    }
-
-                    // Mic, Audio & Quality Studio Button
-                    BottomActionCircle(
-                        icon = Icons.Default.Tune,
-                        contentDesc = "Mic, Audio & Live Quality Studio",
-                        bg = Color(0xAA3B1278),
-                        testTagName = "live_bar_audio_studio_btn",
-                        onClick = { showAudioStudioSheet = true }
-                    )
-
-                    // Music Studio Button
-                    BottomActionCircle(
-                        icon = Icons.Rounded.LibraryMusic,
-                        contentDesc = "Live Room Music Studio",
-                        bg = if (musicState.isPlaying) Color(0xCC9333EA) else Color(0x8821084A),
-                        testTagName = "live_bar_music_btn",
-                        onClick = { showMusicStudioSheet = true }
-                    )
-
-                    // Floating Heart Reaction Button
-                    BottomActionCircle(
-                        icon = Icons.Rounded.Favorite,
-                        contentDesc = "Send Floating Heart",
-                        bg = Color(0xBBDB2777),
-                        testTagName = "live_bar_heart_btn",
-                        onClick = { heartBurstCounter++ }
-                    )
-
-                    // Gift Box Button
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(LalaLuxuryColors.HotPink, LalaLuxuryColors.NeonMagenta, LalaLuxuryColors.GoldChampion)))
-                            .border(1.3.dp, LalaLuxuryColors.GoldBright, CircleShape)
-                            .clickable { showGiftSheet = true }
-                            .testTag("live_room_gift_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.CardGiftcard, contentDescription = "Gift Box", tint = Color.White, modifier = Modifier.size(20.dp))
-                    }
-                }
-            }
+            LiveRoomChatAndBottomBar(
+                room = room,
+                currentUid = currentUid,
+                isHost = isHost,
+                isPartyRoom = isPartyRoom,
+                isRoomStaffOrOwner = isRoomStaffOrOwner,
+                cleanHostId = cleanHostId,
+                roomRoles = roomRoles,
+                hostSeat = hostSeat,
+                mySeat = mySeat,
+                seats = seats,
+                friendsList = friendsList,
+                customBadgeUrls = customBadgeUrls,
+                activeBubblePreset = activeBubblePreset,
+                filteredMessages = filteredMessages,
+                chatFilter = chatFilter,
+                showChatInputBar = showChatInputBar,
+                chatInput = chatInput,
+                unreadMessagesCount = unreadMessagesCount,
+                onChatFilterChange = { chatFilter = it },
+                onToggleChatInputBar = { showChatInputBar = !showChatInputBar },
+                onChatInputChange = { chatInput = it },
+                onSendChat = { text ->
+                    onSendChat(text)
+                    chatInput = ""
+                    showChatInputBar = false
+                },
+                onSelectMessageForMod = { selectedMessageForMod = it },
+                onInspectUser = { inspectedUserProfile = it },
+                onSeatAction = onSeatAction,
+                onZegoMicMute = onZegoMicMute,
+                onZegoCameraToggle = onZegoCameraToggle,
+                onCameraEnabledChange = { cameraEnabled = it },
+                onOpenPartySeatMode = { showPartySeatModeSheet = true },
+                onOpenMicSheet = { showMicSheet = true },
+                onOpenFeatureRoute = onOpenFeatureRoute,
+                onOpenPartyTools = { showPartyToolsSheet = true },
+                onOpenHostTools = { showHostToolsSheet = true },
+                onOpenEmojiSheet = { showEmojiSheet = true },
+                onOpenGiftSheet = { showGiftSheet = true },
+                onOpenPkOrBoost = { if (isHost) showPkSheet = true else onBoostPkFlower() }
+            )
         }
 
         // Animated Floating Heart Particle Burst on tap
@@ -2122,6 +2707,25 @@ fun LiveRoomScreen(
                 .statusBarsPadding()
                 .padding(top = 56.dp)
         )
+
+        // Party Mode Full-Screen Minimize / Exit Overlay
+        if (isPartyRoom && showExitOrMinimizeDialog) {
+            PartyMinimizeOrExitOverlay(
+                onMinimize = {
+                    showExitOrMinimizeDialog = false
+                    onMinimize(cameraEnabled, mySeat?.muted ?: hostSeat?.muted ?: false, useFrontCamera, elapsedSeconds)
+                },
+                onExitClick = {
+                    showExitOrMinimizeDialog = false
+                    if (isHost) {
+                        showClosePartyConfirm = true
+                    } else {
+                        onEndOrLeave(elapsedSeconds)
+                    }
+                },
+                onDismiss = { showExitOrMinimizeDialog = false }
+            )
+        }
     }
 
     // --- MUSIC STUDIO SHEET ---
@@ -2171,139 +2775,817 @@ fun LiveRoomScreen(
         )
     }
 
-    // --- CHAT MESSAGE MODERATION SHEET ---
-    selectedMessageForMod?.let { targetMsg ->
-        val canModerate = isHost || currentUid in room.moderatorUids
-        val targetMuted = targetMsg.senderUid in room.mutedUserUids
-        ModalBottomSheet(
-            onDismissRequest = { selectedMessageForMod = null },
-            containerColor = Color(0xFF161829),
-            contentColor = Color.White
+    // --- CHAT MODERATION, ROLES, PERMISSIONS & TIMED/LIFETIME BAN SHEETS ---
+    LiveRoomModerationAndRoleSheets(
+        room = room,
+        currentUid = currentUid,
+        isHost = isHost,
+        isRoomStaffOrOwner = isRoomStaffOrOwner,
+        myRoomRole = myRoomRole,
+        myRoomPermissions = myRoomPermissions,
+        roomRoles = roomRoles,
+        roomBans = roomBans,
+        friendsList = friendsList,
+        selectedMessageForMod = selectedMessageForMod,
+        showRolesAndBansSheet = showRolesAndBansSheet,
+        banDialogTarget = banDialogTarget,
+        onDismissSelectedMessage = { selectedMessageForMod = null },
+        onDismissRolesAndBansSheet = { showRolesAndBansSheet = false },
+        onOpenRolesAndBansSheet = { showRolesAndBansSheet = true },
+        onRequestBanTarget = { uid, name -> banDialogTarget = uid to name },
+        onDismissBanDialog = { banDialogTarget = null },
+        onAssignUserToSeat = onAssignUserToSeat,
+        onMuteUserInRoom = onMuteUserInRoom,
+        onKickUserFromRoom = onKickUserFromRoom,
+        onDeleteRoomMessage = onDeleteRoomMessage,
+        onBlockUserInRoom = onBlockUserInRoom,
+        onReportRoom = onReportRoom,
+        onAssignOrUpdateRoomRole = roomModeration.onAssignOrUpdateRoomRole,
+        onRemoveRoomRole = roomModeration.onRemoveRoomRole,
+        onBanUserInRoom = roomModeration.onBanUserInRoom,
+        onUnbanUserInRoom = roomModeration.onUnbanUserInRoom,
+        onClearRoomChat = {
+            clearedMessageIds = clearedMessageIds + messages.map { it.id }
+            onClearRoomChat()
+        },
+        onUpdateRoomAnnouncement = onUpdateRoomAnnouncement,
+        onUpdateRoomSetting = onUpdateRoomSetting
+    )
+
+    // --- MODALS & SHEETS ---
+
+    LiveRoomToolsAndPartyModals(
+        room = room,
+        currentUid = currentUid,
+        isHost = isHost,
+        isRoomStaffOrOwner = isRoomStaffOrOwner,
+        cleanHostId = cleanHostId,
+        decodedPartyTheme = decodedPartyTheme,
+        seats = seats,
+        activeViewers = activeViewers,
+        hostSeat = hostSeat,
+        mySeat = mySeat,
+        messages = messages,
+        friendsList = friendsList,
+        zegoState = zegoState,
+        isRecording = isRecording,
+        elapsedSeconds = elapsedSeconds,
+        cameraEnabled = cameraEnabled,
+        onFlipCamera = {
+            useFrontCamera = !useFrontCamera
+            onZegoSwitchCamera(useFrontCamera)
+        },
+        onMinimizeRoom = {
+            onMinimize(cameraEnabled, mySeat?.muted ?: hostSeat?.muted ?: false, useFrontCamera, elapsedSeconds)
+        },
+        showGuardianSheet = showGuardianSheet,
+        showMicSheet = showMicSheet,
+        showHostToolsSheet = showHostToolsSheet,
+        showAudioStudioSheet = showAudioStudioSheet,
+        showEmojiSheet = showEmojiSheet,
+        showAudienceSheet = showAudienceSheet,
+        showPartyToolsSheet = showPartyToolsSheet,
+        showPartySeatModeSheet = showPartySeatModeSheet,
+        showPartyBgSheet = showPartyBgSheet,
+        showPartyInviteSheet = showPartyInviteSheet,
+        showClosePartyConfirm = showClosePartyConfirm,
+        onDismissGuardianSheet = { showGuardianSheet = false },
+        onDismissMicSheet = { showMicSheet = false },
+        onDismissHostToolsSheet = { showHostToolsSheet = false },
+        onDismissAudioStudioSheet = { showAudioStudioSheet = false },
+        onDismissEmojiSheet = { showEmojiSheet = false },
+        onDismissAudienceSheet = { showAudienceSheet = false },
+        onDismissPartyToolsSheet = { showPartyToolsSheet = false },
+        onDismissPartySeatModeSheet = { showPartySeatModeSheet = false },
+        onDismissPartyBgSheet = { showPartyBgSheet = false },
+        onDismissPartyInviteSheet = { showPartyInviteSheet = false },
+        onDismissClosePartyConfirm = { showClosePartyConfirm = false },
+        onToggleRecording = { isRecording = !isRecording },
+        onCameraEnabledChange = { cameraEnabled = it },
+        onInspectUser = { inspectedUserProfile = it },
+        onOpenRolesManager = { showRolesAndBansSheet = true },
+        onOpenMusicStudio = { showMusicStudioSheet = true },
+        onOpenPartySeatMode = { showPartySeatModeSheet = true },
+        onOpenPartyBg = { showPartyBgSheet = true },
+        onOpenAnnouncementDialog = { showAnnouncementDialog = true },
+        onOpenPartyInvite = { showPartyInviteSheet = true },
+        onOpenAudioStudio = { showAudioStudioSheet = true },
+        onClearRoomChat = {
+            clearedMessageIds = clearedMessageIds + messages.map { it.id }
+            onClearRoomChat()
+        },
+        onActivateGuardian = onActivateGuardian,
+        onApproveMicRequest = onApproveMicRequest,
+        onRejectMicRequest = onRejectMicRequest,
+        onRequestMic = onRequestMic,
+        onAssignUserToSeat = onAssignUserToSeat,
+        onInviteFriend = onInviteFriend,
+        onSeatAction = onSeatAction,
+        onZegoMicMute = onZegoMicMute,
+        onZegoCameraToggle = onZegoCameraToggle,
+        onUpdateRoomSetting = onUpdateRoomSetting,
+        onResizeSeats = onResizeSeats,
+        onToggleModerator = onToggleModerator,
+        onOpenFeatureRoute = onOpenFeatureRoute,
+        onMicVolumeChange = onMicVolumeChange,
+        onRoomPlayVolumeChange = onRoomPlayVolumeChange,
+        onSpeakerRouteToggle = onSpeakerRouteToggle,
+        onAudioEnhancementsChange = onAudioEnhancementsChange,
+        onVoiceReverbChange = onVoiceReverbChange,
+        onVideoQualityChange = onVideoQualityChange,
+        onAudioQualityChange = onAudioQualityChange,
+        onSendSticker = onSendSticker,
+        onRollDice = onRollDice,
+        onUploadPartyBackground = onUploadPartyBackground,
+        onEndOrLeave = onEndOrLeave
+    )
+
+    LiveRoomProfilePkAndExitModals(
+        currentUid = currentUid,
+        room = room,
+        isHost = isHost,
+        isPartyRoom = isPartyRoom,
+        cleanHostId = cleanHostId,
+        seats = seats,
+        hostSeat = hostSeat,
+        mySeat = mySeat,
+        effectiveCoins = effectiveCoins,
+        giftCatalog = giftCatalog,
+        otherLiveRooms = otherLiveRooms,
+        friendsList = friendsList,
+        pkInvitations = pkInvitations,
+        activeRandomPkSearchId = activeRandomPkSearchId,
+        followedUids = followedUids,
+        zegoState = zegoState,
+        connectivityState = connectivityState,
+        elapsedSeconds = elapsedSeconds,
+        cameraEnabled = cameraEnabled,
+        useFrontCamera = useFrontCamera,
+        showPkSheet = showPkSheet,
+        showBeautyStudioSheet = showBeautyStudioSheet,
+        showTelemetrySheet = showTelemetrySheet,
+        showExitOrMinimizeDialog = showExitOrMinimizeDialog,
+        confirmEndLiveArmed = confirmEndLiveArmed,
+        selectedSeat = selectedSeat,
+        inspectedUserProfile = inspectedUserProfile,
+        showGiftSheet = showGiftSheet,
+        isSendingGift = isSendingGift,
+        giftStatusBanner = giftStatusBanner,
+        onDismissPkSheet = { showPkSheet = false },
+        onDismissBeautySheet = { showBeautyStudioSheet = false },
+        onDismissTelemetrySheet = { showTelemetrySheet = false },
+        onDismissExitDialog = { showExitOrMinimizeDialog = false; confirmEndLiveArmed = false },
+        onArmConfirmEndLive = { confirmEndLiveArmed = true },
+        onDismissSelectedSeat = { selectedSeat = null },
+        onDismissInspectedUser = { inspectedUserProfile = null },
+        onInspectUser = { inspectedUserProfile = it },
+        onOpenPartyInvite = { showPartyInviteSheet = true },
+        onOpenGiftSheet = { showGiftSheet = true },
+        onDismissGiftSheet = { showGiftSheet = false },
+        onCameraEnabledChange = { cameraEnabled = it },
+        onInitiateRandomPk = onInitiateRandomPk,
+        onCancelRandomPk = onCancelRandomPk,
+        onSendPkInvite = onSendPkInvite,
+        onEndPkBattle = onEndPkBattle,
+        onUpdateBeautySettings = onUpdateBeautySettings,
+        onAutoStreamQualityChange = onAutoStreamQualityChange,
+        onVideoQualityChange = onVideoQualityChange,
+        onReconnectLiveNow = onReconnectLiveNow,
+        onMinimize = onMinimize,
+        onEndOrLeave = onEndOrLeave,
+        onSeatAction = onSeatAction,
+        onRequestMic = onRequestMic,
+        onZegoMicMute = onZegoMicMute,
+        onZegoCameraToggle = onZegoCameraToggle,
+        onToggleFollowUser = onToggleFollowUser,
+        onKickUserFromRoom = onKickUserFromRoom,
+        onReportRoom = onReportRoom,
+        onOpenDirectChatWithUser = onOpenDirectChatWithUser,
+        onSendGiftToTarget = onSendGiftToTarget,
+        onSendEconomyGift = onSendEconomyGift,
+        onSendGift = onSendGift,
+        onOpenFeatureRoute = onOpenFeatureRoute
+    )
+}
+
+@Composable
+private fun ColumnScope.LiveRoomChatAndBottomBar(
+    room: LiveRoom,
+    currentUid: String,
+    isHost: Boolean,
+    isPartyRoom: Boolean,
+    isRoomStaffOrOwner: Boolean,
+    cleanHostId: String,
+    roomRoles: List<RoomRoleAssignment>,
+    hostSeat: LiveRoomSeat?,
+    mySeat: LiveRoomSeat?,
+    seats: List<LiveRoomSeat>,
+    friendsList: List<PublicProfile>,
+    customBadgeUrls: Map<String, String>,
+    activeBubblePreset: TextBubblePreset,
+    filteredMessages: List<LiveRoomMessage>,
+    chatFilter: String,
+    showChatInputBar: Boolean,
+    chatInput: String,
+    unreadMessagesCount: Int,
+    onChatFilterChange: (String) -> Unit,
+    onToggleChatInputBar: () -> Unit,
+    onChatInputChange: (String) -> Unit,
+    onSendChat: (String) -> Unit,
+    onSelectMessageForMod: (LiveRoomMessage) -> Unit,
+    onInspectUser: (Tuple4User) -> Unit,
+    onSeatAction: (LiveRoomSeat, String) -> Unit,
+    onZegoMicMute: (Boolean) -> Unit,
+    onZegoCameraToggle: (Boolean) -> Unit,
+    onCameraEnabledChange: (Boolean) -> Unit,
+    onOpenPartySeatMode: () -> Unit,
+    onOpenMicSheet: () -> Unit,
+    onOpenFeatureRoute: (String) -> Unit,
+    onOpenPartyTools: () -> Unit,
+    onOpenHostTools: () -> Unit,
+    onOpenEmojiSheet: () -> Unit,
+    onOpenGiftSheet: () -> Unit,
+    onOpenPkOrBoost: () -> Unit
+) {
+    val chatListState = rememberLazyListState()
+    LaunchedEffect(filteredMessages.size) {
+        if (filteredMessages.isNotEmpty()) {
+            chatListState.animateScrollToItem(filteredMessages.lastIndex)
+        }
+    }
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        LazyColumn(
+            state = chatListState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Bottom),
+            contentPadding = PaddingValues(vertical = 2.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FramedUserAvatar(
-                        avatarUri = targetMsg.senderAvatarUri,
-                        displayName = targetMsg.senderName,
-                        frameId = targetMsg.senderFrameId,
-                        size = 44.dp,
-                        userLevel = (targetMsg.senderLevel ?: 1).coerceIn(1, 100),
-                        vipTier = targetMsg.senderVipTier
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(targetMsg.senderName, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
-                        Text(targetMsg.text, fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f), maxLines = 2)
-                    }
+            items(filteredMessages, key = { it.id }) { msg ->
+                val msgBubble = remember(msg.bubbleStyle, activeBubblePreset) {
+                    LalaCatalogs.textBubblePresets.firstOrNull { it.id == msg.bubbleStyle } ?: activeBubblePreset
                 }
-                if (canModerate && targetMsg.senderUid != room.hostUid) {
-                    if (isHost) {
-                        Button(
-                            onClick = {
-                                val targetProfile = friendsList.firstOrNull { it.userId == targetMsg.senderUid }
-                                    ?: PublicProfile(
-                                        userId = targetMsg.senderUid,
-                                        displayName = targetMsg.senderName,
-                                        avatarUri = targetMsg.senderAvatarUri
-                                    )
-                                onAssignUserToSeat(targetProfile)
-                                selectedMessageForMod = null
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
-                            modifier = Modifier.fillMaxWidth().testTag("chat_mod_invite_call_btn")
-                        ) {
-                            Text("Take on Call / Seat")
+                val bgColor = when (msg.type) {
+                    "system" -> Color(0x660B2942)
+                    "gift" -> Color(0x885E2B07)
+                    "megaphone" -> Color(0x884C1D95)
+                    "sticker", "dice" -> Color(0x882E1065)
+                    else -> Color(msgBubble.bgArgb)
+                }
+                val borderCol = when (msg.type) {
+                    "gift" -> Color(0x99FBBF24)
+                    "system" -> Color(0x5538BDF8)
+                    else -> Color(msgBubble.borderArgb).copy(alpha = 0.4f)
+                }
+                val senderRole = RoomPermissionEngine.resolveRole(room, msg.senderUid, roomRoles)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = bgColor,
+                    border = BorderStroke(0.6.dp, borderCol),
+                    modifier = Modifier.clickable(enabled = msg.type != "system" && msg.senderUid.isNotBlank()) {
+                        if (isRoomStaffOrOwner && msg.senderUid != currentUid) {
+                            onSelectMessageForMod(msg)
+                        } else {
+                            val senderProfile = friendsList.firstOrNull { it.userId == msg.senderUid }
+                            val senderSeat = seats.firstOrNull { it.occupantUid == msg.senderUid }
+                            onInspectUser(
+                                Tuple4User(
+                                    uid = msg.senderUid,
+                                    name = msg.senderName,
+                                    numericId = senderProfile?.lalaId ?: if (msg.senderUid == room.hostUid) cleanHostId else "",
+                                    avatarUri = msg.senderAvatarUri ?: senderProfile?.avatarUri,
+                                    country = senderProfile?.countryName ?: if (msg.senderUid == room.hostUid) room.hostCountry else "Global",
+                                    seat = senderSeat
+                                )
+                            )
                         }
                     }
-                    Button(
-                        onClick = {
-                            onMuteUserInRoom(targetMsg.senderUid, targetMsg.senderName, !targetMuted)
-                            selectedMessageForMod = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Text(if (targetMuted) "Unmute User in Room" else "Mute User in Room")
-                    }
-                    Button(
-                        onClick = {
-                            onKickUserFromRoom(targetMsg.senderUid, targetMsg.senderName)
-                            selectedMessageForMod = null
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                        modifier = Modifier.fillMaxWidth().testTag("chat_mod_kick_room_btn")
-                    ) {
-                        Text("Kick Out from Room")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            onDeleteRoomMessage(targetMsg.id)
-                            selectedMessageForMod = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Delete Message", color = Color(0xFFFCA5A5))
+                        if (msg.type != "system") {
+                            val msgSenderProfile = remember(friendsList, msg.senderUid) {
+                                friendsList.firstOrNull { it.userId == msg.senderUid }
+                            }
+                            val senderLvl = (msg.senderLevel ?: 1).coerceIn(1, 100)
+                            val virtualCatalog = LocalVirtualItemsCatalog.current
+                            val customStoreBadgeUrl = msgSenderProfile?.equippedBadgeUrl?.takeIf { it.isNotBlank() }
+                                ?: msgSenderProfile?.equippedBadgeId?.takeIf { it.isNotBlank() }?.let { virtualCatalog[it]?.assetUrl }
+                            FramedUserAvatar(
+                                avatarUri = msg.senderAvatarUri ?: msgSenderProfile?.avatarUri,
+                                displayName = msg.senderName,
+                                frameId = msg.senderFrameId ?: msgSenderProfile?.equippedFrameId,
+                                frameAssetUrl = msgSenderProfile?.equippedFrameUrl,
+                                size = 20.dp,
+                                userLevel = senderLvl,
+                                vipTier = msg.senderVipTier
+                            )
+                            CompactLevelBadge(
+                                level = senderLvl,
+                                customArtworkUrl = customBadgeUrls[senderLvl.toString()]
+                            )
+                            if (!customStoreBadgeUrl.isNullOrBlank()) {
+                                LalaAsyncImage(
+                                    model = customStoreBadgeUrl,
+                                    contentDescription = "Equipped badge",
+                                    contentScale = ContentScale.Fit,
+                                    allowRetryOnError = false,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (msg.senderVipTier > 0) {
+                                CompactVipTierBadge(vipTier = msg.senderVipTier)
+                            }
+                            if (senderRole != RoomRole.REGULAR_USER) {
+                                RoomRoleBadge(role = senderRole)
+                            } else if (msg.senderIsModerator) {
+                                RoomRoleBadge(role = RoomRole.MODERATOR)
+                            }
+                            if (!msg.senderAgencyBadge.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFF7C3AED)
+                                ) {
+                                    Text(
+                                        msg.senderAgencyBadge.take(10),
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = when (msg.type) {
+                                "system" -> msg.text
+                                "join" -> "${msg.senderName} entered"
+                                else -> "${msg.senderName}: ${msg.text}"
+                            },
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp,
+                            color = when (msg.type) {
+                                "system" -> Color(0xFF7DD3FC)
+                                "gift" -> Color(0xFFFDE68A)
+                                else -> Color.White
+                            }
+                        )
                     }
                 }
-                if (targetMsg.senderUid != currentUid) {
-                    OutlinedButton(
-                        onClick = {
-                            onBlockUserInRoom(targetMsg.senderUid, targetMsg.senderName)
-                            selectedMessageForMod = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Block ${targetMsg.senderName}", color = Color.White)
-                    }
-                    TextButton(
-                        onClick = {
-                            onReportRoom()
-                            selectedMessageForMod = null
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Report User / Message", color = Color(0xFFFCA5A5))
-                    }
+            }
+        }
+
+        // Compact All / Room / Chat filter strip positioned low right above the "Hi~" bottom bar
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .padding(top = 2.dp, bottom = 1.dp)
+                .testTag("live_room_chat_filter_row")
+        ) {
+            listOf("All", "Room", "Chat").forEach { tab ->
+                val active = chatFilter == tab
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (active) Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
+                            else Brush.horizontalGradient(listOf(Color(0x731C083D), Color(0x7314052E)))
+                        )
+                        .border(
+                            width = 0.8.dp,
+                            color = if (active) LalaLuxuryColors.GoldBright else Color(0x55C89CFF),
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { onChatFilterChange(tab) }
+                        .padding(horizontal = 10.dp, vertical = 3.5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = tab,
+                        fontSize = 10.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) Color.White else Color.White.copy(alpha = 0.82f),
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
         }
     }
 
-    // --- MODALS & SHEETS ---
+    if (showChatInputBar) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                value = chatInput,
+                onValueChange = { if (it.length <= 280) onChatInputChange(it) },
+                placeholder = { Text(if (room.moderationLocked && !isHost) "Public chat locked" else "Say something...", fontSize = 12.sp, color = Color.White.copy(alpha = 0.65f)) },
+                enabled = !room.moderationLocked || isHost,
+                singleLine = true,
+                textStyle = LocalTextStyle.current.copy(fontSize = 13.sp, color = Color.White),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = IndigoCta,
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.3f),
+                    focusedContainerColor = Color(0x88101220),
+                    unfocusedContainerColor = Color(0x88101220)
+                ),
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("live_room_chat_input")
+            )
+            FilledIconButton(
+                onClick = {
+                    if (chatInput.isNotBlank()) {
+                        onSendChat(chatInput)
+                    }
+                },
+                colors = IconButtonDefaults.filledIconButtonColors(containerColor = IndigoCta),
+                modifier = Modifier.testTag("live_room_send_chat")
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send chat", tint = Color.White)
+            }
+        }
+    }
+
+    if (isPartyRoom) {
+        val activeSeatForControl = mySeat ?: if (isHost) hostSeat else null
+        val mySeatSupportsVideo = activeSeatForControl != null &&
+            PartyRoomConfigCodec.seatSupportsVideo(room, activeSeatForControl.seatNumber)
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0x48FFFFFF),
+                border = BorderStroke(0.7.dp, Color(0x38FFFFFF)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clickable(onClick = onToggleChatInputBar)
+                    .testTag("live_bar_chat_btn")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = "Chat", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(16.dp))
+                    Text("Hi~", fontSize = 13.sp, color = Color.White.copy(alpha = 0.88f), fontWeight = FontWeight.Medium)
+                }
+            }
+
+            if (activeSeatForControl != null) {
+                val isMuted = activeSeatForControl.muted
+                PartyTranslucentBarButton(
+                    icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDesc = if (isMuted) "Unmute microphone" else "Mute microphone",
+                    tint = if (isMuted) Color(0xFFFCA5A5) else Color.White,
+                    bg = if (isMuted) Color(0x66EF4444) else Color(0x48FFFFFF),
+                    testTagName = "live_bar_party_mic_toggle",
+                    onClick = {
+                        onSeatAction(activeSeatForControl, "mute")
+                        onZegoMicMute(!isMuted)
+                    }
+                )
+            }
+
+            if (mySeatSupportsVideo && activeSeatForControl != null) {
+                val camOn = activeSeatForControl.videoEnabled
+                PartyTranslucentBarButton(
+                    icon = if (camOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                    contentDesc = if (camOn) "Turn camera off" else "Turn camera on",
+                    tint = if (camOn) Color.White else Color(0xFFFCA5A5),
+                    bg = if (camOn) Color(0x55A855F7) else Color(0x48FFFFFF),
+                    testTagName = "live_bar_party_cam_toggle",
+                    onClick = {
+                        val nextCam = !camOn
+                        onCameraEnabledChange(nextCam)
+                        onZegoCameraToggle(nextCam)
+                        onSeatAction(activeSeatForControl, "video")
+                    }
+                )
+            }
+
+            PartyTranslucentBarButton(
+                icon = Icons.Default.EventSeat,
+                contentDesc = "Seat mode & management",
+                badgeCount = if (isHost) room.micRequests.size else 0,
+                testTagName = "live_bar_mic_btn",
+                onClick = { if (isHost) onOpenPartySeatMode() else onOpenMicSheet() }
+            )
+
+            PartyTranslucentBarButton(
+                icon = Icons.Default.MailOutline,
+                contentDesc = "Messages",
+                badgeCount = unreadMessagesCount,
+                testTagName = "live_bar_messages_btn",
+                onClick = { onOpenFeatureRoute("messages") }
+            )
+
+            PartyTranslucentBarButton(
+                icon = Icons.Default.Menu,
+                contentDesc = "Party tools menu",
+                testTagName = "live_room_party_controls_btn",
+                onClick = onOpenPartyTools
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFFEC72F8), Color(0xFFA87BFF))))
+                    .border(1.dp, Color(0x88FFFFFF), CircleShape)
+                    .clickable(onClick = onOpenGiftSheet)
+                    .testTag("live_room_gift_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.CardGiftcard, contentDescription = "Gift Box", tint = Color.White, modifier = Modifier.size(21.dp))
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color(0x55000000),
+                border = BorderStroke(0.6.dp, Color(0x33FFFFFF)),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clickable(onClick = onToggleChatInputBar)
+                    .testTag("live_bar_chat_btn")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Hi~",
+                        fontSize = 13.5.sp,
+                        color = Color.White.copy(alpha = 0.88f),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            PartyTranslucentBarButton(
+                icon = Icons.Default.Link,
+                contentDesc = "Guest Call Apply & Invite",
+                tint = Color(0xFF38BDF8),
+                bg = Color(0x55000000),
+                badgeCount = if (isHost) room.micRequests.size else 0,
+                testTagName = "live_bar_mic_btn",
+                onClick = onOpenMicSheet
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (room.pkActive) Brush.linearGradient(listOf(Color(0xFFEC4899), Color(0xFFEF4444)))
+                        else Brush.linearGradient(listOf(Color(0x55000000), Color(0x55000000)))
+                    )
+                    .border(
+                        width = if (room.pkActive) 1.dp else 0.7.dp,
+                        color = if (room.pkActive) Color.White else Color(0x38FFFFFF),
+                        shape = CircleShape
+                    )
+                    .clickable(onClick = onOpenPkOrBoost)
+                    .testTag("live_room_pk_toggle"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (room.pkActive && isHost) {
+                    Icon(Icons.Default.PowerSettingsNew, contentDescription = "End PK", tint = Color.White, modifier = Modifier.size(19.dp))
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("P", fontSize = 13.5.sp, fontWeight = FontWeight.Black, color = Color(0xFFEC4899))
+                        Text("K", fontSize = 13.5.sp, fontWeight = FontWeight.Black, color = Color(0xFF38BDF8))
+                    }
+                }
+            }
+
+            PartyTranslucentBarButton(
+                icon = Icons.Default.MailOutline,
+                contentDesc = "Messages",
+                bg = Color(0x55000000),
+                badgeCount = unreadMessagesCount,
+                testTagName = "live_bar_messages_btn",
+                onClick = { onOpenFeatureRoute("messages") }
+            )
+
+            PartyTranslucentBarButton(
+                icon = Icons.Default.Menu,
+                contentDesc = "Live Tools & Settings",
+                bg = Color(0x55000000),
+                testTagName = "live_room_party_controls_btn",
+                onClick = onOpenHostTools
+            )
+
+            PartyTranslucentBarButton(
+                icon = Icons.Default.SportsEsports,
+                contentDesc = "Games & Stickers",
+                tint = Color(0xFFF472B6),
+                bg = Color(0x55000000),
+                testTagName = "live_bar_emoji_btn",
+                onClick = onOpenEmojiSheet
+            )
+
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFFEC72F8), Color(0xFFA855F7), Color(0xFF6366F1))))
+                    .border(1.dp, Color(0x88FFFFFF), CircleShape)
+                    .clickable(onClick = onOpenGiftSheet)
+                    .testTag("live_room_gift_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.CardGiftcard, contentDescription = "Gift Box", tint = Color.White, modifier = Modifier.size(21.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveRoomToolsAndPartyModals(
+    room: LiveRoom,
+    currentUid: String,
+    isHost: Boolean,
+    isRoomStaffOrOwner: Boolean,
+    cleanHostId: String,
+    decodedPartyTheme: PartyRoomDecodedTheme,
+    seats: List<LiveRoomSeat>,
+    activeViewers: List<LiveRoomViewer> = emptyList(),
+    hostSeat: LiveRoomSeat?,
+    mySeat: LiveRoomSeat?,
+    messages: List<LiveRoomMessage>,
+    friendsList: List<PublicProfile>,
+    zegoState: ZegoSessionUiState,
+    isRecording: Boolean,
+    elapsedSeconds: Int,
+    cameraEnabled: Boolean = true,
+    onFlipCamera: () -> Unit = {},
+    onMinimizeRoom: () -> Unit = {},
+    showGuardianSheet: Boolean,
+    showMicSheet: Boolean,
+    showHostToolsSheet: Boolean,
+    showAudioStudioSheet: Boolean,
+    showEmojiSheet: Boolean,
+    showAudienceSheet: Boolean,
+    showPartyToolsSheet: Boolean,
+    showPartySeatModeSheet: Boolean,
+    showPartyBgSheet: Boolean,
+    showPartyInviteSheet: Boolean,
+    showClosePartyConfirm: Boolean,
+    onDismissGuardianSheet: () -> Unit,
+    onDismissMicSheet: () -> Unit,
+    onDismissHostToolsSheet: () -> Unit,
+    onDismissAudioStudioSheet: () -> Unit,
+    onDismissEmojiSheet: () -> Unit,
+    onDismissAudienceSheet: () -> Unit,
+    onDismissPartyToolsSheet: () -> Unit,
+    onDismissPartySeatModeSheet: () -> Unit,
+    onDismissPartyBgSheet: () -> Unit,
+    onDismissPartyInviteSheet: () -> Unit,
+    onDismissClosePartyConfirm: () -> Unit,
+    onToggleRecording: () -> Unit,
+    onCameraEnabledChange: (Boolean) -> Unit,
+    onInspectUser: (Tuple4User) -> Unit,
+    onOpenRolesManager: () -> Unit,
+    onOpenMusicStudio: () -> Unit,
+    onOpenPartySeatMode: () -> Unit,
+    onOpenPartyBg: () -> Unit,
+    onOpenAnnouncementDialog: () -> Unit,
+    onOpenPartyInvite: () -> Unit,
+    onOpenAudioStudio: () -> Unit,
+    onClearRoomChat: () -> Unit,
+    onActivateGuardian: (String) -> Unit,
+    onApproveMicRequest: (String) -> Unit,
+    onRejectMicRequest: (String) -> Unit,
+    onRequestMic: () -> Unit,
+    onAssignUserToSeat: (PublicProfile) -> Unit,
+    onInviteFriend: (PublicProfile) -> Unit,
+    onSeatAction: (LiveRoomSeat, String) -> Unit,
+    onZegoMicMute: (Boolean) -> Unit,
+    onZegoCameraToggle: (Boolean) -> Unit,
+    onUpdateRoomSetting: (Map<String, Any?>, String) -> Unit,
+    onResizeSeats: (Int) -> Unit,
+    onToggleModerator: (String) -> Unit,
+    onOpenFeatureRoute: (String) -> Unit,
+    onMicVolumeChange: (Int) -> Unit,
+    onRoomPlayVolumeChange: (Int) -> Unit,
+    onSpeakerRouteToggle: (Boolean) -> Unit,
+    onAudioEnhancementsChange: (Boolean, Boolean, Boolean) -> Unit,
+    onVoiceReverbChange: (String) -> Unit,
+    onVideoQualityChange: (String) -> Unit,
+    onAudioQualityChange: (String) -> Unit,
+    onSendSticker: (LiveStickerItem) -> Unit,
+    onRollDice: () -> Unit,
+    onUploadPartyBackground: (Uri, (String) -> Unit) -> Unit,
+    onEndOrLeave: (Int) -> Unit
+) {
+    val context = LocalContext.current
 
     if (showGuardianSheet) {
         GuardianRulesSheet(
             room = room,
             onActivateGuardian = onActivateGuardian,
-            onDismiss = { showGuardianSheet = false }
+            onDismiss = onDismissGuardianSheet
         )
     }
 
     if (showMicSheet) {
-        MicManagementSheet(
+        val activeViewerProfiles = remember(seats, messages, friendsList, room.hostUid) {
+            val byUid = linkedMapOf<String, PublicProfile>()
+            seats.forEach { seat ->
+                val occUid = seat.occupantUid
+                if (!occUid.isNullOrBlank() && occUid != room.hostUid) {
+                    byUid[occUid] = friendsList.firstOrNull { it.userId == occUid }
+                        ?: PublicProfile(
+                            userId = occUid,
+                            displayName = seat.occupantName?.ifBlank { "Guest" } ?: "Guest",
+                            avatarUri = seat.avatarUri,
+                            userLevel = seat.occupantLevel,
+                            vipTier = seat.occupantVipTier
+                        )
+                }
+            }
+            messages.filter { it.type != "system" && it.senderUid.isNotBlank() && it.senderUid != room.hostUid }
+                .forEach { msg ->
+                    if (!byUid.containsKey(msg.senderUid)) {
+                        byUid[msg.senderUid] = friendsList.firstOrNull { it.userId == msg.senderUid }
+                            ?: PublicProfile(
+                                userId = msg.senderUid,
+                                displayName = msg.senderName.ifBlank { "Viewer" },
+                                avatarUri = msg.senderAvatarUri,
+                                userLevel = msg.senderLevel ?: 1,
+                                vipTier = msg.senderVipTier
+                            )
+                    }
+                }
+            byUid.values.toList()
+        }
+        LiveGuestCallSheet(
             room = room,
             isHost = isHost,
-            audienceProfiles = friendsList,
+            currentUid = currentUid,
+            seats = seats,
+            viewerProfiles = activeViewerProfiles,
+            allFriendsProfiles = friendsList,
             onApproveRequest = onApproveMicRequest,
             onRejectRequest = onRejectMicRequest,
-            onRequestMic = onRequestMic,
-            onInviteToSeat = { user ->
+            onRequestCall = onRequestMic,
+            onInviteToCall = { user ->
                 if (isHost) onAssignUserToSeat(user) else onInviteFriend(user)
+            },
+            onSelectUserProfile = { user ->
+                onInspectUser(
+                    Tuple4User(
+                        uid = user.userId,
+                        name = user.displayName,
+                        numericId = user.lalaId,
+                        avatarUri = user.avatarUri,
+                        country = user.countryName ?: "Global",
+                        seat = seats.firstOrNull { it.occupantUid == user.userId }
+                    )
+                )
             },
             onUpdateMicSettings = { approvalReq, scope ->
                 onUpdateRoomSetting(
                     mapOf("micApprovalRequired" to approvalReq, "micRequestScope" to scope),
-                    "Live mic settings saved"
+                    "Live call settings saved"
                 )
             },
-            onDismiss = { showMicSheet = false }
+            onDismiss = onDismissMicSheet
         )
     }
 
@@ -2312,7 +3594,7 @@ fun LiveRoomScreen(
             room = room,
             isHost = isHost,
             isMicMuted = mySeat?.muted == true,
-            isVideoEnabled = room.videoParty || hostSeat?.videoEnabled == true,
+            isVideoEnabled = if (isHost) cameraEnabled else (mySeat?.videoEnabled == true),
             isRecording = isRecording,
             elapsedSeconds = elapsedSeconds,
             audienceProfiles = friendsList,
@@ -2325,10 +3607,9 @@ fun LiveRoomScreen(
             },
             onToggleVideo = {
                 if (isHost) {
-                    val nextVideo = !room.videoParty
-                    cameraEnabled = nextVideo
+                    val nextVideo = !cameraEnabled
+                    onCameraEnabledChange(nextVideo)
                     onZegoCameraToggle(nextVideo)
-                    onUpdateRoomSetting(mapOf("videoParty" to nextVideo), if (nextVideo) "Video ON" else "Video OFF")
                     hostSeat?.let { onSeatAction(it, "video") }
                 } else {
                     mySeat?.let {
@@ -2338,7 +3619,7 @@ fun LiveRoomScreen(
                     }
                 }
             },
-            onToggleRecording = { isRecording = !isRecording },
+            onToggleRecording = onToggleRecording,
             onSelectTheme = { themeName ->
                 onUpdateRoomSetting(mapOf("roomTheme" to themeName), "Room theme: $themeName")
             },
@@ -2356,7 +3637,10 @@ fun LiveRoomScreen(
                 if (firstFriend != null) onInviteFriend(firstFriend)
             },
             onOpenFeatureRoute = onOpenFeatureRoute,
-            onDismiss = { showHostToolsSheet = false }
+            onOpenRolesManager = onOpenRolesManager,
+            onFlipCamera = if (isHost || mySeat != null) onFlipCamera else null,
+            onMinimize = onMinimizeRoom,
+            onDismiss = onDismissHostToolsSheet
         )
     }
 
@@ -2384,7 +3668,7 @@ fun LiveRoomScreen(
             onVideoQualityChange = onVideoQualityChange,
             onAudioQualityChange = onAudioQualityChange,
             onResizeSeats = onResizeSeats,
-            onDismiss = { showAudioStudioSheet = false }
+            onDismiss = onDismissAudioStudioSheet
         )
     }
 
@@ -2392,28 +3676,234 @@ fun LiveRoomScreen(
         RoomEmojiStickerSheet(
             onPickSticker = onSendSticker,
             onRollDice = onRollDice,
-            onDismiss = { showEmojiSheet = false }
+            onDismiss = onDismissEmojiSheet
         )
     }
 
     if (showAudienceSheet) {
-        AudienceAndContributionSheet(
+        LiveViewersOnlySheet(
             room = room,
-            audienceProfiles = friendsList,
+            seats = seats,
+            activeViewers = activeViewers,
             messages = messages,
-            onInviteUser = onInviteFriend,
-            onDismiss = { showAudienceSheet = false }
+            knownProfiles = friendsList,
+            onSelectViewer = { viewer ->
+                val seatMatch = seats.firstOrNull { it.occupantUid == viewer.userId }
+                onInspectUser(
+                    Tuple4User(
+                        uid = viewer.userId,
+                        name = viewer.displayName,
+                        numericId = viewer.lalaId,
+                        avatarUri = viewer.avatarUri,
+                        country = viewer.countryName ?: "Global",
+                        seat = seatMatch
+                    )
+                )
+            },
+            onInviteFriends = onOpenPartyInvite,
+            onDismiss = onDismissAudienceSheet
         )
     }
 
+    if (showPartyToolsSheet) {
+        val activePartySeat = mySeat ?: if (isHost) hostSeat else null
+        val canTogglePartyCam = activePartySeat != null && PartyRoomConfigCodec.seatSupportsVideo(room, activePartySeat.seatNumber)
+        PartyMoreToolsSheet(
+            isHost = isHost,
+            canOpenRolesManager = isRoomStaffOrOwner,
+            showCameraControls = canTogglePartyCam,
+            isCameraEnabled = activePartySeat?.videoEnabled == true,
+            onToggleCamera = activePartySeat?.let { seat ->
+                {
+                    val nextCam = !seat.videoEnabled
+                    onCameraEnabledChange(nextCam)
+                    onZegoCameraToggle(nextCam)
+                    onSeatAction(seat, "video")
+                }
+            },
+            onFlipCamera = if (canTogglePartyCam) onFlipCamera else null,
+            onMinimize = onMinimizeRoom,
+            onOpenRolesManager = onOpenRolesManager,
+            onCleanChat = onClearRoomChat,
+            onOpenMusic = onOpenMusicStudio,
+            onOpenSeatMode = onOpenPartySeatMode,
+            onOpenBackground = onOpenPartyBg,
+            onOpenNotice = onOpenAnnouncementDialog,
+            onInviteFriends = onOpenPartyInvite,
+            onOpenAudioStudio = onOpenAudioStudio,
+            onShareRoom = {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "LALA LIVE")
+                    putExtra(Intent.EXTRA_TEXT, "Join ${room.hostName}'s party room \"${room.title}\" (ID:$cleanHostId) on LALA LIVE!")
+                }
+                runCatching { context.startActivity(Intent.createChooser(shareIntent, "Share Party Room")) }
+            },
+            onDismiss = onDismissPartyToolsSheet
+        )
+    }
+
+    if (showPartySeatModeSheet && isHost) {
+        PartySeatModeSheet(
+            currentMode = decodedPartyTheme.seatMode,
+            currentSeatCount = room.seatCount.coerceIn(3, 25),
+            currentVideoSeats = decodedPartyTheme.videoSeatCount,
+            onConfirm = { mode, total, vidCount ->
+                val newTheme = PartyRoomConfigCodec.encode(
+                    backgroundKey = decodedPartyTheme.backgroundKey,
+                    customBackgroundUrl = decodedPartyTheme.customBackgroundUrl,
+                    seatMode = mode,
+                    videoSeatCount = vidCount
+                )
+                onUpdateRoomSetting(
+                    mapOf("roomTheme" to newTheme, "videoParty" to (mode != "voice")),
+                    "Seat mode updated: $total seats"
+                )
+                onResizeSeats(total)
+            },
+            onDismiss = onDismissPartySeatModeSheet
+        )
+    }
+
+    if (showPartyBgSheet && isHost) {
+        SelectPartyBackgroundSheet(
+            selectedBgKey = decodedPartyTheme.backgroundKey,
+            customBackgroundUrl = decodedPartyTheme.customBackgroundUrl,
+            onSelectPreset = { presetId ->
+                val newTheme = PartyRoomConfigCodec.encode(
+                    backgroundKey = presetId,
+                    customBackgroundUrl = null,
+                    seatMode = decodedPartyTheme.seatMode,
+                    videoSeatCount = decodedPartyTheme.videoSeatCount
+                )
+                onUpdateRoomSetting(mapOf("roomTheme" to newTheme), "Party background updated")
+            },
+            onUploadCustomBackground = { uri ->
+                onUploadPartyBackground(uri) { uploadedUrl ->
+                    val newTheme = PartyRoomConfigCodec.encode(
+                        backgroundKey = "custom",
+                        customBackgroundUrl = uploadedUrl,
+                        seatMode = decodedPartyTheme.seatMode,
+                        videoSeatCount = decodedPartyTheme.videoSeatCount
+                    )
+                    onUpdateRoomSetting(mapOf("roomTheme" to newTheme), "Custom background applied")
+                }
+            },
+            onDismiss = onDismissPartyBgSheet
+        )
+    }
+
+    if (showPartyInviteSheet) {
+        PartyInviteFriendsSheet(
+            friends = friendsList,
+            onInvite = onInviteFriend,
+            onDismiss = onDismissPartyInviteSheet
+        )
+    }
+
+    if (showClosePartyConfirm && isHost) {
+        PartyCloseConfirmSheet(
+            onCloseParty = {
+                onDismissClosePartyConfirm()
+                onEndOrLeave(elapsedSeconds)
+            },
+            onContinue = onDismissClosePartyConfirm
+        )
+    }
+}
+
+@Composable
+private fun LiveRoomProfilePkAndExitModals(
+    currentUid: String,
+    room: LiveRoom,
+    isHost: Boolean,
+    isPartyRoom: Boolean,
+    cleanHostId: String,
+    seats: List<LiveRoomSeat>,
+    hostSeat: LiveRoomSeat?,
+    mySeat: LiveRoomSeat?,
+    effectiveCoins: Long,
+    giftCatalog: List<GiftCenterItem>,
+    otherLiveRooms: List<LiveRoom>,
+    friendsList: List<PublicProfile>,
+    pkInvitations: List<PkInvitation>,
+    activeRandomPkSearchId: String?,
+    followedUids: Set<String>,
+    zegoState: ZegoSessionUiState,
+    connectivityState: ConnectivityUiState,
+    elapsedSeconds: Int,
+    cameraEnabled: Boolean,
+    useFrontCamera: Boolean,
+    showPkSheet: Boolean,
+    showBeautyStudioSheet: Boolean,
+    showTelemetrySheet: Boolean,
+    showExitOrMinimizeDialog: Boolean,
+    confirmEndLiveArmed: Boolean,
+    selectedSeat: LiveRoomSeat?,
+    inspectedUserProfile: Tuple4User?,
+    showGiftSheet: Boolean,
+    isSendingGift: Boolean = false,
+    giftStatusBanner: String? = null,
+    onDismissPkSheet: () -> Unit,
+    onDismissBeautySheet: () -> Unit,
+    onDismissTelemetrySheet: () -> Unit,
+    onDismissExitDialog: () -> Unit,
+    onArmConfirmEndLive: () -> Unit,
+    onDismissSelectedSeat: () -> Unit,
+    onDismissInspectedUser: () -> Unit,
+    onInspectUser: (Tuple4User) -> Unit,
+    onOpenPartyInvite: () -> Unit,
+    onOpenGiftSheet: () -> Unit,
+    onDismissGiftSheet: () -> Unit,
+    onCameraEnabledChange: (Boolean) -> Unit,
+    onInitiateRandomPk: (Int) -> Unit,
+    onCancelRandomPk: () -> Unit,
+    onSendPkInvite: (LiveRoom, String, Int) -> Unit,
+    onEndPkBattle: () -> Unit,
+    onUpdateBeautySettings: (ZegoBeautySettings) -> Unit,
+    onAutoStreamQualityChange: (Boolean) -> Unit,
+    onVideoQualityChange: (String) -> Unit,
+    onReconnectLiveNow: () -> Unit,
+    onMinimize: (Boolean, Boolean, Boolean, Int) -> Unit,
+    onEndOrLeave: (Int) -> Unit,
+    onSeatAction: (LiveRoomSeat, String) -> Unit,
+    onRequestMic: () -> Unit,
+    onZegoMicMute: (Boolean) -> Unit,
+    onZegoCameraToggle: (Boolean) -> Unit,
+    onToggleFollowUser: (PublicProfile) -> Unit,
+    onKickUserFromRoom: (String, String) -> Unit,
+    onReportRoom: () -> Unit,
+    onOpenDirectChatWithUser: (PublicProfile) -> Unit,
+    onSendGiftToTarget: ((GiftCenterItem, Int, String, String) -> Unit)?,
+    onSendEconomyGift: ((GiftCenterItem, Int) -> Unit)?,
+    onSendGift: (GiftCatalogItem, Int) -> Unit,
+    onOpenFeatureRoute: (String) -> Unit
+) {
     if (showPkSheet) {
-        PkMatchSelectorSheet(
+        LivePkMatchSheet(
             currentRoom = room,
             otherLiveRooms = otherLiveRooms,
-            otherProfiles = friendsList,
-            onStartPk = onStartPkBattle,
+            friendsProfiles = friendsList,
+            pkInvitations = pkInvitations,
+            activeRandomSearchId = activeRandomPkSearchId,
+            onInitiateRandomPk = onInitiateRandomPk,
+            onCancelRandomPk = onCancelRandomPk,
+            onSendPkInvite = onSendPkInvite,
             onEndPk = onEndPkBattle,
-            onDismiss = { showPkSheet = false }
+            onInspectHost = { targetRoom ->
+                val hostProf = friendsList.firstOrNull { it.userId == targetRoom.hostUid }
+                onInspectUser(
+                    Tuple4User(
+                        uid = targetRoom.hostUid,
+                        name = targetRoom.hostName,
+                        numericId = targetRoom.hostLalaId.ifBlank { hostProf?.lalaId.orEmpty() },
+                        avatarUri = targetRoom.coverUri ?: hostProf?.avatarUri,
+                        country = targetRoom.hostCountry.ifBlank { hostProf?.countryName ?: "Global" },
+                        seat = null
+                    )
+                )
+            },
+            onDismiss = onDismissPkSheet
         )
     }
 
@@ -2423,7 +3913,7 @@ fun LiveRoomScreen(
             isZegoConfigured = zegoState.isConfigured,
             effectsEnvReady = zegoState.effectsEnvReady,
             onUpdateSettings = onUpdateBeautySettings,
-            onDismiss = { showBeautyStudioSheet = false }
+            onDismiss = onDismissBeautySheet
         )
     }
 
@@ -2436,255 +3926,299 @@ fun LiveRoomScreen(
             onSelectVideoQuality = onVideoQualityChange,
             onReconnectNow = {
                 onReconnectLiveNow()
-                showTelemetrySheet = false
+                onDismissTelemetrySheet()
             },
-            onDismiss = { showTelemetrySheet = false }
+            onDismiss = onDismissTelemetrySheet
         )
     }
 
-    // Minimize vs End/Leave Confirmation Dialog (with accidental live termination protection for hosts)
-    if (showExitOrMinimizeDialog) {
-        val requireTwoStepConfirm = isHost && (elapsedSeconds >= 15 || room.pkActive)
+    if (!isPartyRoom && showExitOrMinimizeDialog) {
         AlertDialog(
-            onDismissRequest = {
-                showExitOrMinimizeDialog = false
-                confirmEndLiveArmed = false
-            },
+            onDismissRequest = onDismissExitDialog,
             title = {
-                Text(
-                    when {
-                        isHost && confirmEndLiveArmed -> "Confirm End Broadcast?"
-                        isHost -> "Minimize or End Live?"
-                        else -> "Minimize or Leave Room?"
-                    }
-                )
+                Text(if (isHost) "End Live Broadcast?" else "Leave Live Room?")
             },
             text = {
                 Text(
-                    when {
-                        isHost && confirmEndLiveArmed ->
-                            "Are you sure you want to end \"${room.title}\" for all ${room.viewerCount.coerceAtLeast(1)} viewer(s)? Tap Minimize instead if you want to keep streaming in the background."
-                        isHost ->
-                            "Minimize to keep your broadcast, beauty, mic, and foreground service active while you browse or switch apps — or end the live session."
-                        else ->
-                            "Minimize to stay in the room and keep your active seat in the floating mini player, or leave the room now."
+                    if (isHost) {
+                        "End \"${room.title}\" permanently for all ${room.viewerCount.coerceAtLeast(0)} viewer(s), or tap Minimize to keep your camera, mic, and stream active in the background."
+                    } else {
+                        "Leave this room now and disconnect audio/video, or tap Minimize to keep watching in the floating mini player."
                     }
                 )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        showExitOrMinimizeDialog = false
-                        confirmEndLiveArmed = false
-                        onMinimize(cameraEnabled, mySeat?.muted ?: hostSeat?.muted ?: false, useFrontCamera, elapsedSeconds)
+                        onDismissExitDialog()
+                        onEndOrLeave(elapsedSeconds)
                     },
-                    modifier = Modifier.testTag("dialog_minimize_live_btn")
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEF4444)),
+                    modifier = Modifier.testTag("dialog_end_leave_live_btn")
                 ) {
-                    Text("Minimize")
+                    Text(
+                        text = if (isHost) "End Live" else "Leave",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = {
-                        showExitOrMinimizeDialog = false
-                        confirmEndLiveArmed = false
-                    }) { Text("Cancel") }
+                    TextButton(onClick = onDismissExitDialog) { Text("Cancel") }
                     TextButton(
                         onClick = {
-                            if (requireTwoStepConfirm && !confirmEndLiveArmed) {
-                                confirmEndLiveArmed = true
-                            } else {
-                                showExitOrMinimizeDialog = false
-                                confirmEndLiveArmed = false
-                                onEndOrLeave(elapsedSeconds)
-                            }
+                            onDismissExitDialog()
+                            onMinimize(cameraEnabled, mySeat?.muted ?: hostSeat?.muted ?: false, useFrontCamera, elapsedSeconds)
                         },
-                        modifier = Modifier.testTag("dialog_end_leave_live_btn")
+                        modifier = Modifier.testTag("dialog_minimize_live_btn")
                     ) {
-                        Text(
-                            text = when {
-                                isHost && confirmEndLiveArmed -> "Confirm End"
-                                isHost -> "End Live"
-                                else -> "Leave"
-                            },
-                            color = Color(0xFFEF4444),
-                            fontWeight = if (confirmEndLiveArmed) FontWeight.ExtraBold else FontWeight.SemiBold
-                        )
+                        Text("Minimize", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
         )
     }
 
-    // Seat Interaction Dialog
     selectedSeat?.let { seat ->
-        val mine = seat.occupantUid == currentUid
         val occupied = !seat.occupantUid.isNullOrBlank()
-        val canModerate = isHost || currentUid in room.moderatorUids
-        AlertDialog(
-            onDismissRequest = { selectedSeat = null },
-            title = { Text("Seat #${seat.seatNumber}") },
-            text = {
-                Text(
-                    if (occupied) {
-                        buildString {
-                            append("Occupied by ${seat.occupantName}")
-                            if (seat.hostMuted) append(" (Muted by Host)")
-                            else if (seat.muted) append(" (Muted)")
+        if (isPartyRoom) {
+            if (!occupied) {
+                PartyEmptySeatActionSheet(
+                    seat = seat,
+                    isHost = isHost,
+                    micApprovalRequired = room.micApprovalRequired,
+                    onInviteFriends = onOpenPartyInvite,
+                    onToggleLock = { onSeatAction(seat, "lock") },
+                    onSitHere = {
+                        if (!isHost && room.micApprovalRequired) {
+                            onRequestMic()
+                        } else {
+                            onSeatAction(seat, "join")
                         }
-                    } else if (seat.locked) {
-                        "Seat is locked by Host"
-                    } else if (!isHost && room.micApprovalRequired) {
-                        "Open seat • Request Host approval to join on call"
-                    } else {
-                        "Open seat available (atomic 1-seat exclusivity enforced)"
-                    }
+                    },
+                    onDismiss = onDismissSelectedSeat
                 )
-            },
-            confirmButton = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            } else {
+                val occUid = seat.occupantUid!!
+                val matchedProfile = friendsList.firstOrNull { it.userId == occUid }
+                val numericId = if (occUid == room.hostUid) cleanHostId else matchedProfile?.lalaId.orEmpty()
+                val resolvedTarget = matchedProfile ?: PublicProfile(
+                    userId = occUid,
+                    displayName = seat.occupantName ?: "Guest",
+                    lalaId = numericId,
+                    avatarUri = seat.avatarUri ?: if (seat.seatNumber == 1) room.coverUri else null,
+                    countryName = if (occUid == room.hostUid) room.hostCountry else "Global"
+                )
+                LiveUserProfileCardSheet(
+                    displayName = seat.occupantName ?: matchedProfile?.displayName ?: "Guest",
+                    numericId = numericId,
+                    avatarUri = seat.avatarUri ?: matchedProfile?.avatarUri ?: if (seat.seatNumber == 1) room.coverUri else null,
+                    frameId = matchedProfile?.equippedFrameId,
+                    frameAssetUrl = matchedProfile?.equippedFrameUrl,
+                    targetUid = occUid,
+                    countryCode = matchedProfile?.countryCode.orEmpty(),
+                    countryLabel = if (occUid == room.hostUid) room.hostCountry else (matchedProfile?.countryName ?: "Global"),
+                    wealthLevel = matchedProfile?.wealthLevel ?: seat.occupantLevel,
+                    charmLevel = matchedProfile?.charmLevel ?: seat.occupantLevel,
+                    wealthExp = matchedProfile?.totalGiftedCoins ?: 0L,
+                    charmExp = (matchedProfile?.rewardPointsTotal ?: 0).toLong(),
+                    giftCatalog = giftCatalog,
+                    vipTier = matchedProfile?.vipTier ?: seat.occupantVipTier,
+                    role = when {
+                        matchedProfile?.bdBadge == true -> "admin"
+                        matchedProfile?.agencyBadge == true -> "agent"
+                        else -> "user"
+                    },
+                    agencyName = matchedProfile?.agencyName,
+                    followersCount = matchedProfile?.followersCount ?: 0,
+                    receivedGiftsCount = matchedProfile?.receivedGiftsCount ?: 0,
+                    verified = matchedProfile?.hasActiveBlueTick() == true,
+                    isSelf = occUid == currentUid,
+                    isFollowing = occUid in followedUids,
+                    isHostViewer = isHost,
+                    seat = seat,
+                    seatSupportsVideo = PartyRoomConfigCodec.seatSupportsVideo(room, seat.seatNumber),
+                    onToggleFollow = { onToggleFollowUser(resolvedTarget) },
+                    onToggleMic = {
+                        onSeatAction(seat, "mute")
+                        onZegoMicMute(!seat.muted)
+                    },
+                    onToggleCamera = {
+                        val nextCam = !seat.videoEnabled
+                        onCameraEnabledChange(nextCam)
+                        onZegoCameraToggle(nextCam)
+                        onSeatAction(seat, "video")
+                    },
+                    onLeaveSeat = { onSeatAction(seat, "leave") },
+                    onHostMute = { onSeatAction(seat, "host_mute") },
+                    onHostOffSeat = { onSeatAction(seat, "kick") },
+                    onHostKick = { onKickUserFromRoom(occUid, seat.occupantName ?: "Guest") },
+                    onReportUser = onReportRoom,
+                    onSendGift = onOpenGiftSheet,
+                    onOpenChat = { onOpenDirectChatWithUser(resolvedTarget) },
+                    onDismiss = onDismissSelectedSeat
+                )
+            }
+        } else {
+            val mine = seat.occupantUid == currentUid
+            val canModerate = isHost || currentUid in room.moderatorUids
+            AlertDialog(
+                onDismissRequest = onDismissSelectedSeat,
+                title = { Text("Seat #${seat.seatNumber}") },
+                text = {
+                    Text(
+                        if (occupied) "Occupied by ${seat.occupantName}"
+                        else if (seat.locked) "Seat is locked by Host"
+                        else "Open seat available"
+                    )
+                },
+                confirmButton = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (!occupied && !seat.locked) {
-                            if (!isHost && room.micApprovalRequired) {
-                                Button(
-                                    onClick = { onRequestMic(); selectedSeat = null },
-                                    modifier = Modifier.testTag("seat_dialog_request_call_btn")
-                                ) { Text("Request Call") }
-                            } else {
-                                Button(
-                                    onClick = { onSeatAction(seat, "join"); selectedSeat = null },
-                                    modifier = Modifier.testTag("seat_dialog_take_seat_btn")
-                                ) { Text("Take Seat") }
-                            }
+                            Button(onClick = { onSeatAction(seat, "join"); onDismissSelectedSeat() }) { Text("Take Seat") }
                         }
                         if (mine) {
-                            Button(onClick = { onSeatAction(seat, "mute"); selectedSeat = null }) { Text(if (seat.muted) "Unmute" else "Mute") }
-                            OutlinedButton(onClick = { onSeatAction(seat, "leave"); selectedSeat = null }) { Text("Leave Seat") }
+                            Button(onClick = { onSeatAction(seat, "mute"); onDismissSelectedSeat() }) { Text(if (seat.muted) "Unmute" else "Mute") }
+                            OutlinedButton(onClick = { onSeatAction(seat, "leave"); onDismissSelectedSeat() }) { Text("Leave") }
+                        }
+                        if (canModerate && occupied && !mine && seat.occupantUid != room.hostUid) {
+                            OutlinedButton(onClick = { onSeatAction(seat, "kick"); onDismissSelectedSeat() }) { Text("Off Seat") }
                         }
                     }
-                    if (isHost && !occupied) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(
-                                onClick = {
-                                    selectedSeat = null
-                                    showMicSheet = true
-                                },
-                                modifier = Modifier.testTag("seat_dialog_take_guest_call_btn")
-                            ) { Text("Take Guest on Call") }
-                            OutlinedButton(onClick = { onSeatAction(seat, "lock"); selectedSeat = null }) {
-                                Text(if (seat.locked) "Unlock" else "Lock")
-                            }
-                        }
-                    }
-                    if (canModerate && occupied && !mine && seat.occupantUid != room.hostUid) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (isHost) {
-                                OutlinedButton(onClick = { onSeatAction(seat, "host_mute"); selectedSeat = null }) {
-                                    Text(if (seat.muted) "Unmute" else "Mute")
-                                }
-                                OutlinedButton(
-                                    onClick = { onSeatAction(seat, "kick"); selectedSeat = null },
-                                    modifier = Modifier.testTag("seat_dialog_remove_seat_btn")
-                                ) { Text("Off Seat") }
-                            }
-                        }
-                        Button(
-                            onClick = {
-                                val targetUid = seat.occupantUid ?: return@Button
-                                onKickUserFromRoom(targetUid, seat.occupantName ?: "Guest")
-                                selectedSeat = null
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                            modifier = Modifier.fillMaxWidth().testTag("seat_dialog_kick_room_btn")
-                        ) {
-                            Text("Kick Out from Room")
-                        }
-                    }
-                }
+                },
+                dismissButton = { TextButton(onClick = onDismissSelectedSeat) { Text("Close") } }
+            )
+        }
+    }
+
+    inspectedUserProfile?.let { info ->
+        val matched = friendsList.firstOrNull { it.userId == info.uid }
+        val resolvedTarget = matched ?: PublicProfile(
+            userId = info.uid,
+            displayName = info.name,
+            lalaId = info.numericId,
+            avatarUri = info.avatarUri,
+            countryName = info.country
+        )
+        LiveUserProfileCardSheet(
+            displayName = info.name,
+            numericId = info.numericId,
+            avatarUri = info.avatarUri,
+            frameId = matched?.equippedFrameId,
+            frameAssetUrl = matched?.equippedFrameUrl,
+            targetUid = info.uid,
+            countryCode = matched?.countryCode.orEmpty(),
+            countryLabel = info.country,
+            wealthLevel = matched?.wealthLevel ?: 1,
+            charmLevel = matched?.charmLevel ?: 1,
+            wealthExp = matched?.totalGiftedCoins ?: 0L,
+            charmExp = (matched?.rewardPointsTotal ?: 0).toLong(),
+            giftCatalog = giftCatalog,
+            vipTier = matched?.vipTier ?: 0,
+            role = when {
+                matched?.bdBadge == true -> "admin"
+                matched?.agencyBadge == true -> "agent"
+                else -> "user"
             },
-            dismissButton = { TextButton(onClick = { selectedSeat = null }) { Text("Close") } }
+            agencyName = matched?.agencyName,
+            followersCount = matched?.followersCount ?: 0,
+            receivedGiftsCount = matched?.receivedGiftsCount ?: 0,
+            verified = matched?.hasActiveBlueTick() == true,
+            isSelf = info.uid == currentUid,
+            isFollowing = info.uid in followedUids,
+            isHostViewer = isHost,
+            seat = info.seat,
+            seatSupportsVideo = info.seat?.let { PartyRoomConfigCodec.seatSupportsVideo(room, it.seatNumber) } == true,
+            onToggleFollow = { onToggleFollowUser(resolvedTarget) },
+            onToggleMic = info.seat?.let { s -> { onSeatAction(s, "mute"); onZegoMicMute(!s.muted) } },
+            onToggleCamera = info.seat?.let { s -> { onZegoCameraToggle(!s.videoEnabled); onSeatAction(s, "video") } },
+            onLeaveSeat = info.seat?.let { s -> { onSeatAction(s, "leave") } },
+            onHostMute = info.seat?.let { s -> { onSeatAction(s, "host_mute") } },
+            onHostOffSeat = info.seat?.let { s -> { onSeatAction(s, "kick") } },
+            onHostKick = { onKickUserFromRoom(info.uid, info.name) },
+            onReportUser = onReportRoom,
+            onSendGift = onOpenGiftSheet,
+            onOpenChat = { onOpenDirectChatWithUser(resolvedTarget) },
+            onDismiss = onDismissInspectedUser
         )
     }
 
-    // 12-Category Gift Center Bottom Sheet
     if (showGiftSheet) {
-        val enabledGifts = remember(giftCatalog) { giftCatalog.filter { it.enabled }.ifEmpty { SocialEconomyCatalogs.defaultGiftCatalog } }
-        var giftTab by remember { mutableStateOf(SocialEconomyCatalogs.giftCategories.first()) }
-        var qty by remember { mutableIntStateOf(1) }
-        var pickedGift by remember { mutableStateOf(enabledGifts.first()) }
+        PartyGiftCenterSheet(
+            room = room,
+            seats = seats,
+            effectiveCoins = effectiveCoins,
+            giftCatalog = giftCatalog,
+            currentUid = currentUid,
+            isSendingGift = isSendingGift,
+            giftStatusBanner = giftStatusBanner,
+            onSendGift = { pickedGift, qty, targetUid, targetName ->
+                if (onSendGiftToTarget != null) {
+                    onSendGiftToTarget(pickedGift, qty, targetUid, targetName)
+                } else if (onSendEconomyGift != null) {
+                    onSendEconomyGift(pickedGift, qty)
+                } else {
+                    onSendGift(
+                        GiftCatalogItem(pickedGift.id, pickedGift.name, pickedGift.category, pickedGift.coinCost, pickedGift.emoji),
+                        qty
+                    )
+                }
+            },
+            onOpenRecharge = { onOpenFeatureRoute("coins_trading") },
+            onDismiss = onDismissGiftSheet
+        )
+    }
+}
 
-        ModalBottomSheet(onDismissRequest = { showGiftSheet = false }) {
-            Column(
+private data class Tuple4User(
+    val uid: String,
+    val name: String,
+    val numericId: String,
+    val avatarUri: String?,
+    val country: String,
+    val seat: LiveRoomSeat?
+)
+
+@Composable
+private fun PartyTranslucentBarButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDesc: String,
+    tint: Color = Color.White,
+    bg: Color = Color(0x48FFFFFF),
+    badgeCount: Int = 0,
+    testTagName: String,
+    onClick: () -> Unit
+) {
+    Box(contentAlignment = Alignment.TopEnd) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(bg)
+                .border(0.7.dp, Color(0x38FFFFFF), CircleShape)
+                .clickable(onClick = onClick)
+                .testTag(testTagName),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = contentDesc, tint = tint, modifier = Modifier.size(19.dp))
+        }
+        if (badgeCount > 0) {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .navigationBarsPadding()
+                    .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEF4444))
+                    .border(1.dp, Color.White, CircleShape)
+                    .padding(horizontal = 3.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Gift Center", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("Supports Host Wish & PK Score", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    Text("🪙 $effectiveCoins", style = MaterialTheme.typography.titleSmall, color = brand.gold, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(SocialEconomyCatalogs.giftCategories) { cat ->
-                        FilterChip(selected = giftTab == cat, onClick = { giftTab = cat }, label = { Text(cat) })
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                val tabGifts = enabledGifts.filter { it.category == giftTab }.ifEmpty { enabledGifts }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(tabGifts, key = { it.id }) { gift ->
-                        val sel = pickedGift.id == gift.id
-                        LalaCard(
-                            onClick = { pickedGift = gift },
-                            borderColor = if (sel) brand.gold else MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.width(104.dp)
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                                Text(gift.emoji, style = MaterialTheme.typography.headlineSmall)
-                                Text(gift.name, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${gift.coinCost} 🪙", style = MaterialTheme.typography.labelSmall, color = brand.gold, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1, 10, 50).forEach { q ->
-                            FilterChip(selected = qty == q, onClick = { qty = q }, label = { Text("x$q") })
-                        }
-                    }
-                    Button(
-                        onClick = {
-                            if (onSendEconomyGift != null) {
-                                onSendEconomyGift(pickedGift, qty)
-                            } else {
-                                onSendGift(
-                                    GiftCatalogItem(pickedGift.id, pickedGift.name, pickedGift.category, pickedGift.coinCost, pickedGift.emoji),
-                                    qty
-                                )
-                            }
-                            showGiftSheet = false
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = IndigoCta),
-                        shape = RoundedCornerShape(22.dp)
-                    ) {
-                        Text("Send (${pickedGift.coinCost * qty})", fontWeight = FontWeight.Bold)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = if (badgeCount > 99) "99+" else "$badgeCount",
+                    fontSize = 8.5.sp,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -2813,7 +4347,7 @@ fun LiveSummaryScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Header
+            // Top Header ("Livestream has ended")
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -2826,17 +4360,17 @@ fun LiveSummaryScreen(
                     modifier = Modifier.testTag("live_summary_back_btn")
                 )
                 Text(
-                    text = "Live is over.",
+                    text = "Livestream has ended",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White
                 )
                 TextButton(onClick = onOpenStreamerCenter, modifier = Modifier.testTag("summary_streamer_center_btn")) {
-                    Text("Streamer Center", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = LalaLuxuryColors.GoldBright)
+                    Text("Center", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = LalaLuxuryColors.GoldBright)
                 }
             }
 
-            // Center Stats Card with Overlapping Avatar + LIVE Event Card
+            // Center Stats Card with Overlapping Avatar
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2847,40 +4381,40 @@ fun LiveSummaryScreen(
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = Color(0xCC1E0A44),
-                        border = BorderStroke(1.1.dp, Brush.linearGradient(listOf(LalaLuxuryColors.GoldBright, Color(0x99C89CFF)))),
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xCC1B1038),
+                        border = BorderStroke(1.dp, Color(0x55C89CFF)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 34.dp)
+                            .padding(top = 36.dp)
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 42.dp, bottom = 18.dp, start = 16.dp, end = 16.dp),
+                                .padding(top = 46.dp, bottom = 20.dp, start = 18.dp, end = 18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                            verticalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
                             Text(
                                 text = room?.hostName ?: "Lala Creator",
-                                fontSize = 17.sp,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White
                             )
 
-                            // 2x2 Metrics Grid
+                            // 2x2 Metrics Grid (Duration, Gifts Earned, Viewers, New Followers)
                             Row(modifier = Modifier.fillMaxWidth()) {
-                                SummaryMetricCell(formattedDuration, "Hours of Live Streaming", Modifier.weight(1f))
-                                SummaryMetricCell("${room?.pointsEarned ?: 0}", "Points Earned", Modifier.weight(1f))
+                                SummaryMetricCell(formattedDuration, "Live Duration", Modifier.weight(1f))
+                                SummaryMetricCell("${room?.pointsEarned ?: 0}", "Total Gifts Earned", Modifier.weight(1f))
                             }
                             Row(modifier = Modifier.fillMaxWidth()) {
+                                SummaryMetricCell("${(room?.viewerCount ?: 0).coerceAtLeast(0)}", "Viewers", Modifier.weight(1f))
                                 SummaryMetricCell("${room?.newFollowers ?: 0}", "New Followers", Modifier.weight(1f))
-                                SummaryMetricCell("${room?.viewerCount ?: 0}", "Viewers", Modifier.weight(1f))
                             }
 
                             Text(
                                 text = "More Data >",
-                                fontSize = 12.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = LalaLuxuryColors.GoldBright,
                                 modifier = Modifier.clickable(onClick = onOpenStreamerCenter)
@@ -2888,75 +4422,45 @@ fun LiveSummaryScreen(
                         }
                     }
 
-                    // Overlapping circular avatar with gold halo
+                    // Overlapping circular avatar
                     Box(
                         modifier = Modifier
-                            .size(72.dp)
+                            .size(76.dp)
                             .clip(CircleShape)
-                            .border(2.2.dp, Brush.linearGradient(LalaLuxuryColors.GoldGradient), CircleShape)
+                            .border(2.2.dp, Brush.linearGradient(listOf(Color(0xFFF472B6), Color(0xFF9B4DFF))), CircleShape)
                             .padding(2.dp)
                     ) {
-                        ProfileThumbCircle(room?.coverUri, room?.hostName ?: "Host", 68.dp)
-                    }
-                }
-
-                // LIVE Event card
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xCC1E0A44),
-                    border = BorderStroke(1.dp, Color(0x77C89CFF)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("LIVE Event", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            Text("No events yet. Create one!", fontSize = 12.sp, color = Color(0xFFD8B4FE))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient))
-                                .border(0.9.dp, LalaLuxuryColors.GoldBright, RoundedCornerShape(20.dp))
-                                .clickable { showCreateEvent = true }
-                                .padding(horizontal = 18.dp, vertical = 8.dp)
-                                .testTag("summary_create_event_btn")
-                        ) {
-                            Text("Create", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
+                        ProfileThumbCircle(room?.coverUri, room?.hostName ?: "Host", 72.dp)
                     }
                 }
             }
 
-            // Bottom Celebration Mascot & Footer
+            // Bottom Prominent Done Button
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 18.dp),
+                    .padding(bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(66.dp)
-                        .clip(CircleShape)
-                        .background(Brush.radialGradient(listOf(LalaLuxuryColors.NeonMagenta, LalaLuxuryColors.RoyalPurple, Color(0xFF1A073E))))
-                        .border(1.5.dp, Brush.linearGradient(LalaLuxuryColors.GoldGradient), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("👍", fontSize = 30.sp)
-                }
                 Text(
-                    text = "Awesome stream! Can't wait for the next one!",
+                    text = "Great broadcast! See you in the next live.",
                     fontSize = 13.sp,
                     color = Color(0xFFE9D5FF),
                     textAlign = TextAlign.Center
                 )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Brush.horizontalGradient(listOf(Color(0xFFEC4899), Color(0xFF9B4DFF))))
+                        .clickable(onClick = onDone)
+                        .testTag("live_summary_done_btn"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("Done", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                }
             }
         }
     }

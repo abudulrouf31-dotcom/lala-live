@@ -2,6 +2,7 @@ package com.example.data.live
 
 import androidx.annotation.Keep
 import com.example.data.LiveRoom
+import com.example.data.LiveRoomSeat
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
@@ -392,3 +393,57 @@ class SeatExclusivityCoordinator(
         }
     }
 }
+
+/**
+ * Enforces the 4-person video call participant cap (1 Host + max 3 video call guests = 4 total)
+ * in Video Live rooms (`roomType == "video"`), reserving `seat_1` for the Host and `seat_2..seat_4`
+ * for active video guests.
+ */
+object VideoCallSeatPolicy {
+    const val MAX_TOTAL_PARTICIPANTS = 4
+    const val MAX_VIDEO_GUESTS = 3
+    const val HOST_SEAT_NUMBER = 1
+    val GUEST_SEAT_NUMBERS: IntRange = 2..MAX_TOTAL_PARTICIPANTS
+
+    fun isVideoCallRoom(room: LiveRoom): Boolean =
+        room.roomType.equals("video", ignoreCase = true)
+
+    fun activeGuestSeats(room: LiveRoom, seats: List<LiveRoomSeat>): List<LiveRoomSeat> =
+        seats.filter { seat ->
+            val occ = seat.occupantUid
+            !occ.isNullOrBlank() && occ != room.hostUid
+        }.sortedBy { it.seatNumber }
+
+    fun totalParticipantCount(room: LiveRoom, seats: List<LiveRoomSeat>): Int =
+        1 + activeGuestSeats(room, seats).size
+
+    fun canAdmitGuest(room: LiveRoom, seats: List<LiveRoomSeat>, targetUid: String): Boolean {
+        if (!isVideoCallRoom(room)) return true
+        if (targetUid == room.hostUid) return true
+        val activeGuests = activeGuestSeats(room, seats)
+        if (activeGuests.any { it.occupantUid == targetUid }) return true
+        return activeGuests.size < MAX_VIDEO_GUESTS
+    }
+
+    /**
+     * Resolves the next available guest seat number (`2..4`) for a Video Live call.
+     * Never assigns `seat_1` (reserved for the Host) and returns `null` when 4/4 slots are full.
+     */
+    fun resolveNextGuestSeatNumber(
+        room: LiveRoom,
+        seats: List<LiveRoomSeat>,
+        targetUid: String
+    ): Int? {
+        if (!canAdmitGuest(room, seats, targetUid)) return null
+        val existingForUser = seats.firstOrNull {
+            it.occupantUid == targetUid && it.seatNumber in GUEST_SEAT_NUMBERS
+        }
+        if (existingForUser != null) return existingForUser.seatNumber
+        val occupiedOrLocked = seats
+            .filter { !it.occupantUid.isNullOrBlank() || it.locked }
+            .map { it.seatNumber }
+            .toSet()
+        return GUEST_SEAT_NUMBERS.firstOrNull { it !in occupiedOrLocked }
+    }
+}
+

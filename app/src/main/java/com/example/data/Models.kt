@@ -46,15 +46,45 @@ data class UserProfile(
     val equippedEntryEffectUrl: String? = null,
     val equippedFrameScale: Float = 1.24f,
     val equippedIdFrameScale: Float = 1.08f,
+    val equippedNameDecorationId: String? = null,
+    val equippedNameDecorationUrl: String? = null,
+    val equippedBadgeId: String? = null,
+    val equippedBadgeUrl: String? = null,
+    val equippedChatBubbleId: String? = null,
+    val equippedChatBubbleUrl: String? = null,
+    val equippedRoomDecorationId: String? = null,
+    val equippedRoomDecorationUrl: String? = null,
+    val equippedSpecialEffectId: String? = null,
+    val equippedSpecialEffectUrl: String? = null,
+    val equippedVipDecorationId: String? = null,
+    val equippedVipDecorationUrl: String? = null,
     val wealthLevel: Int = 1,
     val charmLevel: Int = 1,
     val coinsBalance: Long = 0L,
+    val tradableCoinsBalance: Long = 0L,
+    val frozenCoins: Long = 0L,
+    val frozenRechargeCoins: Long = 0L,
     val pointsBalance: Long = 0L,
     val rewardPointsBalance: Long = 0L,
     val unconfirmedPoints: Long = 0L,
     val withdrawalDiamonds: Long = 0L,
     val pendingWithdrawalDiamonds: Long = 0L,
+    val frozenDiamonds: Long = 0L,
+    val frozenWithdrawalDiamonds: Long = 0L,
     val totalEarnedDiamonds: Long = 0L,
+    val financialFreezeActive: Boolean = false,
+    val financialFreezeMode: String = "none",
+    val coinFreezeActive: Boolean = false,
+    val diamondFreezeActive: Boolean = false,
+    val completeFinancialFreeze: Boolean = false,
+    val financialFreezeReason: String? = null,
+    val financialFreezeCaseId: String? = null,
+    val financialFrozenAtMillis: Long = 0L,
+    val boundWithdrawalCountry: String? = null,
+    val boundWithdrawalMethodId: String? = null,
+    val boundWithdrawalMethodName: String? = null,
+    val boundWithdrawalAccount: String? = null,
+    val boundWithdrawalHolder: String? = null,
     val friendsCount: Int = 0,
     val followingCount: Int = 0,
     val followersCount: Int = 0,
@@ -80,6 +110,7 @@ data class UserProfile(
     val assignedFrames: List<String> = emptyList(),
     val lastGiftDiamondTxId: String? = null,
     val lastDirectCoinTxId: String? = null,
+    val lastCoinTradeTxId: String? = null,
     val hostVerified: Boolean = false,
     val hostAgencyUid: String? = null,
     val specialBadge: String? = null,
@@ -231,7 +262,7 @@ data class LiveRoom(
     val privateRoom: Boolean = false,
     val status: String = "live",
     val pkActive: Boolean = false,
-    val viewerCount: Int = 1,
+    val viewerCount: Int = 0,
     val pointsEarned: Int = 0,
     val durationSeconds: Int = 0,
     val newFollowers: Int = 0,
@@ -259,6 +290,9 @@ data class LiveRoom(
     val pkOpponentUid: String? = null,
     val pkOpponentName: String? = null,
     val pkOpponentAvatar: String? = null,
+    val pkOpponentRoomId: String? = null,
+    val pkMode: String = "random", // random, friends, team
+    val pkStartedAtMillis: Long = 0L,
     val pkScoreHost: Int = 0,
     val pkScoreOpponent: Int = 0,
     val pkDurationSeconds: Int = 240,
@@ -274,8 +308,29 @@ data class LiveRoom(
     val announcementText: String? = null,
     val mutedUserUids: List<String> = emptyList(),
     val kickedUids: List<String> = emptyList(),
+    val chatClearedAtMillis: Long = 0L,
     val streamQuality: String = "HD 720p",
     val audioPreset: String = "Natural",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PkInvitation(
+    @DocumentId val id: String = "",
+    val mode: String = "random", // random, friends, team
+    val status: String = "pending", // searching, pending, accepted, declined, cancelled, ended
+    val fromUid: String = "",
+    val fromName: String = "",
+    val fromAvatar: String? = null,
+    val fromRoomId: String = "",
+    val targetUid: String = "",
+    val targetName: String = "",
+    val targetAvatar: String? = null,
+    val targetRoomId: String = "",
+    val durationSeconds: Int = 180,
+    val createdAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -299,6 +354,10 @@ data class LiveRoomMessage(
     val text: String = "",
     val giftName: String? = null,
     val giftValue: Int? = null,
+    val giftEmoji: String? = null,
+    val giftQuantity: Int? = null,
+    val giftCategory: String? = null,
+    val receiverName: String? = null,
     val stickerCode: String? = null,
     val bubbleStyle: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
@@ -325,6 +384,23 @@ data class LiveRoomSeat(
     val locked: Boolean = false,
     val leaseExpiresAtMillis: Long = 0L,
     val lastHeartbeatMillis: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class LiveRoomViewer(
+    @DocumentId val id: String = "",
+    val roomId: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val lalaId: String = "",
+    val avatarUri: String? = null,
+    val countryName: String? = null,
+    val userLevel: Int = 1,
+    val vipTier: Int = 0,
+    val joinedAtMillis: Long = 0L,
+    val lastSeenAtMillis: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -447,6 +523,7 @@ data class AgentProfile(
     val hierarchyDepth: Int = 0,
     val agentActivatedByUid: String? = null,
     val agentActivatedAtMillis: Long = 0L,
+    val reviewMode: String = "requires_review", // requires_review | auto_2h | auto_approve
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -510,9 +587,22 @@ data class WithdrawalRequest(
     val userName: String = "",
     val amountPoints: Long = 0L,
     val payoutMethod: String = "Bank Transfer",
+    val methodId: String = "",
     val accountHint: String = "",
+    val countryCode: String = "",
+    val countryName: String = "",
+    val currencyCode: String = "USD",
+    val grossUsd: Double = 0.0,
+    val feeUsd: Double = 0.0,
+    val feePercent: Double = 0.0,
+    val taxUsd: Double = 0.0,
+    val taxPercent: Double = 0.0,
+    val netUsd: Double = 0.0,
+    val netLocalAmount: Double = 0.0,
     val status: String = "pending",
+    val reviewNote: String? = null,
     val approvedByUid: String? = null,
+    val createdAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

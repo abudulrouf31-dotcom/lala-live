@@ -351,11 +351,11 @@ class CeoAdminAndEconomyUpgradeTest {
             alreadyProcessed = false
         ).getOrThrow()
 
-        // 70% host withdrawal diamonds, 30% platform share, 12% separate agency commission
+        // 70% host withdrawal diamonds (700), 30% platform share (300), 12% agency commission from host receiving amount (700 * 12% = 84)
         assertEquals(49_000, settlement.senderCoinsAfter)
         assertEquals(700, settlement.diamondsAwarded)
         assertEquals(300, settlement.platformShareCoins)
-        assertEquals(120, settlement.agencyCommissionCoins)
+        assertEquals(84, settlement.agencyCommissionCoins)
         assertEquals(2_800, settlement.receiverWithdrawalDiamondsAfter)
         assertEquals(2_800, settlement.receiverRewardPointsAfter)
 

@@ -11,6 +11,8 @@ const {
 const DEFAULT_TOKEN_TTL_SECONDS = 3600; // 1 hour (renewed automatically via onRoomTokenWillExpire)
 const MAX_BODY_BYTES = 8 * 1024;
 
+const DEFAULT_FIRESTORE_DATABASE_ID = "ai-studio-android-2a849b98-8594-46f8-90a2-c8b7eb783ab1";
+
 let adminModule = null;
 let firestoreInstance = null;
 
@@ -21,9 +23,9 @@ function initFirebaseAdminIfAvailable() {
     admin.initializeApp();
   }
   adminModule = admin;
-  const dbId = process.env.FIRESTORE_DATABASE_ID;
-  firestoreInstance = dbId ? admin.firestore().databaseId ? admin.firestore() : admin.firestore() : admin.firestore();
-  if (dbId && typeof admin.firestore === "function") {
+  const dbId = (process.env.FIRESTORE_DATABASE_ID || DEFAULT_FIRESTORE_DATABASE_ID).trim();
+  firestoreInstance = admin.firestore();
+  if (dbId && dbId !== "(default)") {
     try {
       const { getFirestore } = require("firebase-admin/firestore");
       firestoreInstance = getFirestore(admin.app(), dbId);
@@ -36,7 +38,8 @@ function initFirebaseAdminIfAvailable() {
 
 /**
  * Authorizes requested publish privileges against Firestore state:
- * - "host" requires liveRooms/{roomId}.hostUid === uid and status === "live".
+ * - 1-on-1 calls ("call_*"): verifies active/ringing participant in callSessions/{callId}.
+ * - "host" requires liveRooms/{roomId}.hostUid === uid and status !== "ended".
  * - "cohost" requires activeSeatLocks/{uid}.roomId === roomId (atomic single-seat lock) or host ownership.
  * - "audience" strictly receives login-only privilege (publish = 0).
  */
@@ -46,6 +49,31 @@ async function resolveAuthorizedPrivilege({ uid, roomId, requestedRole, firestor
     const err = new Error("Invalid role. Must be 'host', 'cohost', or 'audience'.");
     err.statusCode = 400;
     throw err;
+  }
+
+  if (roomId.startsWith("call_")) {
+    let callSnap = await firestore.collection("callSessions").doc(roomId).get();
+    if (!callSnap.exists && roomId.startsWith("call_call_")) {
+      callSnap = await firestore.collection("callSessions").doc(roomId.slice("call_".length)).get();
+    }
+    if (callSnap.exists) {
+      const callData = callSnap.data() || {};
+      const status = String(callData.status || "").toLowerCase();
+      if (status !== "ringing" && status !== "active") {
+        const err = new Error("Call session is no longer active.");
+        err.statusCode = 409;
+        throw err;
+      }
+      const participants = Array.isArray(callData.participantUids) ? callData.participantUids : [];
+      const isParticipant =
+        participants.includes(uid) || callData.callerUid === uid || callData.calleeUid === uid;
+      if (!isParticipant) {
+        const err = new Error("Only call participants may join this 1-on-1 call room.");
+        err.statusCode = 403;
+        throw err;
+      }
+      return { effectiveRole: "host", canPublish: true };
+    }
   }
 
   if (normalizedRole === "audience") {

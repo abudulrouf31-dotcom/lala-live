@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.GlobalUserSearchStore
 import com.example.data.LalaCatalogs
 import com.example.data.LiveRoom
 import com.example.data.PromoBanner
@@ -46,37 +48,40 @@ import com.example.data.PublicProfile
 import com.example.data.SquarePost
 import com.example.data.live.LiveRoomLifecycleEngine
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+import com.example.ui.theme.LocalLalaBrand
 
 object PoppoPalette {
-    val HeaderTopBlue = Color(0xFFEDE0FF)
-    val HeaderTopPink = Color(0xFFFDE2F8)
-    val PageBg = Color(0xFFF6F0FF)
+    val HeaderTopBlue = Color(0xFFEAEEF8)
+    val HeaderTopPink = Color(0xFFF3EDF9)
+    val PageBg = Color(0xFFF3F5FA)
     val CardWhite = Color(0xFFFFFFFF)
-    val InkDark = Color(0xFF1A0F33)
-    val InkSecondary = Color(0xFF5F4D84)
-    val InkMuted = Color(0xFF9181B5)
-    val Hairline = Color(0xFFECE2FF)
-    val IndigoPill = Color(0xFF7B22F5)
-    val SoftIndigoBg = Color(0xFFF0E6FF)
-    val ChipNeutralBg = Color(0xFFF3ECFF)
-    val GoldTrophy = Color(0xFFFFC12B)
-    val LiveCoralStart = Color(0xFFFF2E93)
-    val LiveCoralEnd = Color(0xFFC81DFF)
-    val PartyAmberStart = Color(0xFFE024FF)
-    val PartyAmberEnd = Color(0xFFFF2E93)
-    val TagBlueBg = Color(0xFFEDE3FF)
-    val TagBlueText = Color(0xFF6B28E8)
-    val TagAmberBg = Color(0xFFFFF1D0)
-    val TagAmberText = Color(0xFFC77700)
-    val HeartRed = Color(0xFFFF2E7E)
-    val FlameOrange = Color(0xFFFF5C35)
+    val InkDark = Color(0xFF111626)
+    val InkSecondary = Color(0xFF4F5A75)
+    val InkMuted = Color(0xFF7D87A1)
+    val Hairline = Color(0xFFE1E6F2)
+    val IndigoPill = Color(0xFF5348D6)
+    val SoftIndigoBg = Color(0xFFECEEFF)
+    val ChipNeutralBg = Color(0xFFEEF1F8)
+    val GoldTrophy = Color(0xFFE8BE63)
+    val LiveCoralStart = Color(0xFFF04E7E)
+    val LiveCoralEnd = Color(0xFF6E5CF6)
+    val PartyAmberStart = Color(0xFF5348D6)
+    val PartyAmberEnd = Color(0xFF38BDF8)
+    val TagBlueBg = Color(0xFFECEEFF)
+    val TagBlueText = Color(0xFF4C3FD6)
+    val TagAmberBg = Color(0xFFFDF4DE)
+    val TagAmberText = Color(0xFFB88424)
+    val HeartRed = Color(0xFFF04E7E)
+    val FlameOrange = Color(0xFFF58238)
 }
 
 fun poppoPastelHeaderBrush(): Brush = Brush.horizontalGradient(
     colors = listOf(
-        Color(0xFF3E0B8C),
-        Color(0xFF7B19F0),
-        Color(0xFFD01EFF)
+        Color(0xFF141A30),
+        Color(0xFF282D5E),
+        Color(0xFF5348D6)
     )
 )
 
@@ -471,9 +476,17 @@ fun UniversalDiscoverySearchScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     var query by remember { mutableStateOf("") }
-    var searchHistory by remember { mutableStateOf(listOf("#MySignatureMove", "5751172", "Pakistan", "Voice Party")) }
+    var searchHistory by remember {
+        mutableStateOf(
+            GlobalUserSearchStore.loadRecentSearches(context).ifEmpty {
+                listOf("5751172", "Pakistan", "Voice Party", "#MySignatureMove")
+            }
+        )
+    }
     var discoverPage by remember { mutableIntStateOf(0) }
     var activeRankTab by remember { mutableIntStateOf(0) } // 0 For You, 1 Live Ranking, 2 Topic Ranking
     var selectedFilter by remember { mutableStateOf("All") }
@@ -481,6 +494,14 @@ fun UniversalDiscoverySearchScreen(
         listOf("All", "Video Live", "Audio Party", "Popular Hosts", "New Users", "VIP Users", "Agencies")
     }
     var inspectedUser by remember { mutableStateOf<PublicProfile?>(null) }
+
+    // Paginated Global Firestore User Search State (queries ALL registered users without full-DB scan)
+    var remoteMatchedUsers by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var remoteCursorUserId by remember { mutableStateOf<String?>(null) }
+    var remoteHasMore by remember { mutableStateOf(false) }
+    var isSearchingRemote by remember { mutableStateOf(false) }
+    var isLoadingMoreRemote by remember { mutableStateOf(false) }
+    var remoteSearchError by remember { mutableStateOf<String?>(null) }
 
     val discoverSets = remember {
         listOf(
@@ -491,26 +512,73 @@ fun UniversalDiscoverySearchScreen(
     val discoverTags = discoverSets[discoverPage % discoverSets.size]
 
     val q = query.trim()
-    val filteredProfilesBase = remember(publicProfiles, selectedFilter) {
-        when (selectedFilter) {
-            "Popular Hosts" -> publicProfiles.filter { it.hostVerified || it.streamingLevel > 1 }.sortedByDescending { it.followersCount }
-            "New Users" -> publicProfiles.sortedByDescending { it.updatedAt?.seconds ?: 0L }
-            "VIP Users" -> publicProfiles.filter { it.vipTier > 0 }.sortedByDescending { it.vipTier }
-            "Agencies" -> publicProfiles.filter { !it.agencyName.isNullOrBlank() || !it.agencyCode.isNullOrBlank() }
-            else -> publicProfiles
+
+    // Debounced global Firestore query whenever query changes
+    LaunchedEffect(q) {
+        remoteSearchError = null
+        if (q.isBlank()) {
+            remoteMatchedUsers = emptyList()
+            remoteCursorUserId = null
+            remoteHasMore = false
+            isSearchingRemote = false
+            return@LaunchedEffect
+        }
+        isSearchingRemote = true
+        delay(150L)
+        GlobalUserSearchStore.searchUsersPaginated(
+            context = context,
+            query = q,
+            pageSize = 20,
+            lastCursorUserId = null
+        ).onSuccess { page ->
+            remoteMatchedUsers = page.users
+            remoteCursorUserId = page.lastCursorUserId
+            remoteHasMore = page.hasMore
+            isSearchingRemote = false
+        }.onFailure { err ->
+            remoteSearchError = err.localizedMessage
+            isSearchingRemote = false
         }
     }
-    val matchedUsers = remember(q, filteredProfilesBase) {
+
+    val liveSuggestions = remember(q, searchHistory, publicProfiles) {
+        GlobalUserSearchStore.buildSuggestions(q, searchHistory, publicProfiles)
+    }
+
+    val applyCategoryFilter: (List<PublicProfile>) -> List<PublicProfile> = remember(selectedFilter) {
+        { list ->
+            when (selectedFilter) {
+                "Popular Hosts" -> list.filter { it.hostVerified || it.streamingLevel > 1 }.sortedByDescending { it.followersCount }
+                "New Users" -> list.sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                "VIP Users" -> list.filter { it.vipTier > 0 }.sortedByDescending { it.vipTier }
+                "Agencies" -> list.filter { !it.agencyName.isNullOrBlank() || !it.agencyCode.isNullOrBlank() }
+                else -> list
+            }
+        }
+    }
+
+    val filteredProfilesBase = remember(publicProfiles, applyCategoryFilter) {
+        applyCategoryFilter(publicProfiles)
+    }
+    val matchedUsers = remember(q, filteredProfilesBase, remoteMatchedUsers, applyCategoryFilter) {
         if (q.isBlank()) emptyList()
         else {
             val cleanQ = q.replace(Regex("[^0-9]"), "")
-            filteredProfilesBase.filter { p ->
+            val strippedQ = q.replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "").removePrefix("#").trim()
+            val localMatches = filteredProfilesBase.filter { p ->
                 p.displayName.contains(q, ignoreCase = true) ||
+                    p.lalaId.contains(strippedQ, ignoreCase = true) ||
                     cleanNumericLalaId(p.lalaId).contains(q, ignoreCase = true) ||
                     (cleanQ.isNotEmpty() && cleanNumericLalaId(p.lalaId).contains(cleanQ)) ||
+                    p.userId.equals(q, ignoreCase = true) ||
                     (p.countryName?.contains(q, ignoreCase = true) == true) ||
                     (p.agencyName?.contains(q, ignoreCase = true) == true)
             }
+            val merged = linkedMapOf<String, PublicProfile>()
+            applyCategoryFilter(remoteMatchedUsers).forEach { if (it.userId.isNotBlank()) merged[it.userId] = it }
+            localMatches.forEach { if (it.userId.isNotBlank()) merged.putIfAbsent(it.userId, it) }
+            GlobalUserSearchStore.rankPublicProfilesByQuery(merged.values.toList(), q)
+                .ifEmpty { merged.values.toList() }
         }
     }
     val matchedPosts = remember(q, posts) {
@@ -540,9 +608,12 @@ fun UniversalDiscoverySearchScreen(
         }
     }
 
+    val brand = LocalLalaBrand.current
+    val accentColor = MaterialTheme.colorScheme.primary
+
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = Color.White
+        color = MaterialTheme.colorScheme.background
     ) {
         Column(
             modifier = Modifier
@@ -560,32 +631,33 @@ fun UniversalDiscoverySearchScreen(
             ) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(36.dp).testTag("universal_search_back")
+                    modifier = Modifier.size(38.dp).testTag("universal_search_back")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = PoppoPalette.InkDark)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = brand.inkPrimary)
                 }
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
+                        .height(42.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(PoppoPalette.ChipNeutralBg)
-                        .padding(horizontal = 12.dp),
+                        .background(brand.cardSurface)
+                        .border(1.dp, brand.cardBorder, RoundedCornerShape(999.dp))
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         Icons.Default.Search,
                         contentDescription = null,
-                        tint = PoppoPalette.InkMuted,
+                        tint = brand.inkMuted,
                         modifier = Modifier.size(18.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                         if (query.isEmpty()) {
                             Text(
                                 "Search user ID, name, moments...",
-                                color = PoppoPalette.InkMuted,
-                                fontSize = 13.sp,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = brand.inkMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -594,8 +666,8 @@ fun UniversalDiscoverySearchScreen(
                             value = query,
                             onValueChange = { query = it },
                             singleLine = true,
-                            textStyle = TextStyle(color = PoppoPalette.InkDark, fontSize = 13.sp),
-                            cursorBrush = SolidColor(PoppoPalette.IndigoPill),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = brand.inkPrimary),
+                            cursorBrush = SolidColor(accentColor),
                             modifier = Modifier.fillMaxWidth().testTag("universal_search_input")
                         )
                     }
@@ -603,25 +675,26 @@ fun UniversalDiscoverySearchScreen(
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Clear",
-                            tint = PoppoPalette.InkMuted,
+                            tint = brand.inkMuted,
                             modifier = Modifier
-                                .size(16.dp)
+                                .size(17.dp)
                                 .clickable { query = "" }
                         )
                     }
                 }
                 Text(
                     text = "Search",
-                    color = PoppoPalette.IndigoPill,
-                    fontSize = 13.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (brand.isDark) brand.gold else accentColor,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clickable {
-                            if (q.isNotBlank() && q !in searchHistory) {
-                                searchHistory = (listOf(q) + searchHistory).take(8)
+                            if (q.isNotBlank()) {
+                                searchHistory = GlobalUserSearchStore.saveRecentSearch(context, q)
                             }
                         }
-                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .testTag("universal_search_submit_btn")
                 )
             }
 
@@ -667,19 +740,25 @@ fun UniversalDiscoverySearchScreen(
                                     tint = PoppoPalette.InkMuted,
                                     modifier = Modifier
                                         .size(18.dp)
-                                        .clickable { searchHistory = emptyList() }
+                                        .clickable {
+                                            searchHistory = GlobalUserSearchStore.clearRecentSearches(context)
+                                        }
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
-                            Row(
+                            LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                searchHistory.take(4).forEach { tag ->
+                                items(searchHistory.take(8)) { tag ->
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
                                         color = PoppoPalette.ChipNeutralBg,
-                                        modifier = Modifier.clickable { query = tag }
+                                        border = BorderStroke(0.8.dp, LalaLuxuryColors.LavenderBorder),
+                                        modifier = Modifier.clickable {
+                                            query = tag
+                                            searchHistory = GlobalUserSearchStore.saveRecentSearch(context, tag)
+                                        }
                                     ) {
                                         Text(
                                             text = tag,
@@ -841,33 +920,152 @@ fun UniversalDiscoverySearchScreen(
                         }
                     }
                 } else {
-                    // Active Search Results: Users + Moments + Live Rooms
-                    item {
-                        Text(
-                            "Registered Users (${matchedUsers.size})",
-                            color = PoppoPalette.InkDark,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    // Active Search Suggestions Strip
+                    if (liveSuggestions.isNotEmpty()) {
+                        item(key = "live_search_suggestions") {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                items(liveSuggestions) { suggestion ->
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xFFF3EBFF),
+                                        border = BorderStroke(0.8.dp, LalaLuxuryColors.LavenderBorder),
+                                        modifier = Modifier.clickable {
+                                            query = suggestion
+                                            searchHistory = GlobalUserSearchStore.saveRecentSearch(context, suggestion)
+                                        }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Search,
+                                                contentDescription = null,
+                                                tint = PoppoPalette.IndigoPill,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = suggestion,
+                                                color = PoppoPalette.InkDark,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if (matchedUsers.isEmpty()) {
-                        item {
+
+                    // Active Search Results: Global Registered Users + Moments + Live Rooms
+                    item(key = "registered_users_header") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                "No registered users matched \"$q\".",
+                                "Registered Users (${matchedUsers.size}${if (remoteHasMore) "+" else ""})",
+                                color = PoppoPalette.InkDark,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (isSearchingRemote) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 1.8.dp,
+                                        color = PoppoPalette.IndigoPill
+                                    )
+                                    Text(
+                                        "Searching directory...",
+                                        color = PoppoPalette.InkMuted,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (!remoteSearchError.isNullOrBlank() && matchedUsers.isEmpty()) {
+                        item(key = "remote_search_error") {
+                            Text(
+                                "Directory lookup issue: $remoteSearchError",
+                                color = Color(0xFFB42318),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                    if (matchedUsers.isEmpty() && !isSearchingRemote) {
+                        item(key = "no_users_matched") {
+                            Text(
+                                "No registered users matched \"$q\". Try a username, numeric Profile ID, or country.",
                                 color = PoppoPalette.InkMuted,
                                 fontSize = 12.sp
                             )
                         }
                     } else {
-                        items(matchedUsers, key = { it.userId }) { user ->
+                        items(matchedUsers, key = { "global_user_${it.userId}" }) { user ->
                             SearchUserRow(
                                 user = user,
                                 isMe = user.userId == currentUid,
                                 isFollowing = user.userId in followingUids,
                                 momentsCount = posts.count { it.authorUid == user.userId },
-                                onInspect = { inspectedUser = user },
+                                onInspect = {
+                                    searchHistory = GlobalUserSearchStore.saveRecentSearch(context, q)
+                                    inspectedUser = user
+                                },
                                 onToggleFollow = { onToggleFollow(user) }
                             )
+                        }
+                        if (remoteHasMore && !remoteCursorUserId.isNullOrBlank()) {
+                            item(key = "load_more_users_btn") {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!isLoadingMoreRemote) {
+                                            isLoadingMoreRemote = true
+                                            scope.launch {
+                                                GlobalUserSearchStore.searchUsersPaginated(
+                                                    context = context,
+                                                    query = q,
+                                                    pageSize = 20,
+                                                    lastCursorUserId = remoteCursorUserId
+                                                ).onSuccess { nextPage ->
+                                                    val combined = linkedMapOf<String, PublicProfile>()
+                                                    remoteMatchedUsers.forEach { combined[it.userId] = it }
+                                                    nextPage.users.forEach { combined[it.userId] = it }
+                                                    remoteMatchedUsers = combined.values.toList()
+                                                    remoteCursorUserId = nextPage.lastCursorUserId
+                                                    remoteHasMore = nextPage.hasMore
+                                                    isLoadingMoreRemote = false
+                                                }.onFailure {
+                                                    isLoadingMoreRemote = false
+                                                }
+                                            }
+                                        }
+                                    },
+                                    enabled = !isLoadingMoreRemote,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, PoppoPalette.IndigoPill),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("search_load_more_users_btn")
+                                ) {
+                                    if (isLoadingMoreRemote) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Loading more users...", fontSize = 12.sp)
+                                    } else {
+                                        Text("Load More Registered Users", color = PoppoPalette.IndigoPill, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -942,14 +1140,14 @@ fun UniversalDiscoverySearchScreen(
         val isFollowing = user.userId in followingUids
         ModalBottomSheet(
             onDismissRequest = { inspectedUser = null },
-            containerColor = Color.White,
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+            containerColor = brand.cardSurface,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 22.dp),
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -966,7 +1164,7 @@ fun UniversalDiscoverySearchScreen(
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(user.displayName, color = PoppoPalette.InkDark, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Text(user.displayName, style = MaterialTheme.typography.titleMedium, color = brand.inkPrimary, fontWeight = FontWeight.Bold)
                             Text(LalaCatalogs.countryFlags[user.countryName] ?: LalaCatalogs.countryFlags[user.countryCode] ?: "🌐", fontSize = 13.sp)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -976,8 +1174,8 @@ fun UniversalDiscoverySearchScreen(
                         }
                         Text(
                             "ID ${cleanNumericLalaId(user.lalaId)} • Followers ${user.followersCount} • Moments ${userPosts.size}",
-                            color = PoppoPalette.InkSecondary,
-                            fontSize = 11.5.sp
+                            style = MaterialTheme.typography.bodySmall,
+                            color = brand.inkSecondary
                         )
                     }
                 }
@@ -986,13 +1184,13 @@ fun UniversalDiscoverySearchScreen(
                         Button(
                             onClick = { onToggleFollow(user) },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isFollowing) PoppoPalette.ChipNeutralBg else PoppoPalette.IndigoPill,
-                                contentColor = if (isFollowing) PoppoPalette.InkDark else Color.White
+                                containerColor = if (isFollowing) brand.subtleSurface else accentColor,
+                                contentColor = if (isFollowing) brand.inkPrimary else Color.White
                             ),
                             shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.weight(1f).height(40.dp)
+                            modifier = Modifier.weight(1f).height(42.dp)
                         ) {
-                            Text(if (isFollowing) "Following" else "Follow", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(if (isFollowing) "Following" else "Follow", style = MaterialTheme.typography.labelLarge)
                         }
                         OutlinedButton(
                             onClick = {
@@ -1000,32 +1198,37 @@ fun UniversalDiscoverySearchScreen(
                                 onStartChat(user)
                             },
                             shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, PoppoPalette.IndigoPill),
-                            modifier = Modifier.weight(1f).height(40.dp)
+                            border = BorderStroke(1.dp, accentColor),
+                            modifier = Modifier.weight(1f).height(42.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = PoppoPalette.IndigoPill, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("Message", color = PoppoPalette.IndigoPill, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Message", color = accentColor, style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
-                HorizontalDivider(color = PoppoPalette.Hairline)
-                Text("Moments (${userPosts.size})", color = PoppoPalette.InkDark, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                HorizontalDivider(color = brand.cardBorder)
+                Text("Moments (${userPosts.size})", style = MaterialTheme.typography.titleSmall, color = brand.inkPrimary)
                 if (userPosts.isEmpty()) {
-                    Text("No Moments posted yet.", color = PoppoPalette.InkMuted, fontSize = 12.sp)
+                    Text("No Moments posted yet.", style = MaterialTheme.typography.bodySmall, color = brand.inkMuted)
                 } else {
                     LazyColumn(
                         modifier = Modifier.heightIn(max = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(userPosts, key = { it.id }) { p ->
-                            Surface(shape = RoundedCornerShape(10.dp), color = PoppoPalette.PageBg, modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(p.content, color = PoppoPalette.InkDark, fontSize = 12.5.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = brand.subtleSurface,
+                                border = BorderStroke(1.dp, brand.cardBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(p.content, style = MaterialTheme.typography.bodyMedium, color = brand.inkPrimary, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         "❤️ ${p.likesCount} • 💬 ${p.commentsCount} • 🎁 ${p.giftsCount} • ↗ ${p.sharesCount}",
-                                        color = PoppoPalette.InkMuted,
-                                        fontSize = 11.sp
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = brand.inkMuted
                                     )
                                 }
                             }
@@ -1046,72 +1249,121 @@ private fun SearchUserRow(
     onInspect: () -> Unit,
     onToggleFollow: () -> Unit
 ) {
+    val brand = LocalLalaBrand.current
+    val accent = MaterialTheme.colorScheme.primary
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = PoppoPalette.PageBg,
+        shape = RoundedCornerShape(16.dp),
+        color = brand.cardSurface,
+        border = BorderStroke(1.dp, brand.cardBorder),
+        shadowElevation = if (brand.isDark) 0.dp else 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onInspect)
+            .testTag("search_user_row_${user.userId}")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!user.avatarUri.isNullOrBlank()) {
-                LalaAsyncImage(
-                    model = user.avatarUri,
-                    contentDescription = user.displayName,
-                    contentScale = ContentScale.Crop,
-                    allowRetryOnError = false,
-                    modifier = Modifier.size(40.dp).clip(CircleShape)
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(PoppoPalette.SoftIndigoBg),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        user.displayName.take(1).uppercase(),
-                        color = PoppoPalette.IndigoPill,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
+            Box {
+                if (!user.avatarUri.isNullOrBlank()) {
+                    LalaAsyncImage(
+                        model = user.avatarUri,
+                        contentDescription = user.displayName,
+                        contentScale = ContentScale.Crop,
+                        allowRetryOnError = false,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .border(1.2.dp, brand.cardBorder, CircleShape)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(listOf(brand.headerMid, accent))
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            user.displayName.take(1).uppercase(),
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                    }
+                }
+                if (user.online) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF22C55E))
+                            .border(1.5.dp, brand.cardSurface, CircleShape)
                     )
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         user.displayName,
-                        color = PoppoPalette.InkDark,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = brand.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (user.blueTickVerified || user.hostVerified) {
+                        Icon(
+                            Icons.Default.Verified,
+                            contentDescription = "Verified",
+                            tint = Color(0xFF38BDF8),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Text(LalaCatalogs.countryFlags[user.countryName] ?: LalaCatalogs.countryFlags[user.countryCode] ?: "🌐", fontSize = 11.5.sp)
+                    if (user.vipTier > 0) {
+                        CompactVipTierBadge(vipTier = user.vipTier)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = brand.accentPillBg
+                    ) {
+                        Text(
+                            text = "ID ${cleanNumericLalaId(user.lalaId)}",
+                            color = brand.accentPillText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(
+                        "${formatCompactCount(user.followersCount)} fans • $momentsCount moments",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = brand.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(LalaCatalogs.countryFlags[user.countryName] ?: LalaCatalogs.countryFlags[user.countryCode] ?: "🌐", fontSize = 11.sp)
                 }
-                Text(
-                    "ID ${cleanNumericLalaId(user.lalaId)} • $momentsCount moments",
-                    color = PoppoPalette.InkMuted,
-                    fontSize = 11.sp
-                )
             }
             if (!isMe) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (isFollowing) PoppoPalette.ChipNeutralBg else PoppoPalette.IndigoPill,
+                    color = if (isFollowing) brand.subtleSurface else accent,
                     modifier = Modifier.clickable(onClick = onToggleFollow)
                 ) {
                     Text(
                         text = if (isFollowing) "Following" else "Follow",
-                        color = if (isFollowing) PoppoPalette.InkSecondary else Color.White,
-                        fontSize = 11.sp,
+                        color = if (isFollowing) brand.inkSecondary else Color.White,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -1124,40 +1376,43 @@ private fun SearchRoomRow(
     room: LiveRoom,
     onClick: () -> Unit
 ) {
+    val brand = LocalLalaBrand.current
+    val accent = MaterialTheme.colorScheme.primary
     Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = PoppoPalette.PageBg,
+        shape = RoundedCornerShape(14.dp),
+        color = brand.cardSurface,
+        border = BorderStroke(1.dp, brand.cardBorder),
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Brush.linearGradient(listOf(PoppoPalette.LiveCoralStart, PoppoPalette.IndigoPill))),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Brush.linearGradient(listOf(brand.headerMid, accent))),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Default.LiveTv, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(room.title, color = PoppoPalette.InkDark, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(room.title, style = MaterialTheme.typography.titleSmall, color = brand.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
                     "${room.hostName} • ID ${cleanNumericLalaId(room.hostLalaId)} • ${room.category}",
-                    color = PoppoPalette.InkMuted,
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = brand.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                LiveEqualizerBars(tint = PoppoPalette.IndigoPill)
-                Text(formatCompactCount(room.viewerCount), color = PoppoPalette.InkSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                LiveEqualizerBars(tint = accent)
+                Text(formatCompactCount(room.viewerCount), style = MaterialTheme.typography.labelMedium, color = brand.inkSecondary, fontWeight = FontWeight.SemiBold)
             }
         }
     }

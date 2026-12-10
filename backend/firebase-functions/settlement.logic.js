@@ -686,26 +686,31 @@ function computeGiftAndDiamondSettlement({
     return { ok: false, duplicate: false, reason: "insufficient_coins" };
   }
 
-  // Preserve exact LALA LIVE economy: 70% host withdrawal diamonds, 30% platform, separate agency commission
+  // Preserve exact LALA LIVE economy: 70% host withdrawal diamonds, 30% platform (configurable via appSettings/global)
   const safeReceiverPct = Math.max(1, Math.min(99, Math.floor(Number(receiverRewardPercent) || 70)));
   const safePlatformPct =
     safeReceiverPct + Math.floor(Number(platformSharePercent) || 30) === 100
       ? Math.floor(Number(platformSharePercent) || 30)
-      : Math.max(0, 100 - safeReceiverPct);
+      : Math.max(1, 100 - safeReceiverPct);
 
-  const diamondsAwarded = multiplyPercentExact(safeCoins, safeReceiverPct);
+  const diamondsAwarded = Math.min(safeCoins, Math.max(1, multiplyPercentExact(safeCoins, safeReceiverPct)));
   const platformShareCoins = Math.max(0, safeCoins - diamondsAwarded);
   const effectiveAgencyPct = agencyActive
-    ? Math.max(0, Math.min(50, Math.floor(Number(agencyCommissionPercent) || 0)))
+    ? Math.max(0, Math.min(20, Math.floor(Number(agencyCommissionPercent) || 0)))
     : 0;
-  const agencyCommissionCoins = multiplyPercentExact(safeCoins, effectiveAgencyPct);
+  // Agency Commission = Host Receiving Amount (70% of gift value) * Agency Commission %
+  const agencyCommissionCoins = multiplyPercentExact(diamondsAwarded, effectiveAgencyPct);
   const overrideRate = agencyActive
     ? calculateDiffRate(parentAgencyRate, childAgencyRate)
     : 0;
-  const parentOverrideCoins = multiplyPercentExact(safeCoins, overrideRate);
+  const parentOverrideCoins = multiplyPercentExact(diamondsAwarded, overrideRate);
 
   const safePrevDiamonds = Math.max(0, Math.floor(Number(receiverWithdrawalDiamonds) || 0));
   const safePrevReward = Math.max(0, Math.floor(Number(receiverRewardPoints) || 0));
+  const senderCoinsAfter = safeSenderBal - safeCoins;
+  if (senderCoinsAfter < 0) {
+    return { ok: false, duplicate: false, reason: "negative_balance_forbidden" };
+  }
 
   return {
     ok: true,
@@ -713,7 +718,7 @@ function computeGiftAndDiamondSettlement({
     txId: String(txId || `gtx_${Date.now()}`),
     coinsSpent: safeCoins,
     senderCoinsBefore: safeSenderBal,
-    senderCoinsAfter: safeSenderBal - safeCoins,
+    senderCoinsAfter,
     diamondsAwarded,
     platformShareCoins,
     receiverRewardPercent: safeReceiverPct,
@@ -723,6 +728,37 @@ function computeGiftAndDiamondSettlement({
     receiverWithdrawalDiamondsBefore: safePrevDiamonds,
     receiverWithdrawalDiamondsAfter: safePrevDiamonds + diamondsAwarded,
     receiverRewardPointsAfter: safePrevReward + diamondsAwarded,
+  };
+}
+
+function resolveAuthoritativeGiftCatalogPrice({ giftId, quantity, catalogDoc }) {
+  const cleanId = String(giftId || "").trim();
+  if (!cleanId) {
+    return { ok: false, reason: "invalid_gift_id" };
+  }
+  const qty = Math.floor(Number(quantity));
+  if (!Number.isFinite(qty) || qty < 1 || qty > 999) {
+    return { ok: false, reason: "invalid_quantity" };
+  }
+  if (!catalogDoc) {
+    return { ok: false, reason: "gift_not_found" };
+  }
+  if (catalogDoc.enabled === false) {
+    return { ok: false, reason: "gift_disabled" };
+  }
+  const unitCoinCost = Math.floor(Number(catalogDoc.coinCost) || 0);
+  if (unitCoinCost <= 0) {
+    return { ok: false, reason: "invalid_gift_price" };
+  }
+  return {
+    ok: true,
+    giftId: cleanId,
+    giftName: String(catalogDoc.name || "Gift").slice(0, 60),
+    giftEmoji: String(catalogDoc.emoji || "🎁").slice(0, 16),
+    giftCategory: String(catalogDoc.category || "Normal").slice(0, 40),
+    unitCoinCost,
+    quantity: qty,
+    coinsSpent: unitCoinCost * qty,
   };
 }
 
@@ -1279,6 +1315,7 @@ module.exports = {
   computeSellerInventoryAdjustment,
   computeSellerToCustomerCoinTransfer,
   computeGiftAndDiamondSettlement,
+  resolveAuthoritativeGiftCatalogPrice,
   applyBadgeOrFrameMutation,
   computeHostDiamondWithdrawalDecision,
   generatePrefixedVirtualItemId,

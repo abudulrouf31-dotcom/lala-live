@@ -1,12 +1,14 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -406,7 +408,9 @@ data class LiveRoomEntryEffectEvent(
 fun LiveRoomEntryEffectOverlay(
     event: LiveRoomEntryEffectEvent?,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    vehicleLv31Min: Int = 31,
+    vehicleLv54Min: Int = 54
 ) {
     val catalog = LocalVirtualItemsCatalog.current
     val customEntry = remember(event?.entryEffectId, catalog) {
@@ -414,6 +418,16 @@ fun LiveRoomEntryEffectOverlay(
     }
     val customAssetUrl = event?.entryAssetUrl?.takeIf { it.isNotBlank() }
         ?: customEntry?.assetUrl?.takeIf { it.isNotBlank() }
+
+    val exclusiveVehicle = remember(event?.userLevel, vehicleLv31Min, vehicleLv54Min) {
+        event?.let {
+            LevelProgressionEngine.exclusiveVehicleForLevel(
+                wealthLevel = it.userLevel,
+                lv31Min = vehicleLv31Min,
+                lv54Min = vehicleLv54Min
+            )
+        }
+    }
 
     val effect = remember(event?.entryEffectId, event?.vipTier) {
         CosmeticsCatalogAndEngine.entryEffectById(event?.entryEffectId)
@@ -437,8 +451,9 @@ fun LiveRoomEntryEffectOverlay(
             )
             if (allowed) {
                 visibleEvent = event
-                val durationMs = (customEntry?.visibilityDurationMs ?: customEntry?.animationDurationMs ?: 3800)
-                    .coerceIn(2000, 10000)
+                val defaultDur = if (exclusiveVehicle != null) 4600 else 3600
+                val durationMs = (customEntry?.visibilityDurationMs ?: customEntry?.animationDurationMs ?: defaultDur)
+                    .coerceIn(2200, 10000)
                     .toLong()
                 delay(durationMs)
                 visibleEvent = null
@@ -452,43 +467,61 @@ fun LiveRoomEntryEffectOverlay(
     }
 
     val activeEvent = visibleEvent
-    val positionAlignment = when (customEntry?.entryPosition?.lowercase()) {
-        "center" -> Alignment.Center
-        "bottom" -> Alignment.BottomCenter
+    val positionAlignment = when {
+        exclusiveVehicle != null -> Alignment.Center
+        customEntry?.entryPosition?.lowercase() == "center" -> Alignment.Center
+        customEntry?.entryPosition?.lowercase() == "bottom" -> Alignment.BottomCenter
         else -> Alignment.TopCenter
     }
 
     Box(modifier = modifier.fillMaxWidth(), contentAlignment = positionAlignment) {
         AnimatedVisibility(
-            visible = activeEvent != null && (customAssetUrl != null || effect != null),
-            enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(tween(260)),
-            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(tween(280))
+            visible = activeEvent != null && (customAssetUrl != null || exclusiveVehicle != null || effect != null),
+            enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(tween(300)),
+            exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(tween(300))
         ) {
             if (activeEvent != null) {
+                val tier = LevelProgressionEngine.wealthBadgeTierForLevel(activeEvent.userLevel)
                 val infiniteTransition = rememberInfiniteTransition(label = "entry_shimmer")
                 val shimmerOffset by infiniteTransition.animateFloat(
                     initialValue = -0.3f,
                     targetValue = 1.3f,
                     animationSpec = infiniteRepeatable(
-                        animation = tween(1400, easing = LinearEasing),
+                        animation = tween(1350, easing = LinearEasing),
                         repeatMode = RepeatMode.Restart
                     ),
                     label = "shimmer_x"
                 )
+                val vehiclePulse by infiniteTransition.animateFloat(
+                    initialValue = 0.96f,
+                    targetValue = 1.04f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(900, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "vehicle_pulse"
+                )
 
-                val accentColor = when (customEntry?.textEffect) {
-                    "neon_pulse" -> Color(0xFF38BDF8)
-                    "royal_glow" -> Color(0xFFE879F9)
-                    "gold_shimmer" -> Color(0xFFFFD700)
-                    else -> effect?.let { Color(it.accentHex) } ?: Color(0xFFFFD700)
+                val accentColor = when {
+                    exclusiveVehicle == com.example.data.level.LevelExclusiveVehicle.BLUE_SUPERCAR -> Color(0xFF38BDF8)
+                    exclusiveVehicle == com.example.data.level.LevelExclusiveVehicle.GOLDEN_MOTORCYCLE -> Color(0xFFFFD54F)
+                    customEntry?.textEffect == "neon_pulse" -> Color(0xFF38BDF8)
+                    customEntry?.textEffect == "royal_glow" -> Color(0xFFE879F9)
+                    customEntry?.textEffect == "gold_shimmer" -> Color(0xFFFFD700)
+                    else -> Color(tier.borderHex)
                 }
-                val bgColors = if (customAssetUrl != null) {
-                    listOf(Color(0xF012101A), Color(0xEB22180C), Color(0xF012101A))
-                } else {
-                    listOf(
-                        Color(effect!!.primaryHex).copy(alpha = 0.94f),
-                        Color(effect.secondaryHex).copy(alpha = 0.88f),
-                        Color(0xDD11121F)
+                val bgColors = when {
+                    customAssetUrl != null -> listOf(Color(0xF012101A), Color(0xEB22180C), Color(0xF012101A))
+                    exclusiveVehicle == com.example.data.level.LevelExclusiveVehicle.BLUE_SUPERCAR -> listOf(
+                        Color(0xF206162E), Color(0xE81E3A8A), Color(0xEB0F172A)
+                    )
+                    exclusiveVehicle == com.example.data.level.LevelExclusiveVehicle.GOLDEN_MOTORCYCLE -> listOf(
+                        Color(0xF2241404), Color(0xE878350F), Color(0xEB1A120A)
+                    )
+                    else -> listOf(
+                        Color(tier.entryRibbonStartHex).copy(alpha = 0.95f),
+                        Color(tier.entryRibbonEndHex).copy(alpha = 0.88f),
+                        Color(0xDD14111E)
                     )
                 }
 
@@ -508,6 +541,52 @@ fun LiveRoomEntryEffectOverlay(
                                 .height(110.dp)
                                 .padding(bottom = 4.dp)
                         )
+                    } else if (exclusiveVehicle != null) {
+                        val vehicleRes = if (exclusiveVehicle == com.example.data.level.LevelExclusiveVehicle.BLUE_SUPERCAR) {
+                            com.example.R.drawable.img_vehicle_blue_supercar_1796229664167
+                        } else {
+                            com.example.R.drawable.img_vehicle_gold_moto_1796229663483
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.92f)
+                                .height(152.dp)
+                                .padding(bottom = 6.dp)
+                                .graphicsLayer {
+                                    scaleX = vehiclePulse
+                                    scaleY = vehiclePulse
+                                }
+                                .clip(RoundedCornerShape(22.dp))
+                                .border(
+                                    width = 1.6.dp,
+                                    brush = Brush.horizontalGradient(listOf(accentColor, Color.White, accentColor)),
+                                    shape = RoundedCornerShape(22.dp)
+                                )
+                                .testTag("live_entry_3d_vehicle_${exclusiveVehicle.id}"),
+                            contentAlignment = Alignment.BottomCenter
+                        ) {
+                            androidx.compose.foundation.Image(
+                                painter = androidx.compose.ui.res.painterResource(id = vehicleRes),
+                                contentDescription = exclusiveVehicle.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC09070D)))
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "✨ ${exclusiveVehicle.title} Arrival",
+                                    color = accentColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
                     }
 
                     Box(
@@ -517,11 +596,11 @@ fun LiveRoomEntryEffectOverlay(
                             .clip(RoundedCornerShape(22.dp))
                             .background(Brush.horizontalGradient(colors = bgColors))
                             .border(
-                                width = 1.5.dp,
+                                width = 1.4.dp,
                                 brush = Brush.horizontalGradient(listOf(accentColor, Color.White, accentColor)),
                                 shape = RoundedCornerShape(22.dp)
                             )
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
                         Canvas(modifier = Modifier.matchParentSize()) {
                             val x = size.width * shimmerOffset
@@ -542,7 +621,7 @@ fun LiveRoomEntryEffectOverlay(
                                 displayName = activeEvent.userName,
                                 frameId = activeEvent.frameId,
                                 frameAssetUrl = activeEvent.frameAssetUrl,
-                                size = 42.dp,
+                                size = 40.dp,
                                 userLevel = activeEvent.userLevel,
                                 vipTier = activeEvent.vipTier
                             )
@@ -556,7 +635,7 @@ fun LiveRoomEntryEffectOverlay(
                                             text = activeEvent.userName,
                                             color = Color.White,
                                             fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 14.sp,
+                                            fontSize = 13.5.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -575,10 +654,10 @@ fun LiveRoomEntryEffectOverlay(
                                     }
                                 }
                                 Text(
-                                    text = if (customEntry != null) {
-                                        "Entered the room • ${customEntry.name}"
-                                    } else {
-                                        "${effect?.category?.label ?: "VIP"} Entrance • ${effect?.name ?: "Grand Arrival"}"
+                                    text = when {
+                                        customEntry != null -> "Entered the room • ${customEntry.name}"
+                                        exclusiveVehicle != null -> "Rode in on ${exclusiveVehicle.title}!"
+                                        else -> "Entered the room • ${tier.label} Entry"
                                     },
                                     color = accentColor,
                                     fontSize = 11.sp,
@@ -591,7 +670,7 @@ fun LiveRoomEntryEffectOverlay(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = "Entry Effect",
                                 tint = accentColor,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

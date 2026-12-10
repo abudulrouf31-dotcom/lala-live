@@ -6,7 +6,7 @@ import {
   signOut,
   type User,
 } from "firebase/auth";
-import { doc, getDoc } from "firebase/firestore";
+import { doc, onSnapshot } from "firebase/firestore";
 import { CEO_EMAIL, initFirebaseAdminWeb, type FirebaseRuntimeServices } from "../lib/firebase";
 import type { StaffPermissionKey, StaffPermissionMap } from "../types/admin";
 
@@ -59,6 +59,7 @@ export function useAdminAuth(): AdminAuthState {
 
   useEffect(() => {
     let unsubAuth: (() => void) | null = null;
+    let unsubStaff: (() => void) | null = null;
     let active = true;
 
     initFirebaseAdminWeb().then((res) => {
@@ -69,8 +70,11 @@ export function useAdminAuth(): AdminAuthState {
         return;
       }
       setServices(res.services);
-      unsubAuth = onAuthStateChanged(res.services.auth, async (fbUser) => {
+      unsubAuth = onAuthStateChanged(res.services.auth, (fbUser) => {
         if (!active) return;
+        unsubStaff?.();
+        unsubStaff = null;
+
         if (!fbUser) {
           setUser(null);
           setIsCeo(false);
@@ -91,58 +95,60 @@ export function useAdminAuth(): AdminAuthState {
           return;
         }
 
-        // Check authorized staffRoles/{uid} with active == true
-        try {
-          const staffSnap = await getDoc(doc(res.services.db, "staffRoles", fbUser.uid));
-          if (staffSnap.exists() && staffSnap.data().active === true) {
-            const d = staffSnap.data();
-            const perms: StaffPermissionMap = {
-              permUserManagement: Boolean(d.permUserManagement),
-              permCoinManagement: Boolean(d.permCoinManagement),
-              permCoinSellerManagement: Boolean(d.permCoinSellerManagement),
-              permGiftManagement: Boolean(d.permGiftManagement),
-              permHostAgencyManagement: Boolean(d.permHostAgencyManagement),
-              permAgentManagement: Boolean(d.permAgentManagement),
-              permCommissionManagement: Boolean(d.permCommissionManagement),
-              permWithdrawalManagement: Boolean(d.permWithdrawalManagement),
-              permFaceVerification: Boolean(d.permFaceVerification),
-              permBannerManagement: Boolean(d.permBannerManagement),
-              permVirtualStoreManagement: Boolean(d.permVirtualStoreManagement),
-              permBroadcastNotifications: Boolean(d.permBroadcastNotifications),
-              permReportsAnalytics: Boolean(d.permReportsAnalytics),
-              permAuditLogs: Boolean(d.permAuditLogs),
-            };
-            const hasAnyPerm = Object.values(perms).some(Boolean);
-            if (hasAnyPerm) {
-              setIsCeo(false);
-              setRoleTitle(String(d.roleTitle || "Admin Manager"));
-              setPermissions(perms);
-              setError("");
-              setStatus("authorized");
-              return;
+        // Real-time staffRoles/{uid} listener so Grant Access & Revoke Access enforce immediately
+        unsubStaff = onSnapshot(
+          doc(res.services.db, "staffRoles", fbUser.uid),
+          (staffSnap) => {
+            if (!active) return;
+            if (staffSnap.exists() && staffSnap.data().active === true) {
+              const d = staffSnap.data();
+              const perms: StaffPermissionMap = {
+                permUserManagement: Boolean(d.permUserManagement),
+                permCoinManagement: Boolean(d.permCoinManagement),
+                permCoinSellerManagement: Boolean(d.permCoinSellerManagement),
+                permGiftManagement: Boolean(d.permGiftManagement),
+                permHostAgencyManagement: Boolean(d.permHostAgencyManagement || d.permAgencyManagement || d.permHostManagement),
+                permAgentManagement: Boolean(d.permAgentManagement || d.permAgencyManagement),
+                permCommissionManagement: Boolean(d.permCommissionManagement || d.permRewardsManagement),
+                permWithdrawalManagement: Boolean(d.permWithdrawalManagement),
+                permFaceVerification: Boolean(d.permFaceVerification || d.permModeration),
+                permBannerManagement: Boolean(d.permBannerManagement),
+                permVirtualStoreManagement: Boolean(d.permVirtualStoreManagement),
+                permBroadcastNotifications: Boolean(d.permBroadcastNotifications),
+                permReportsAnalytics: Boolean(d.permReportsAnalytics || d.permReports),
+                permAuditLogs: Boolean(d.permAuditLogs || d.permReports),
+              };
+              const hasAnyPerm = Object.values(perms).some(Boolean);
+              if (hasAnyPerm) {
+                setIsCeo(false);
+                setRoleTitle(String(d.roleTitle || d.role || "Admin Manager"));
+                setPermissions(perms);
+                setError("");
+                setStatus("authorized");
+                return;
+              }
             }
+            setIsCeo(false);
+            setPermissions(EMPTY_PERMS);
+            setError(
+              "Access Denied: This account is not an authorized LALA LIVE CEO or active Staff Admin (or access was revoked)."
+            );
+            setStatus("unauthorized");
+          },
+          (err) => {
+            if (!active) return;
+            setIsCeo(false);
+            setPermissions(EMPTY_PERMS);
+            setError(`Verification failed: ${err.message}`);
+            setStatus("unauthorized");
           }
-          setIsCeo(false);
-          setPermissions(EMPTY_PERMS);
-          setError(
-            "Access Denied: This account is not an authorized LALA LIVE CEO or active Staff Admin."
-          );
-          setStatus("unauthorized");
-        } catch (err) {
-          setIsCeo(false);
-          setPermissions(EMPTY_PERMS);
-          setError(
-            err instanceof Error
-              ? `Verification failed: ${err.message}`
-              : "Unable to verify admin privileges."
-          );
-          setStatus("unauthorized");
-        }
+        );
       });
     });
 
     return () => {
       active = false;
+      unsubStaff?.();
       unsubAuth?.();
     };
   }, []);

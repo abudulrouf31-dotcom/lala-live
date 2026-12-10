@@ -167,12 +167,17 @@ object WalletEconomyCalculator {
         if (unitCoinCost <= 0L) {
             return Result.failure(IllegalArgumentException("Gift cost must be greater than zero."))
         }
-        val safeQty = quantity.coerceIn(1, MAX_GIFT_QUANTITY)
-        if (unitCoinCost > SAFE_MAX_LEDGER_BALANCE / safeQty.toLong()) {
+        if (quantity !in 1..MAX_GIFT_QUANTITY) {
+            return Result.failure(IllegalArgumentException("Gift quantity must be between 1 and $MAX_GIFT_QUANTITY."))
+        }
+        if (unitCoinCost > SAFE_MAX_LEDGER_BALANCE / quantity.toLong()) {
             return Result.failure(IllegalArgumentException("Gift total exceeds 64-bit safe ledger ceiling."))
         }
-        val totalLong = unitCoinCost * safeQty.toLong()
-        val available = senderCoinsBalance.coerceAtLeast(0L)
+        val totalLong = unitCoinCost * quantity.toLong()
+        if (senderCoinsBalance < 0L) {
+            return Result.failure(IllegalStateException("Invalid negative wallet balance detected."))
+        }
+        val available = senderCoinsBalance
         if (available < totalLong) {
             return Result.failure(
                 IllegalStateException("Insufficient coins. Needed $totalLong, available $available.")
@@ -183,33 +188,98 @@ object WalletEconomyCalculator {
         val platformPct = if (receiverPct + platformSharePercent == 100) {
             platformSharePercent.coerceIn(1, 99)
         } else {
-            (100 - receiverPct).coerceAtLeast(0)
+            (100 - receiverPct).coerceIn(1, 99)
         }
+        // Always guarantee 100% conservation: receiverDiamonds + platformShare == totalLong,
+        // and receiverDiamonds >= 1 for any valid positive gift (exact parity with firestore.rules).
         val receiverDiamonds = multiplyPercentExact(totalLong, receiverPct)
+            .coerceAtLeast(1L)
+            .coerceAtMost(totalLong)
         val platformShare = (totalLong - receiverDiamonds).coerceAtLeast(0L)
+        val senderAfter = available - totalLong
+        if (senderAfter < 0L) {
+            return Result.failure(IllegalStateException("Transaction rejected: negative balance is not allowed."))
+        }
 
         val effectiveAgencyRate = if (agencyActiveAndApproved) {
-            agencyCommissionRatePercent.coerceIn(0, 50)
+            agencyCommissionRatePercent.coerceIn(0, 20)
         } else {
             0
         }
+        // Requirement #12: Agency Commission = Host Receiving Amount (70% of gift) × Agency Commission %
         val agencyCommission = if (effectiveAgencyRate > 0) {
-            multiplyPercentExact(totalLong, effectiveAgencyRate)
+            multiplyPercentExact(receiverDiamonds, effectiveAgencyRate)
         } else {
             0L
         }
 
         return Result.success(
             GiftSplitLongResult(
-                quantity = safeQty,
+                quantity = quantity,
                 totalCoins = totalLong,
-                senderBalanceAfter = available - totalLong,
+                senderBalanceAfter = senderAfter,
                 receiverRewardDiamonds = receiverDiamonds,
                 platformShareCoins = platformShare,
                 agencyCommissionRate = effectiveAgencyRate,
                 agencyCommissionPoints = agencyCommission
             )
         )
+    }
+
+    /**
+     * Resolves an authoritative gift item from server Firestore catalog (or built-in canonical catalog
+     * if not yet seeded in Firestore). Never trusts frontend-supplied gift prices or disabled items.
+     */
+    fun resolveAuthoritativeGiftItem(
+        requestedGiftId: String,
+        serverCatalogItem: GiftCenterItem?,
+        catalogAuthoritative: Boolean = false,
+        canonicalFallbackCatalog: List<GiftCenterItem> = SocialEconomyCatalogs.defaultGiftCatalog,
+        legacyFallbackCatalog: List<GiftCatalogItem> = LalaCatalogs.gifts
+    ): Result<GiftCenterItem> {
+        val cleanId = requestedGiftId.trim()
+        if (cleanId.isBlank()) {
+            return Result.failure(IllegalArgumentException("Gift ID is required."))
+        }
+        if (serverCatalogItem != null) {
+            if (!serverCatalogItem.enabled || serverCatalogItem.deleted) {
+                return Result.failure(IllegalStateException("This gift has been removed or disabled."))
+            }
+            val effectiveCost = serverCatalogItem.effectiveCoinCost()
+            if (effectiveCost <= 0) {
+                return Result.failure(IllegalStateException("Gift has an invalid server price."))
+            }
+            return Result.success(
+                serverCatalogItem.copy(
+                    id = cleanId,
+                    coinCost = effectiveCost,
+                    priceCoins = effectiveCost,
+                    name = serverCatalogItem.name.ifBlank { "Gift" }.take(60),
+                    category = serverCatalogItem.category.ifBlank { "Normal" }.take(40),
+                    emoji = serverCatalogItem.emoji.ifBlank { "🎁" }.take(16)
+                )
+            )
+        }
+        if (catalogAuthoritative) {
+            return Result.failure(IllegalStateException("This gift is no longer available in the active catalog."))
+        }
+        val builtIn = canonicalFallbackCatalog.firstOrNull { it.id == cleanId }
+            ?: legacyFallbackCatalog.firstOrNull { it.id == cleanId }?.let { legacy ->
+                GiftCenterItem(
+                    id = legacy.id,
+                    name = legacy.name,
+                    category = legacy.category,
+                    coinCost = legacy.coinCost,
+                    emoji = legacy.emoji,
+                    effectLabel = "Live Room Gift",
+                    enabled = true
+                )
+            }
+            ?: return Result.failure(IllegalArgumentException("Unknown or unauthorized gift: $cleanId."))
+        if (!builtIn.enabled || builtIn.deleted || builtIn.effectiveCoinCost() <= 0) {
+            return Result.failure(IllegalStateException("This gift is currently unavailable."))
+        }
+        return Result.success(builtIn)
     }
 
     /** Computes exact gift split and validates sender balance before any database write. */
@@ -243,15 +313,17 @@ object WalletEconomyCalculator {
         if (unitCoinCost <= 0) {
             return Result.failure(IllegalArgumentException("Gift cost must be greater than zero."))
         }
-        val safeQty = quantity.coerceIn(1, MAX_GIFT_QUANTITY)
-        val totalLong = unitCoinCost.toLong() * safeQty.toLong()
+        if (quantity !in 1..MAX_GIFT_QUANTITY) {
+            return Result.failure(IllegalArgumentException("Gift quantity must be between 1 and $MAX_GIFT_QUANTITY."))
+        }
+        val totalLong = unitCoinCost.toLong() * quantity.toLong()
         if (totalLong <= 0L || totalLong > Int.MAX_VALUE.toLong()) {
             return Result.failure(IllegalArgumentException("Gift total exceeds maximum allowed amount."))
         }
         val split = computeGiftSplitLong(
             senderCoinsBalance = senderCoinsBalance,
             unitCoinCost = unitCoinCost.toLong(),
-            quantity = safeQty,
+            quantity = quantity,
             receiverRewardPercent = receiverRewardPercent,
             platformSharePercent = platformSharePercent,
             agencyCommissionRatePercent = agencyCommissionRatePercent,
@@ -270,6 +342,9 @@ object WalletEconomyCalculator {
             )
         )
     }
+
+    class DuplicateGiftTransactionException(val txId: String) :
+        IllegalStateException("This gift transaction was already processed.")
 
     /**
      * 64-bit atomic debit across withdrawalDiamonds, rewardPointsBalance, and pointsBalance.

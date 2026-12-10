@@ -48,8 +48,7 @@ class VirtualStoreRepository(context: Context) {
 
     fun observeAllVirtualItems(): Flow<List<VirtualItem>> = callbackFlow {
         val reg = db.collection(VIRTUAL_ITEMS_COL)
-            .orderBy("createdAtMillis", Query.Direction.DESCENDING)
-            .limit(200)
+            .limit(250)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     Log.w(TAG, "observeAllVirtualItems error: ${err.message}")
@@ -57,7 +56,7 @@ class VirtualStoreRepository(context: Context) {
                     return@addSnapshotListener
                 }
                 val list = snap?.documents?.mapNotNull { parseVirtualItem(it) }.orEmpty()
-                trySend(list)
+                trySend(VirtualStoreEngine.sortStoreItems(list))
             }
         awaitClose { reg.remove() }
     }
@@ -66,7 +65,7 @@ class VirtualStoreRepository(context: Context) {
         val reg = db.collection(VIRTUAL_ITEMS_COL)
             .whereEqualTo("published", true)
             .whereEqualTo("archived", false)
-            .limit(200)
+            .limit(250)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     Log.w(TAG, "observePublishedStoreItems error: ${err.message}")
@@ -75,9 +74,8 @@ class VirtualStoreRepository(context: Context) {
                 }
                 val list = snap?.documents
                     ?.mapNotNull { parseVirtualItem(it) }
-                    ?.sortedByDescending { it.createdAtMillis }
                     .orEmpty()
-                trySend(list)
+                trySend(VirtualStoreEngine.filterActiveStoreItems(list))
             }
         awaitClose { reg.remove() }
     }
@@ -134,7 +132,14 @@ class VirtualStoreRepository(context: Context) {
         VirtualItemType.ENTRY_ANIMATION -> MediaFolder.OFFICIAL_ENTRY_ANIMATION
         VirtualItemType.BADGE -> MediaFolder.OFFICIAL_BADGE
         VirtualItemType.EFFECT -> MediaFolder.OFFICIAL_EFFECT
-        VirtualItemType.GIFT, VirtualItemType.BAG, VirtualItemType.UNIQUE_ID, VirtualItemType.CUSTOM -> MediaFolder.OFFICIAL_VIRTUAL_ITEM
+        VirtualItemType.NAME_DECORATION,
+        VirtualItemType.CHAT_BUBBLE,
+        VirtualItemType.ROOM_DECORATION,
+        VirtualItemType.VIP_DECORATION,
+        VirtualItemType.GIFT,
+        VirtualItemType.BAG,
+        VirtualItemType.UNIQUE_ID,
+        VirtualItemType.CUSTOM -> MediaFolder.OFFICIAL_VIRTUAL_ITEM
     }
 
     /**
@@ -170,6 +175,8 @@ class VirtualStoreRepository(context: Context) {
         newArrival: Boolean,
         popular: Boolean,
         published: Boolean,
+        displayOrder: Int = 100,
+        minVipTier: Int = 0,
         onUploadProgress: (Float) -> Unit = {}
     ): Result<VirtualItem> = runCatching {
         val cleanName = name.trim().take(80)
@@ -250,6 +257,9 @@ class VirtualStoreRepository(context: Context) {
                     "popular" to popular,
                     "published" to published,
                     "archived" to false,
+                    "status" to if (published) VirtualItemStatus.ACTIVE else VirtualItemStatus.INACTIVE,
+                    "displayOrder" to displayOrder.coerceIn(0, 100_000),
+                    "minVipTier" to minVipTier.coerceIn(0, 10),
                     "purchaseCount" to 0L,
                     "createdByUid" to actorUid,
                     "createdByName" to actorName.take(60),
@@ -294,6 +304,9 @@ class VirtualStoreRepository(context: Context) {
             popular = popular,
             published = published,
             archived = false,
+            displayOrder = displayOrder.coerceIn(0, 100_000),
+            status = if (published) VirtualItemStatus.ACTIVE else VirtualItemStatus.INACTIVE,
+            minVipTier = minVipTier.coerceIn(0, 10),
             createdByUid = actorUid,
             createdByName = actorName,
             createdAtMillis = nowMs,
@@ -324,6 +337,8 @@ class VirtualStoreRepository(context: Context) {
         newPopular: Boolean = existing.popular,
         newPublished: Boolean = existing.published,
         newArchived: Boolean = existing.archived,
+        newDisplayOrder: Int = existing.displayOrder,
+        newMinVipTier: Int = existing.minVipTier,
         replacementImageUri: Uri? = null,
         onUploadProgress: (Float) -> Unit = {}
     ): Result<Unit> = runCatching {
@@ -373,6 +388,13 @@ class VirtualStoreRepository(context: Context) {
                 "popular" to newPopular,
                 "published" to newPublished,
                 "archived" to newArchived,
+                "status" to when {
+                    newArchived -> VirtualItemStatus.REMOVED
+                    newPublished -> VirtualItemStatus.ACTIVE
+                    else -> VirtualItemStatus.INACTIVE
+                },
+                "displayOrder" to newDisplayOrder.coerceIn(0, 100_000),
+                "minVipTier" to newMinVipTier.coerceIn(0, 10),
                 "updatedAtMillis" to nowMs,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -385,9 +407,47 @@ class VirtualStoreRepository(context: Context) {
             affectedUserId = "",
             targetResourceId = existing.itemId,
             financialOperation = false,
-            previousValue = "name=${existing.name}, published=${existing.published}, archived=${existing.archived}",
-            newValue = "name=$newName, published=$newPublished, archived=$newArchived, options=${validOptions.size}",
+            previousValue = "name=${existing.name}, published=${existing.published}, archived=${existing.archived}, order=${existing.displayOrder}",
+            newValue = "name=$newName, published=$newPublished, archived=$newArchived, order=$newDisplayOrder, options=${validOptions.size}",
             summary = "Updated virtual item ${existing.itemId} ('$newName')"
+        )
+    }
+
+    /**
+     * Activates, deactivates, or soft-removes a store item.
+     * Removing sets status='removed', published=false, archived=true so it disappears immediately
+     * from new purchases while preserving all existing user_virtual_items inventory records.
+     */
+    suspend fun setVirtualItemStatus(
+        actorUid: String,
+        actorName: String,
+        existing: VirtualItem,
+        newStatus: String
+    ): Result<Unit> = runCatching {
+        val cleanStatus = newStatus.trim().lowercase()
+        require(cleanStatus in VirtualItemStatus.validStatuses) { "Invalid item status '$newStatus'." }
+        val nextPublished = cleanStatus == VirtualItemStatus.ACTIVE
+        val nextArchived = cleanStatus == VirtualItemStatus.REMOVED
+        val nowMs = System.currentTimeMillis()
+        db.collection(VIRTUAL_ITEMS_COL).document(existing.itemId).update(
+            mapOf(
+                "status" to cleanStatus,
+                "published" to nextPublished,
+                "archived" to nextArchived,
+                "updatedAtMillis" to nowMs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        writeAdminAuditLog(
+            actorUid = actorUid,
+            actorName = actorName,
+            actionType = "virtual_item_status_$cleanStatus",
+            affectedUserId = "",
+            targetResourceId = existing.itemId,
+            financialOperation = false,
+            previousValue = "status=${existing.resolvedStatus()}",
+            newValue = "status=$cleanStatus, published=$nextPublished, archived=$nextArchived",
+            summary = "Set ${existing.name} (${existing.itemId}) status to $cleanStatus"
         )
     }
 
@@ -421,9 +481,18 @@ class VirtualStoreRepository(context: Context) {
             val itemSnap = tx.get(itemRef)
             val liveItem = parseVirtualItem(itemSnap)
                 ?: throw IllegalStateException("Store item $itemId was not found.")
-            val option = VirtualStoreEngine.resolveAuthoritativePrice(liveItem, optionId).getOrThrow()
-
             val userSnap = tx.get(userRef)
+            com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                snap = userSnap,
+                operation = com.example.data.security.FinancialOperationType.STORE_PURCHASE
+            )
+            val serverVipTier = (userSnap.getLong("vipTier") ?: 0L).toInt()
+            val option = VirtualStoreEngine.resolveAuthoritativePrice(
+                item = liveItem,
+                optionId = optionId,
+                buyerVipTier = serverVipTier
+            ).getOrThrow()
+
             val currentCoins = userSnap.getLong("coinsBalance") ?: 0L
             if (currentCoins < option.priceCoins) {
                 throw IllegalStateException("Insufficient coins. Need ${option.priceCoins}, available $currentCoins.")
@@ -461,6 +530,7 @@ class VirtualStoreRepository(context: Context) {
                     "showUserId" to liveItem.showUserId,
                     "showNickname" to liveItem.showNickname,
                     "soundEnabled" to liveItem.soundEnabled,
+                    "minVipTier" to liveItem.minVipTier.coerceIn(0, 10),
                     "source" to "store_purchase",
                     "durationLabel" to option.label.take(40),
                     "durationDays" to option.durationDays,
@@ -868,6 +938,10 @@ class VirtualStoreRepository(context: Context) {
         db.runTransaction { tx ->
             val userSnap = tx.get(userRef)
             val pubSnap = tx.get(pubRef)
+            if (equip) {
+                val serverVipTier = (userSnap.getLong("vipTier") ?: 0L).toInt()
+                VirtualStoreEngine.canUserEquipItem(item, serverVipTier).getOrThrow()
+            }
 
             for (other in sameTypeOtherEquipped) {
                 tx.update(
@@ -931,6 +1005,42 @@ class VirtualStoreRepository(context: Context) {
                 pubUpdates["equippedEntryEffectId"] = itemId
                 pubUpdates["equippedEntryEffectUrl"] = assetUrl
             }
+            VirtualItemType.NAME_DECORATION -> {
+                userUpdates["equippedNameDecorationId"] = itemId
+                userUpdates["equippedNameDecorationUrl"] = assetUrl
+                pubUpdates["equippedNameDecorationId"] = itemId
+                pubUpdates["equippedNameDecorationUrl"] = assetUrl
+            }
+            VirtualItemType.BADGE -> {
+                userUpdates["equippedBadgeId"] = itemId
+                userUpdates["equippedBadgeUrl"] = assetUrl
+                pubUpdates["equippedBadgeId"] = itemId
+                pubUpdates["equippedBadgeUrl"] = assetUrl
+            }
+            VirtualItemType.CHAT_BUBBLE -> {
+                userUpdates["equippedChatBubbleId"] = itemId
+                userUpdates["equippedChatBubbleUrl"] = assetUrl
+                pubUpdates["equippedChatBubbleId"] = itemId
+                pubUpdates["equippedChatBubbleUrl"] = assetUrl
+            }
+            VirtualItemType.ROOM_DECORATION -> {
+                userUpdates["equippedRoomDecorationId"] = itemId
+                userUpdates["equippedRoomDecorationUrl"] = assetUrl
+                pubUpdates["equippedRoomDecorationId"] = itemId
+                pubUpdates["equippedRoomDecorationUrl"] = assetUrl
+            }
+            VirtualItemType.EFFECT -> {
+                userUpdates["equippedSpecialEffectId"] = itemId
+                userUpdates["equippedSpecialEffectUrl"] = assetUrl
+                pubUpdates["equippedSpecialEffectId"] = itemId
+                pubUpdates["equippedSpecialEffectUrl"] = assetUrl
+            }
+            VirtualItemType.VIP_DECORATION -> {
+                userUpdates["equippedVipDecorationId"] = itemId
+                userUpdates["equippedVipDecorationUrl"] = assetUrl
+                pubUpdates["equippedVipDecorationId"] = itemId
+                pubUpdates["equippedVipDecorationUrl"] = assetUrl
+            }
             else -> Unit
         }
     }
@@ -964,6 +1074,42 @@ class VirtualStoreRepository(context: Context) {
                 userUpdates["equippedEntryEffectUrl"] = ""
                 pubUpdates["equippedEntryEffectId"] = ""
                 pubUpdates["equippedEntryEffectUrl"] = ""
+            }
+            VirtualItemType.NAME_DECORATION -> {
+                userUpdates["equippedNameDecorationId"] = ""
+                userUpdates["equippedNameDecorationUrl"] = ""
+                pubUpdates["equippedNameDecorationId"] = ""
+                pubUpdates["equippedNameDecorationUrl"] = ""
+            }
+            VirtualItemType.BADGE -> {
+                userUpdates["equippedBadgeId"] = ""
+                userUpdates["equippedBadgeUrl"] = ""
+                pubUpdates["equippedBadgeId"] = ""
+                pubUpdates["equippedBadgeUrl"] = ""
+            }
+            VirtualItemType.CHAT_BUBBLE -> {
+                userUpdates["equippedChatBubbleId"] = ""
+                userUpdates["equippedChatBubbleUrl"] = ""
+                pubUpdates["equippedChatBubbleId"] = ""
+                pubUpdates["equippedChatBubbleUrl"] = ""
+            }
+            VirtualItemType.ROOM_DECORATION -> {
+                userUpdates["equippedRoomDecorationId"] = ""
+                userUpdates["equippedRoomDecorationUrl"] = ""
+                pubUpdates["equippedRoomDecorationId"] = ""
+                pubUpdates["equippedRoomDecorationUrl"] = ""
+            }
+            VirtualItemType.EFFECT -> {
+                userUpdates["equippedSpecialEffectId"] = ""
+                userUpdates["equippedSpecialEffectUrl"] = ""
+                pubUpdates["equippedSpecialEffectId"] = ""
+                pubUpdates["equippedSpecialEffectUrl"] = ""
+            }
+            VirtualItemType.VIP_DECORATION -> {
+                userUpdates["equippedVipDecorationId"] = ""
+                userUpdates["equippedVipDecorationUrl"] = ""
+                pubUpdates["equippedVipDecorationId"] = ""
+                pubUpdates["equippedVipDecorationUrl"] = ""
             }
             else -> Unit
         }

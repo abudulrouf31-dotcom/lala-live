@@ -416,9 +416,9 @@ data class GiftEconomySplit(
             val clampedReceiverPct = receiverPercent.coerceIn(1, 99)
             val receiverReward = (safeCoins.toLong() * clampedReceiverPct / 100L).toInt()
             val platformShare = (safeCoins - receiverReward).coerceAtLeast(0)
-            val clampedAgencyRate = agencyCommissionRate.coerceIn(0, 50)
+            val clampedAgencyRate = agencyCommissionRate.coerceIn(0, 20)
             val agencyPoints = if (clampedAgencyRate > 0) {
-                (safeCoins.toLong() * clampedAgencyRate / 100L).toInt()
+                (receiverReward.toLong() * clampedAgencyRate / 100L).toInt()
             } else {
                 0
             }

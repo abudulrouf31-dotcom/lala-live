@@ -6,36 +6,110 @@ import com.example.data.live.ActiveSeatLock
 import com.example.data.live.NetworkQualityLevel
 import com.example.live.network.LiveStreamTelemetry
 
+enum class ZegoAuthMode {
+    UNCONFIGURED,
+    TOKEN_SERVER,
+    APP_SIGN
+}
+
 /**
- * Public, non-secret client configuration for ZEGOCLOUD Express SDK.
+ * Client configuration for ZEGOCLOUD Express SDK.
  *
- * SECURITY BOUNDARY:
- * - Only public AppID and the HTTPS Token Server endpoint are permitted on Android.
- * - AppSign and ServerSecret are strictly prohibited from Android source code and BuildConfig.
+ * Supports two authentication modes:
+ * 1. Production Token04 Server (`ZEGO_APP_ID` + public HTTPS `ZEGO_TOKEN_SERVER_URL`) — preferred for production.
+ * 2. Direct AppSign (`ZEGO_APP_ID` + 64-char hex `ZEGO_APP_SIGN`) — fast prototype/testing setup via AI Studio Secrets.
  */
 data class ZegoClientConfig(
     val appId: Long,
-    val tokenServerUrl: String
+    val tokenServerUrl: String,
+    val appSign: String = ""
 ) {
+    val authMode: ZegoAuthMode
+        get() = resolveAuthMode(appId, tokenServerUrl, appSign)
+
+    val usesTokenServer: Boolean
+        get() = authMode == ZegoAuthMode.TOKEN_SERVER
+
+    val usesAppSignAuth: Boolean
+        get() = authMode == ZegoAuthMode.APP_SIGN
+
     val validationError: String?
-        get() = validate(appId, tokenServerUrl)
+        get() = validate(appId, tokenServerUrl, appSign)
 
     val isConfigured: Boolean
         get() = validationError == null
 
     companion object {
-        fun fromStrings(appIdRaw: String?, tokenServerUrlRaw: String?): ZegoClientConfig {
+        private val APP_SIGN_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
+
+        private fun isPlaceholder(value: String): Boolean {
+            val trimmed = value.trim()
+            return trimmed.isBlank() || trimmed.equals("UNCONFIGURED", ignoreCase = true)
+        }
+
+        fun isValidAppSign(raw: String): Boolean {
+            val cleaned = raw.trim()
+            return !isPlaceholder(cleaned) && APP_SIGN_HEX_REGEX.matches(cleaned)
+        }
+
+        fun fromStrings(
+            appIdRaw: String?,
+            tokenServerUrlRaw: String?,
+            appSignRaw: String? = null
+        ): ZegoClientConfig {
             val parsedId = appIdRaw?.trim()?.toLongOrNull() ?: 0L
             return ZegoClientConfig(
                 appId = parsedId,
-                tokenServerUrl = tokenServerUrlRaw?.trim().orEmpty()
+                tokenServerUrl = tokenServerUrlRaw?.trim().orEmpty(),
+                appSign = appSignRaw?.trim().orEmpty()
             )
         }
 
-        fun validate(appId: Long, tokenServerUrl: String): String? {
+        private fun isZegoConsoleWebSocketUrl(value: String): Boolean {
+            val trimmed = value.trim()
+            return trimmed.startsWith("wss://", ignoreCase = true) ||
+                trimmed.startsWith("ws://", ignoreCase = true)
+        }
+
+        fun resolveAuthMode(
+            appId: Long,
+            tokenServerUrl: String,
+            appSign: String = ""
+        ): ZegoAuthMode {
+            if (appId <= 0L) return ZegoAuthMode.UNCONFIGURED
+            if (!isPlaceholder(tokenServerUrl) && validateTokenServerUrl(tokenServerUrl) == null) {
+                return ZegoAuthMode.TOKEN_SERVER
+            }
+            if (isValidAppSign(appSign) && (isPlaceholder(tokenServerUrl) || isZegoConsoleWebSocketUrl(tokenServerUrl))) {
+                return ZegoAuthMode.APP_SIGN
+            }
+            return ZegoAuthMode.UNCONFIGURED
+        }
+
+        fun validate(
+            appId: Long,
+            tokenServerUrl: String,
+            appSign: String = ""
+        ): String? {
             if (appId <= 0L) {
                 return "ZEGO_APP_ID is not set in AI Studio Secrets."
             }
+            if (!isPlaceholder(tokenServerUrl) && validateTokenServerUrl(tokenServerUrl) == null) {
+                return null
+            }
+            if (isValidAppSign(appSign) && (isPlaceholder(tokenServerUrl) || isZegoConsoleWebSocketUrl(tokenServerUrl))) {
+                return null
+            }
+            if (!isPlaceholder(tokenServerUrl)) {
+                return validateTokenServerUrl(tokenServerUrl)
+            }
+            if (!isPlaceholder(appSign)) {
+                return "ZEGO_APP_SIGN must be a valid 64-character hex string from the ZEGOCLOUD Console."
+            }
+            return "Set ZEGO_APP_SIGN (or ZEGO_TOKEN_SERVER_URL) in AI Studio Secrets to enable live audio/video."
+        }
+
+        private fun validateTokenServerUrl(tokenServerUrl: String): String? {
             val url = tokenServerUrl.trim()
             if (url.isBlank()) {
                 return "ZEGO_TOKEN_SERVER_URL is not set in AI Studio Secrets."
@@ -231,9 +305,10 @@ object ZegoSeatAudioSyncPlanner {
             return commands
         }
 
-        // Non-host participant in an Audio or Video Party room
+        // Non-host participant in an Audio Party, Video Party, or 4-person Video Live call
         if (mySeat != null && lockMatchesRoom) {
-            val shouldPublishVideo = room.videoParty && mySeat.videoEnabled
+            val isVideoEnabledRoom = room.videoParty || room.roomType.equals("video", ignoreCase = true)
+            val shouldPublishVideo = isVideoEnabledRoom && mySeat.videoEnabled
             val effectiveMute = mySeat.muted || mySeat.hostMuted
             val commands = mutableListOf<ZegoSeatSyncCommand>()
             if (!zegoState.isPublishing || zegoState.role != ZegoStreamRole.COHOST_SEATED) {

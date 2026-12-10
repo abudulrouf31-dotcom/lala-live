@@ -32,8 +32,31 @@ class ZegoStreamingIntegrationTest {
 
         val valid = ZegoClientConfig.fromStrings("1842901234", "https://zego-token.lalalive.app/api/zego/token")
         assertTrue(valid.isConfigured)
+        assertTrue(valid.usesTokenServer)
+        assertFalse(valid.usesAppSignAuth)
         assertNull(valid.validationError)
         assertEquals(1842901234L, valid.appId)
+
+        val validAppSign = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val appSignConfig = ZegoClientConfig.fromStrings("1842901234", "UNCONFIGURED", validAppSign)
+        assertTrue(appSignConfig.isConfigured)
+        assertTrue(appSignConfig.usesAppSignAuth)
+        assertFalse(appSignConfig.usesTokenServer)
+        assertNull(appSignConfig.validationError)
+
+        val wssFallbackConfig = ZegoClientConfig.fromStrings(
+            "1842901234",
+            "wss://webliveroom1842901234-api.coolzcloud.com/ws",
+            validAppSign
+        )
+        assertTrue(wssFallbackConfig.isConfigured)
+        assertTrue(wssFallbackConfig.usesAppSignAuth)
+        assertFalse(wssFallbackConfig.usesTokenServer)
+        assertNull(wssFallbackConfig.validationError)
+
+        val invalidAppSign = ZegoClientConfig.fromStrings("1842901234", "UNCONFIGURED", "short-invalid-sign")
+        assertFalse(invalidAppSign.isConfigured)
+        assertNotNull(invalidAppSign.validationError)
     }
 
     @Test

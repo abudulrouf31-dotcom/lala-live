@@ -18,6 +18,7 @@ private val Context.lalaPrefsDataStore: DataStore<Preferences> by preferencesDat
 
 data class AppPreferences(
     val darkMode: Boolean = true,
+    val themePreset: String = "royal_amethyst",
     val language: String = "English",
     val watchHistoryEnabled: Boolean = true,
     val messageNotifications: Boolean = true,
@@ -37,6 +38,7 @@ data class AppPreferences(
 class PreferencesStore(private val context: Context) {
     private object Keys {
         val DARK_MODE = booleanPreferencesKey("dark_mode")
+        val THEME_PRESET = stringPreferencesKey("theme_preset")
         val LANGUAGE = stringPreferencesKey("language")
         val WATCH_HISTORY_ENABLED = booleanPreferencesKey("watch_history_enabled")
         val MESSAGE_NOTIFICATIONS = booleanPreferencesKey("message_notifications")
@@ -63,6 +65,7 @@ class PreferencesStore(private val context: Context) {
     val preferencesFlow: Flow<AppPreferences> = context.lalaPrefsDataStore.data.map { prefs ->
         AppPreferences(
             darkMode = prefs[Keys.DARK_MODE] ?: true,
+            themePreset = prefs[Keys.THEME_PRESET] ?: "royal_amethyst",
             language = prefs[Keys.LANGUAGE] ?: "English",
             watchHistoryEnabled = prefs[Keys.WATCH_HISTORY_ENABLED] ?: true,
             messageNotifications = prefs[Keys.MESSAGE_NOTIFICATIONS] ?: true,
@@ -105,6 +108,10 @@ class PreferencesStore(private val context: Context) {
 
     suspend fun setDarkMode(enabled: Boolean) {
         context.lalaPrefsDataStore.edit { it[Keys.DARK_MODE] = enabled }
+    }
+
+    suspend fun setThemePreset(presetKey: String) {
+        context.lalaPrefsDataStore.edit { it[Keys.THEME_PRESET] = presetKey.ifBlank { "royal_amethyst" } }
     }
 
     suspend fun setLanguage(lang: String) {

@@ -158,13 +158,13 @@ class PlatformPolicyEngineTest {
         val quote = PlatformPolicyEngine.computeWithdrawalQuote(
             gemsAmount = 1_000_000L, // $100 USD
             availableGems = 2_000_000L,
-            paymentMethodId = "jazzcash", // 1.5% fee, PKR @ 278
+            paymentMethodId = "jazzcash", // 1.5% fee, PKR @ 271.3
             config = defaultPolicy
         ).getOrThrow()
         assertEquals(1_000_000L, quote.withdrawalPoints)
         assertEquals(100.0, quote.grossUsd, 0.001)
         assertEquals(98.5, quote.netUsdPayout, 0.001)
-        assertEquals(27_383.0, quote.netLocalPayout, 0.1)
+        assertEquals(26_723.05, quote.netLocalPayout, 0.1)
         assertEquals("PKR", quote.currencyCode)
     }
 

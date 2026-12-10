@@ -988,6 +988,7 @@ fun PostGiftBottomSheet(
     post: SquarePost,
     gifts: List<GiftCenterItem>,
     myCoins: Long,
+    isSendingGift: Boolean = false,
     onSendGift: (GiftCenterItem, Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1072,19 +1073,28 @@ fun PostGiftBottomSheet(
                 }
                 Button(
                     onClick = {
-                        selectedGift?.let { g ->
-                            onSendGift(g, quantity)
-                            onDismiss()
+                        if (!isSendingGift) {
+                            selectedGift?.let { g ->
+                                onSendGift(g, quantity)
+                            }
                         }
                     },
-                    enabled = selectedGift != null,
+                    enabled = selectedGift != null && !isSendingGift,
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = PoppoPalette.IndigoPill),
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
                     modifier = Modifier.height(38.dp).testTag("post_gift_confirm_btn")
                 ) {
-                    val total = (selectedGift?.coinCost ?: 0) * quantity
-                    Text("Send ($total 🪙)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    if (isSendingGift) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        val total = (selectedGift?.coinCost ?: 0) * quantity
+                        Text("Send ($total 🪙)", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

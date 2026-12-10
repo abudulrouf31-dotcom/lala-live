@@ -50,7 +50,9 @@ import coil.compose.AsyncImage
 import com.example.data.LiveRoom
 import com.example.data.LiveRoomMessage
 import com.example.data.LiveRoomSeat
+import com.example.data.PublicProfile
 import com.example.live.zego.ZegoSessionUiState
+import com.example.ui.components.FramedUserAvatar
 import com.example.ui.components.LalaAvatarBadge
 import com.example.ui.components.LalaCrownArtwork
 import com.example.ui.components.LalaLuxuryColors
@@ -199,7 +201,7 @@ fun LiveCameraSurface(
     )
 }
 
-// --- ADAPTIVE PARTY MULTI-SEAT STAGE (4 / 6 / 9 / 12 / 16 / 18 SEATS + LIVE VOICE PUMP WAVE) ---
+// --- ADAPTIVE PARTY MULTI-SEAT STAGE (VOICE UP TO 25 / VIDEO / VOICE & VIDEO HYBRID) ---
 
 @Composable
 fun PartyMultiSeatStage(
@@ -208,6 +210,7 @@ fun PartyMultiSeatStage(
     currentUid: String,
     useFrontCamera: Boolean,
     onSeatClick: (LiveRoomSeat) -> Unit,
+    knownProfiles: List<PublicProfile> = emptyList(),
     zegoState: ZegoSessionUiState = ZegoSessionUiState(),
     onBindZegoLocal: (TextureView) -> Unit = {},
     onUnbindZegoLocal: (TextureView) -> Unit = {},
@@ -215,11 +218,15 @@ fun PartyMultiSeatStage(
     onUnbindZegoRemote: (String, TextureView) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    val orderedSeats = remember(seats, room.id, room.seatCount, room.hostUid, room.hostName, room.coverUri, room.videoParty) {
+    val profilesByUid = remember(knownProfiles) { knownProfiles.associateBy { it.userId } }
+    val decodedTheme = remember(room.roomTheme, room.videoParty) {
+        PartyRoomConfigCodec.decode(room.roomTheme, room.videoParty)
+    }
+    val orderedSeats = remember(seats, room.id, room.seatCount, room.hostUid, room.hostName, room.coverUri, room.videoParty, decodedTheme) {
         if (seats.isNotEmpty()) {
             seats.sortedBy { it.seatNumber }
         } else {
-            val targetCount = room.seatCount.coerceIn(4, 18)
+            val targetCount = room.seatCount.coerceIn(3, 25)
             (1..targetCount).map { num ->
                 LiveRoomSeat(
                     id = "seat_$num",
@@ -228,42 +235,33 @@ fun PartyMultiSeatStage(
                     occupantUid = if (num == 1) room.hostUid else null,
                     occupantName = if (num == 1) room.hostName else null,
                     avatarUri = if (num == 1) room.coverUri else null,
-                    videoEnabled = num == 1 && room.videoParty
+                    videoEnabled = num == 1 && (decodedTheme.seatMode == "video" || decodedTheme.seatMode == "voice_video")
                 )
             }
         }
     }
     val count = orderedSeats.size
 
-    // Compute live speaking intensity per seat (real Zego sound level, or active unmuted live pulse when RTC previewing)
     fun seatSoundIntensity(seat: LiveRoomSeat): Float {
         val occUid = seat.occupantUid
         if (occUid.isNullOrBlank() || seat.muted || seat.hostMuted) return 0f
+        if (occUid == currentUid && zegoState.micMuted) return 0f
         val rtcLevel = zegoState.soundLevelForUser(occUid)
-        if (rtcLevel > 0.04f) return rtcLevel.coerceIn(0.2f, 1f)
-        // When seat is occupied with live unmuted mic (e.g. local preview before RTC token or host actively live), show gentle live voice pulse
-        val isActiveLocal = occUid == currentUid && !zegoState.micMuted
-        val isActiveRemote = zegoState.remoteStreamForUser(occUid)?.playing == true
-        return when {
-            isActiveLocal || isActiveRemote -> 0.52f
-            !zegoState.isConfigured && !seat.muted -> 0.45f
-            else -> 0f
-        }
+        return if (rtcLevel > 0.08f) rtcLevel.coerceIn(0.25f, 1f) else 0f
     }
 
     val activeSpeakers = orderedSeats.filter { seatSoundIntensity(it) > 0.08f }
 
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Active Speaking Seat Banner so everyone instantly knows WHICH seat is speaking
         if (activeSpeakers.isNotEmpty()) {
             val topSpeaker = activeSpeakers.maxByOrNull { seatSoundIntensity(it) } ?: activeSpeakers.first()
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = Color(0x9912062B),
-                border = BorderStroke(0.9.dp, Color(0xAA34D399)),
+                color = Color(0x7A12062B),
+                border = BorderStroke(0.8.dp, Color(0x8834D399)),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             ) {
                 Row(
@@ -292,77 +290,405 @@ fun PartyMultiSeatStage(
             }
         }
 
-        if (count >= 13) {
-            // 16-Seat & 18-Seat Royal Circular Glowing Concert Stage Layout
-            SixteenSeatCircularStage(
-                room = room,
-                seats = orderedSeats,
-                currentUid = currentUid,
-                useFrontCamera = useFrontCamera,
-                onSeatClick = onSeatClick,
-                zegoState = zegoState,
-                soundIntensityProvider = ::seatSoundIntensity,
-                onBindZegoLocal = onBindZegoLocal,
-                onUnbindZegoLocal = onUnbindZegoLocal,
-                onBindZegoRemote = onBindZegoRemote,
-                onUnbindZegoRemote = onUnbindZegoRemote,
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else {
-            // 4 (2x2), 6 (3x2), 8/9 (3x3), 12 (4x3) Glass Seat Grid
-            val columns = when {
-                count <= 4 -> 2
-                count <= 9 -> 3
-                else -> 4
-            }
-            val tileHeight = when {
-                count <= 4 -> 144.dp
-                count <= 6 -> 114.dp
-                count <= 9 -> 96.dp
-                else -> 82.dp
-            }
-            val rows = orderedSeats.chunked(columns)
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                rows.forEach { rowSeats ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        rowSeats.forEach { seat ->
-                            val isMySeat = seat.occupantUid == currentUid
-                            val wantsVideo = room.videoParty || seat.videoEnabled
-                            val remoteVideoStream = if (!isMySeat && wantsVideo && zegoState.isConfigured) {
-                                zegoState.remoteStreamForUser(seat.occupantUid)
-                            } else {
-                                null
+        when (decodedTheme.seatMode) {
+            "video" -> {
+                val columns = when {
+                    count <= 4 -> 2
+                    else -> 3
+                }
+                val tileHeight = when {
+                    count <= 4 -> 142.dp
+                    count <= 6 -> 114.dp
+                    else -> 96.dp
+                }
+                val rows = orderedSeats.chunked(columns)
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rows.forEach { rowSeats ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowSeats.forEach { seat ->
+                                val isMySeat = seat.occupantUid == currentUid
+                                val camOn = seat.videoEnabled
+                                val remoteVideoStream = if (!isMySeat && camOn && zegoState.isConfigured) {
+                                    zegoState.remoteStreamForUser(seat.occupantUid)
+                                } else null
+                                PartySquareSeatTile(
+                                    room = room,
+                                    seat = seat,
+                                    occupantProfile = seat.occupantUid?.let { profilesByUid[it] },
+                                    isHostSeat = seat.seatNumber == 1,
+                                    isVipCrownSeat = false,
+                                    speakingIntensity = seatSoundIntensity(seat),
+                                    showLiveCamera = isMySeat && camOn,
+                                    remoteVideoStreamId = remoteVideoStream?.streamId,
+                                    useZegoLocalVideo = zegoState.isConfigured,
+                                    useFrontCamera = useFrontCamera,
+                                    onBindZegoLocal = onBindZegoLocal,
+                                    onUnbindZegoLocal = onUnbindZegoLocal,
+                                    onBindZegoRemote = onBindZegoRemote,
+                                    onUnbindZegoRemote = onUnbindZegoRemote,
+                                    tileHeight = tileHeight,
+                                    onClick = { onSeatClick(seat) },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-                            PartySquareSeatTile(
-                                room = room,
-                                seat = seat,
-                                isHostSeat = seat.seatNumber == 1,
-                                isVipCrownSeat = seat.seatNumber in 2..if (count <= 4) 2 else 4,
-                                speakingIntensity = seatSoundIntensity(seat),
-                                showLiveCamera = isMySeat && wantsVideo,
-                                remoteVideoStreamId = remoteVideoStream?.streamId,
-                                useZegoLocalVideo = zegoState.isConfigured,
-                                useFrontCamera = useFrontCamera,
-                                onBindZegoLocal = onBindZegoLocal,
-                                onUnbindZegoLocal = onUnbindZegoLocal,
-                                onBindZegoRemote = onBindZegoRemote,
-                                onUnbindZegoRemote = onUnbindZegoRemote,
-                                tileHeight = tileHeight,
-                                onClick = { onSeatClick(seat) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        repeat(columns - rowSeats.size) {
-                            Spacer(Modifier.weight(1f))
+                            repeat(columns - rowSeats.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
                 }
+            }
+
+            "voice_video" -> {
+                val vidCount = decodedTheme.videoSeatCount.coerceIn(2, count)
+                val videoSeats = orderedSeats.take(vidCount)
+                val audioSeats = orderedSeats.drop(vidCount)
+                val vidCols = if (vidCount <= 2) 2 else if (vidCount <= 4) 2 else 3
+                val vidHeight = if (vidCount <= 2) 118.dp else 94.dp
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Top Video Seats (Camera ON/OFF enabled)
+                    videoSeats.chunked(vidCols).forEach { rowSeats ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowSeats.forEach { seat ->
+                                val isMySeat = seat.occupantUid == currentUid
+                                val camOn = seat.videoEnabled
+                                val remoteVideoStream = if (!isMySeat && camOn && zegoState.isConfigured) {
+                                    zegoState.remoteStreamForUser(seat.occupantUid)
+                                } else null
+                                PartySquareSeatTile(
+                                    room = room,
+                                    seat = seat,
+                                    occupantProfile = seat.occupantUid?.let { profilesByUid[it] },
+                                    isHostSeat = seat.seatNumber == 1,
+                                    isVipCrownSeat = false,
+                                    speakingIntensity = seatSoundIntensity(seat),
+                                    showLiveCamera = isMySeat && camOn,
+                                    remoteVideoStreamId = remoteVideoStream?.streamId,
+                                    useZegoLocalVideo = zegoState.isConfigured,
+                                    useFrontCamera = useFrontCamera,
+                                    onBindZegoLocal = onBindZegoLocal,
+                                    onUnbindZegoLocal = onUnbindZegoLocal,
+                                    onBindZegoRemote = onBindZegoRemote,
+                                    onUnbindZegoRemote = onUnbindZegoRemote,
+                                    tileHeight = vidHeight,
+                                    onClick = { onSeatClick(seat) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(vidCols - rowSeats.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                    // Bottom Audio-Only Seats (No Camera)
+                    if (audioSeats.isNotEmpty()) {
+                        val audioCols = if (audioSeats.size <= 4) 4 else 4
+                        audioSeats.chunked(audioCols).forEach { rowSeats ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                rowSeats.forEach { seat ->
+                                    PartyOpenCircularVoiceSeat(
+                                        room = room,
+                                        seat = seat,
+                                        occupantProfile = seat.occupantUid?.let { profilesByUid[it] },
+                                        speakingIntensity = seatSoundIntensity(seat),
+                                        avatarSize = 42.dp,
+                                        onClick = { onSeatClick(seat) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(audioCols - rowSeats.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // VOICE PARTY MODE (6, 7, 8, 9, 10, 12, 15, 16, 18, 25 Seats — Strictly Audio-Only!)
+                val columns = when {
+                    count <= 9 -> 3
+                    count <= 16 -> 4
+                    else -> 5
+                }
+                val avatarSize = when {
+                    count <= 6 -> 56.dp
+                    count <= 9 -> 50.dp
+                    count <= 12 -> 44.dp
+                    count <= 18 -> 38.dp
+                    else -> 32.dp
+                }
+                val rowGap = when {
+                    count <= 9 -> 10.dp
+                    count <= 16 -> 7.dp
+                    else -> 4.dp
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(rowGap)
+                ) {
+                    orderedSeats.chunked(columns).forEach { rowSeats ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            rowSeats.forEach { seat ->
+                                PartyOpenCircularVoiceSeat(
+                                    room = room,
+                                    seat = seat,
+                                    occupantProfile = seat.occupantUid?.let { profilesByUid[it] },
+                                    speakingIntensity = seatSoundIntensity(seat),
+                                    avatarSize = avatarSize,
+                                    onClick = { onSeatClick(seat) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(columns - rowSeats.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartyOpenCircularVoiceSeat(
+    room: LiveRoom,
+    seat: LiveRoomSeat,
+    occupantProfile: PublicProfile? = null,
+    speakingIntensity: Float,
+    avatarSize: Dp,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val occupied = !seat.occupantUid.isNullOrBlank()
+    val isHostSeat = seat.seatNumber == 1
+    val isSpeaking = occupied && speakingIntensity > 0.08f
+    val compact = avatarSize <= 36.dp
+
+    Column(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .testTag("live_seat_${seat.seatNumber}"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp)
+    ) {
+        if (occupied) {
+            SpeakingVoicePumpHalo(
+                speakingIntensity = speakingIntensity,
+                avatarSize = avatarSize,
+                accentColor = if (isHostSeat) LalaLuxuryColors.GoldBright else Color(0xFF34D399)
+            ) {
+                Box(contentAlignment = Alignment.BottomEnd) {
+                    val img = occupantProfile?.avatarUri?.takeIf { it.isNotBlank() }
+                        ?: seat.avatarUri?.takeIf { it.isNotBlank() }
+                        ?: if (isHostSeat) room.coverUri else null
+                    val equippedFrameId = occupantProfile?.equippedFrameId?.takeIf { it.isNotBlank() }
+                    val occLevel = occupantProfile?.wealthLevel ?: seat.occupantLevel
+                    val occVip = occupantProfile?.vipTier ?: seat.occupantVipTier
+                    if (equippedFrameId != null) {
+                        FramedUserAvatar(
+                            avatarUri = img,
+                            displayName = seat.occupantName ?: occupantProfile?.displayName ?: "Guest",
+                            frameId = equippedFrameId,
+                            frameAssetUrl = occupantProfile?.equippedFrameUrl,
+                            size = avatarSize,
+                            userLevel = occLevel,
+                            vipTier = occVip
+                        )
+                    } else {
+                        val decodedImg = remember(img) { resolveLalaImageModel(img) }
+                        val ringBrush = when {
+                            isSpeaking -> Brush.linearGradient(listOf(Color(0xFF34D399), LalaLuxuryColors.GoldBright))
+                            isHostSeat -> Brush.linearGradient(LalaLuxuryColors.GoldGradient)
+                            else -> Brush.linearGradient(listOf(Color(0xFFEC72F8), Color(0xFFA87BFF)))
+                        }
+                        if (decodedImg != null) {
+                            AsyncImage(
+                                model = decodedImg,
+                                contentDescription = seat.occupantName,
+                                modifier = Modifier
+                                    .size(avatarSize)
+                                    .clip(CircleShape)
+                                    .border(1.8.dp, ringBrush, CircleShape),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            LalaAvatarBadge(
+                                name = seat.occupantName ?: "Guest",
+                                size = avatarSize,
+                                highlightGold = isHostSeat
+                            )
+                        }
+                    }
+                    if (seat.muted || seat.hostMuted) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (compact) 13.dp else 16.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444))
+                                .border(1.dp, Color.White, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.MicOff, contentDescription = "Muted", tint = Color.White, modifier = Modifier.size(if (compact) 8.dp else 10.dp))
+                        }
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (isHostSeat) {
+                    Icon(Icons.Default.Home, contentDescription = "Host", tint = Color(0xFFF59E0B), modifier = Modifier.size(if (compact) 9.dp else 11.dp))
+                }
+                Text(
+                    text = seat.occupantName ?: "Guest",
+                    fontSize = if (compact) 8.5.sp else 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (!compact) {
+                Text(
+                    text = "💎 ${seat.giftTotal}",
+                    fontSize = 9.sp,
+                    color = Color(0xFFFDE68A),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(avatarSize)
+                    .clip(CircleShape)
+                    .background(if (seat.locked) Color(0x444C0519) else Color(0x40FFFFFF))
+                    .border(
+                        width = 1.dp,
+                        color = if (seat.locked) Color(0xAAFB7185) else Color(0x55FDE68A),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (seat.locked) Icons.Default.Lock else Icons.Default.Chair,
+                    contentDescription = "Seat ${seat.seatNumber}",
+                    tint = if (seat.locked) Color(0xFFFCA5A5) else Color(0xFFFCD34D),
+                    modifier = Modifier.size(if (compact) 16.dp else 22.dp)
+                )
+            }
+            Text(
+                text = if (seat.locked) "Locked" else "${seat.seatNumber}",
+                fontSize = if (compact) 8.5.sp else 10.5.sp,
+                color = Color.White.copy(alpha = 0.85f),
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+@Composable
+fun PartySetupSeatPreviewGrid(
+    hostName: String,
+    hostAvatarUri: String?,
+    seatMode: String,
+    seatCount: Int,
+    videoSeatCount: Int,
+    modifier: Modifier = Modifier
+) {
+    val safeCount = seatCount.coerceIn(3, 25)
+    val columns = when {
+        seatMode == "video" && safeCount <= 4 -> 2
+        safeCount <= 9 -> 3
+        safeCount <= 16 -> 4
+        else -> 5
+    }
+    val circleSize = when {
+        safeCount <= 6 -> 52.dp
+        safeCount <= 9 -> 46.dp
+        safeCount <= 16 -> 38.dp
+        else -> 30.dp
+    }
+    val indices = (1..safeCount).toList()
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(if (safeCount <= 9) 12.dp else 6.dp)
+    ) {
+        indices.chunked(columns).forEach { rowNums ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                rowNums.forEach { num ->
+                    val isVideoSlot = seatMode == "video" || (seatMode == "voice_video" && num <= videoSeatCount)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (num == 1) {
+                            Box(
+                                modifier = Modifier
+                                    .size(circleSize)
+                                    .clip(if (isVideoSlot) RoundedCornerShape(12.dp) else CircleShape)
+                                    .border(1.8.dp, Brush.linearGradient(LalaLuxuryColors.GoldGradient), if (isVideoSlot) RoundedCornerShape(12.dp) else CircleShape)
+                            ) {
+                                ProfileThumbCircle(hostAvatarUri, hostName, circleSize)
+                            }
+                            Text(
+                                text = hostName,
+                                fontSize = if (safeCount > 16) 8.5.sp else 10.5.sp,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(circleSize)
+                                    .clip(if (isVideoSlot) RoundedCornerShape(12.dp) else CircleShape)
+                                    .background(Color(0x3DFFFFFF))
+                                    .border(
+                                        0.9.dp,
+                                        if (isVideoSlot) Color(0x88EC72F8) else Color(0x55FDE68A),
+                                        if (isVideoSlot) RoundedCornerShape(12.dp) else CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (isVideoSlot) Icons.Default.Videocam else Icons.Default.Chair,
+                                    contentDescription = "Seat $num",
+                                    tint = if (isVideoSlot) Color(0xFFF5D0FE) else Color(0xFFFCD34D),
+                                    modifier = Modifier.size(if (safeCount > 16) 14.dp else 20.dp)
+                                )
+                            }
+                            Text(
+                                text = "$num",
+                                fontSize = if (safeCount > 16) 8.5.sp else 10.sp,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+                repeat(columns - rowNums.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
@@ -462,6 +788,7 @@ fun LiveVoiceEqualizerBars(
 private fun PartySquareSeatTile(
     room: LiveRoom,
     seat: LiveRoomSeat,
+    occupantProfile: PublicProfile? = null,
     isHostSeat: Boolean,
     isVipCrownSeat: Boolean,
     speakingIntensity: Float,
@@ -593,7 +920,7 @@ private fun PartySquareSeatTile(
                     border = BorderStroke(0.5.dp, LalaLuxuryColors.GoldBright.copy(alpha = 0.45f))
                 ) {
                     Text(
-                        text = "🎁 ${seat.giftTotal}",
+                        text = "💎 ${seat.giftTotal}",
                         fontSize = 8.sp,
                         color = LalaLuxuryColors.GoldBright,
                         fontWeight = FontWeight.SemiBold,
@@ -636,29 +963,46 @@ private fun PartySquareSeatTile(
                     accentColor = if (isHostSeat || isVipCrownSeat) LalaLuxuryColors.GoldBright else Color(0xFF34D399)
                 ) {
                     Box(contentAlignment = Alignment.BottomEnd) {
-                        val img = seat.avatarUri ?: if (isHostSeat) room.coverUri else null
-                        val decodedImg = remember(img) { resolveLalaImageModel(img) }
-                        val ringBrush = when {
-                            isSpeaking -> Brush.linearGradient(listOf(Color(0xFF34D399), LalaLuxuryColors.GoldBright))
-                            isHostSeat || isVipCrownSeat -> Brush.linearGradient(LalaLuxuryColors.GoldGradient)
-                            else -> Brush.linearGradient(LalaLuxuryColors.MagentaVioletGradient)
-                        }
-                        if (decodedImg != null) {
-                            AsyncImage(
-                                model = decodedImg,
-                                contentDescription = seat.occupantName,
-                                modifier = Modifier
-                                    .size(avatarSize)
-                                    .clip(CircleShape)
-                                    .border(2.dp, ringBrush, CircleShape),
-                                contentScale = ContentScale.Crop
+                        val img = occupantProfile?.avatarUri?.takeIf { it.isNotBlank() }
+                            ?: seat.avatarUri?.takeIf { it.isNotBlank() }
+                            ?: if (isHostSeat) room.coverUri else null
+                        val equippedFrameId = occupantProfile?.equippedFrameId?.takeIf { it.isNotBlank() }
+                        val occLevel = occupantProfile?.wealthLevel ?: seat.occupantLevel
+                        val occVip = occupantProfile?.vipTier ?: seat.occupantVipTier
+                        if (equippedFrameId != null) {
+                            FramedUserAvatar(
+                                avatarUri = img,
+                                displayName = seat.occupantName ?: occupantProfile?.displayName ?: "Guest",
+                                frameId = equippedFrameId,
+                                frameAssetUrl = occupantProfile?.equippedFrameUrl,
+                                size = avatarSize,
+                                userLevel = occLevel,
+                                vipTier = occVip
                             )
                         } else {
-                            LalaAvatarBadge(
-                                name = seat.occupantName ?: "Guest",
-                                size = avatarSize,
-                                highlightGold = isHostSeat || isVipCrownSeat
-                            )
+                            val decodedImg = remember(img) { resolveLalaImageModel(img) }
+                            val ringBrush = when {
+                                isSpeaking -> Brush.linearGradient(listOf(Color(0xFF34D399), LalaLuxuryColors.GoldBright))
+                                isHostSeat || isVipCrownSeat -> Brush.linearGradient(LalaLuxuryColors.GoldGradient)
+                                else -> Brush.linearGradient(LalaLuxuryColors.MagentaVioletGradient)
+                            }
+                            if (decodedImg != null) {
+                                AsyncImage(
+                                    model = decodedImg,
+                                    contentDescription = seat.occupantName,
+                                    modifier = Modifier
+                                        .size(avatarSize)
+                                        .clip(CircleShape)
+                                        .border(2.dp, ringBrush, CircleShape),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                LalaAvatarBadge(
+                                    name = seat.occupantName ?: "Guest",
+                                    size = avatarSize,
+                                    highlightGold = isHostSeat || isVipCrownSeat
+                                )
+                            }
                         }
                         if (seat.muted || seat.hostMuted) {
                             Box(
@@ -1117,6 +1461,7 @@ fun PkSplitBattleStage(
     onToggleOpponentAudio: () -> Unit,
     onBoostFlower: () -> Unit,
     onOpenGiftSheet: () -> Unit,
+    onOpponentClick: () -> Unit = {},
     zegoState: ZegoSessionUiState = ZegoSessionUiState(),
     onBindZegoLocal: (TextureView) -> Unit = {},
     onUnbindZegoLocal: (TextureView) -> Unit = {},
@@ -1211,7 +1556,8 @@ fun PkSplitBattleStage(
                         .background(Brush.verticalGradient(listOf(Color(0xFF311042), Color(0xFF190A26))))
                 ) {
                     val pkPrimaryRemote = if (!isHost && zegoState.isConfigured) {
-                        zegoState.primaryRemoteVideoStream
+                        zegoState.remoteStreams.firstOrNull { it.userId == room.hostUid }
+                            ?: zegoState.primaryRemoteVideoStream
                     } else {
                         null
                     }
@@ -1315,13 +1661,42 @@ fun PkSplitBattleStage(
                         .background(Brush.verticalGradient(listOf(Color(0xFF0E294B), Color(0xFF0B162C))))
                 ) {
                     val oppName = room.pkOpponentName ?: "Star Rival"
-                    if (!room.pkOpponentAvatar.isNullOrBlank()) {
+                    val oppRemoteStream = if (zegoState.isConfigured) {
+                        val oppUid = room.pkOpponentUid.orEmpty()
+                        zegoState.remoteStreams.firstOrNull { oppUid.isNotBlank() && it.userId == oppUid }
+                            ?: zegoState.remoteStreams.firstOrNull { it.userId != room.hostUid }
+                    } else {
+                        null
+                    }
+                    if (oppRemoteStream != null) {
+                        ZegoRemoteVideoSurface(
+                            streamId = oppRemoteStream.streamId,
+                            onBindRemoteView = onBindZegoRemote,
+                            onUnbindRemoteView = onUnbindZegoRemote,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else if (!room.pkOpponentAvatar.isNullOrBlank()) {
                         AsyncImage(
                             model = resolveLalaImageModel(room.pkOpponentAvatar),
                             contentDescription = oppName,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop
                         )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color(0xAA0B162C),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            Text(
+                                text = "LIVE PK Connecting...",
+                                fontSize = 10.sp,
+                                color = Color(0xFF7DD3FC),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     } else {
                         Column(
                             modifier = Modifier.align(Alignment.Center),
@@ -1350,24 +1725,27 @@ fun PkSplitBattleStage(
                         )
                     }
 
-                    // Opponent Name + Speaker Mute toggle
+                    // Opponent Name (clickable to inspect opponent Profile Card) + Speaker Mute toggle
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .background(Color(0x77000000))
+                            .background(Color(0x88000000))
                             .padding(horizontal = 8.dp, vertical = 5.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = oppName,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
                             color = Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(onClick = onOpponentClick)
+                                .testTag("pk_opponent_name_btn")
                         )
                         Box(
                             modifier = Modifier
@@ -1388,19 +1766,28 @@ fun PkSplitBattleStage(
                 }
             }
 
-            // Centered PK Countdown Pill
+            // Centered PK Countdown Pill (or WIN / LOSE / DRAW Result Banner when timer finishes)
+            val pkFinished = pkRemainingSeconds <= 0
             Surface(
                 shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp),
-                color = Color(0xDD111827),
-                border = BorderStroke(1.dp, Color(0x66FDE68A)),
+                color = if (pkFinished) Color(0xEE7C3AED) else Color(0xDD111827),
+                border = BorderStroke(1.dp, if (pkFinished) Color(0xFFFDE68A) else Color(0x66FDE68A)),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 Text(
-                    text = "PK %02d:%02d".format(mins, secs),
-                    fontSize = 11.sp,
+                    text = if (pkFinished) {
+                        when {
+                            room.pkScoreHost > room.pkScoreOpponent -> "🏆 WIN!"
+                            room.pkScoreHost < room.pkScoreOpponent -> "💔 LOSE"
+                            else -> "🤝 DRAW"
+                        }
+                    } else {
+                        "PK %02d:%02d".format(mins, secs)
+                    },
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color(0xFFFDE68A),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.5.dp)
                 )
             }
         }
@@ -1447,3 +1834,274 @@ fun PkSplitBattleStage(
         }
     }
 }
+
+/**
+ * Renders up to 3 active co-host video participants on the Video Live stage alongside the Host's
+ * full-screen broadcast feed (maximum 4 simultaneous video call participants total).
+ */
+@Composable
+fun FourPersonVideoCallGuestRail(
+    room: LiveRoom,
+    guestSeats: List<LiveRoomSeat>,
+    currentUid: String,
+    isHost: Boolean,
+    hasCameraPerm: Boolean,
+    zegoState: ZegoSessionUiState,
+    onBindZegoLocal: (TextureView) -> Unit,
+    onUnbindZegoLocal: (TextureView) -> Unit,
+    onBindZegoRemote: (String, TextureView) -> Unit,
+    onUnbindZegoRemote: (String, TextureView) -> Unit,
+    onFlipSelfCamera: () -> Unit,
+    onSeatAction: (LiveRoomSeat, String) -> Unit,
+    onSeatClick: (LiveRoomSeat) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visibleGuests = remember(guestSeats) { guestSeats.take(3) }
+    if (visibleGuests.isEmpty()) return
+
+    val totalInCall = 1 + visibleGuests.size
+    Column(
+        modifier = modifier
+            .width(116.dp)
+            .testTag("video_call_4p_guest_rail"),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xCC0F172A),
+            border = BorderStroke(1.dp, LalaLuxuryColors.GoldBright.copy(alpha = 0.7f)),
+            modifier = Modifier.testTag("video_call_participant_count_badge")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF10B981))
+                )
+                Text(
+                    text = "Call $totalInCall/4",
+                    color = Color.White,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        }
+
+        visibleGuests.forEach { seat ->
+            val occUid = seat.occupantUid.orEmpty()
+            val occName = seat.occupantName?.ifBlank { "Guest" } ?: "Guest"
+            val isSelf = occUid == currentUid
+            val isMuted = seat.muted || seat.hostMuted
+            val remoteStream = if (!isSelf) zegoState.remoteStreamForUser(occUid) else null
+            val soundLevel = if (isMuted) 0f else zegoState.soundLevelForUser(occUid)
+            val isSpeaking = soundLevel > 0.06f && !isMuted
+            val borderColor = when {
+                isSpeaking -> Color(0xFF10B981)
+                isSelf -> LalaLuxuryColors.GoldBright
+                else -> Color.White.copy(alpha = 0.28f)
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xE6141028),
+                border = BorderStroke(if (isSpeaking) 2.dp else 1.dp, borderColor),
+                modifier = Modifier
+                    .width(112.dp)
+                    .height(136.dp)
+                    .clickable { onSeatClick(seat) }
+                    .testTag("video_call_guest_tile_${seat.seatNumber}")
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when {
+                        isSelf && seat.videoEnabled && hasCameraPerm && zegoState.isConfigured -> {
+                            ZegoLocalPreviewSurface(
+                                onBindView = onBindZegoLocal,
+                                onUnbindView = onUnbindZegoLocal,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        !isSelf && remoteStream != null && seat.videoEnabled && zegoState.isConfigured -> {
+                            ZegoRemoteVideoSurface(
+                                streamId = remoteStream.streamId,
+                                onBindRemoteView = onBindZegoRemote,
+                                onUnbindRemoteView = onUnbindZegoRemote,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        else -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            listOf(Color(0xFF28154C), Color(0xFF130B29))
+                                        )
+                                    )
+                                    .padding(8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                val avatarModel = resolveLalaImageModel(seat.avatarUri)
+                                if (avatarModel != null) {
+                                    AsyncImage(
+                                        model = avatarModel,
+                                        contentDescription = occName,
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .border(1.5.dp, borderColor, CircleShape),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    LalaAvatarBadge(
+                                        name = occName,
+                                        size = 44.dp,
+                                        highlightGold = isSelf
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = if (!seat.videoEnabled) "Cam Off" else "Connecting...",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 9.5.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    // Top controls: Host can Mute/Remove any guest; Guest can Leave quickly
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isHost && !isSelf) {
+                            VideoCallMiniControlDot(
+                                icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                contentDescription = if (isMuted) "Unmute $occName" else "Mute $occName",
+                                containerColor = if (isMuted) Color(0xCCEF4444) else Color(0xAA0F172A),
+                                testTagName = "video_call_host_mute_${seat.seatNumber}",
+                                onClick = { onSeatAction(seat, "host_mute") }
+                            )
+                            VideoCallMiniControlDot(
+                                icon = Icons.Default.Close,
+                                contentDescription = "Remove $occName from call",
+                                containerColor = Color(0xCCDC2626),
+                                testTagName = "video_call_host_remove_${seat.seatNumber}",
+                                onClick = { onSeatAction(seat, "kick") }
+                            )
+                        } else if (isSelf) {
+                            VideoCallMiniControlDot(
+                                icon = Icons.Default.CallEnd,
+                                contentDescription = "Leave video call",
+                                containerColor = Color(0xCCDC2626),
+                                testTagName = "video_call_self_leave",
+                                onClick = { onSeatAction(seat, "leave") }
+                            )
+                        }
+                    }
+
+                    // Bottom bar: Name + self quick Cam/Flip/Mic buttons
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, Color(0xD90A0818))
+                                )
+                            )
+                            .padding(horizontal = 5.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (isSelf) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                VideoCallMiniControlDot(
+                                    icon = if (seat.videoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                                    contentDescription = if (seat.videoEnabled) "Turn camera off" else "Turn camera on",
+                                    containerColor = if (seat.videoEnabled) Color(0xAA0F172A) else Color(0xCCEF4444),
+                                    testTagName = "video_call_self_cam_toggle",
+                                    onClick = { onSeatAction(seat, "video") }
+                                )
+                                VideoCallMiniControlDot(
+                                    icon = Icons.Default.Cameraswitch,
+                                    contentDescription = "Switch camera",
+                                    containerColor = Color(0xAA0F172A),
+                                    testTagName = "video_call_self_flip_cam",
+                                    onClick = onFlipSelfCamera
+                                )
+                                VideoCallMiniControlDot(
+                                    icon = if (isMuted) Icons.Default.MicOff else Icons.Default.Mic,
+                                    contentDescription = if (isMuted) "Unmute microphone" else "Mute microphone",
+                                    containerColor = if (isMuted) Color(0xCCEF4444) else Color(0xAA0F172A),
+                                    testTagName = "video_call_self_mic_toggle",
+                                    onClick = { onSeatAction(seat, "mute") }
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            if (isMuted) {
+                                Icon(
+                                    imageVector = Icons.Default.MicOff,
+                                    contentDescription = "Muted",
+                                    tint = Color(0xFFFCA5A5),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isSelf) "$occName (You)" else occName,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoCallMiniControlDot(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    containerColor: Color,
+    testTagName: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(containerColor)
+            .clickable(onClick = onClick)
+            .testTag(testTagName),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
+

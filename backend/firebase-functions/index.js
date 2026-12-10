@@ -24,6 +24,7 @@ const {
   computeSellerInventoryAdjustment,
   computeSellerToCustomerCoinTransfer,
   computeGiftAndDiamondSettlement,
+  resolveAuthoritativeGiftCatalogPrice,
   applyBadgeOrFrameMutation,
   computeHostDiamondWithdrawalDecision,
   generatePrefixedVirtualItemId,
@@ -43,6 +44,10 @@ const {
   buildCallPushPayload,
   buildGiftPushPayload,
   buildHostLivePushPayload,
+  buildFollowerPushPayload,
+  buildSeatInvitePushPayload,
+  buildVipPushPayload,
+  buildAdminAnnouncementPushPayload,
   buildSystemPushPayload,
   buildFcmMulticastMessage,
   chunkTokens,
@@ -55,6 +60,25 @@ const {
   computeWithdrawalQuote,
   validateReferralEligibility,
 } = require("./policy.logic");
+const {
+  COIN_CARD_PACKAGES,
+  findCoinCardPackage,
+  verifyStripeWebhookSignature,
+  evaluateCardPaymentCredit,
+} = require("./cardPayments.logic");
+
+const {
+  isVerifiedOwnerToken,
+  evaluateAccountFinancialRestriction,
+  extractWalletSnapshot,
+  computeFreezePlan,
+  computeUnfreezePlan,
+  computeRecoveryPlan,
+  computeRecoveredTransferPlan,
+  computeOwnerAssetGenerationPlan,
+  detectSuspiciousTransactions,
+  buildOwnerFinancialAuditRecord,
+} = require("./financialSecurity.logic");
 
 admin.initializeApp();
 
@@ -69,6 +93,30 @@ function requireCeo(request) {
     throw new HttpsError("permission-denied", "Verified CEO authorization required.");
   }
   return request.auth.uid;
+}
+
+function requireVerifiedOwner(request) {
+  if (!request.auth || !isVerifiedOwnerToken(request.auth.token)) {
+    throw new HttpsError(
+      "permission-denied",
+      "Verified LALA LIVE Owner authorization is strictly required for this financial security operation."
+    );
+  }
+  return {
+    uid: request.auth.uid,
+    email: String(request.auth.token.email || ""),
+    name: String(request.auth.token.name || "LALA LIVE Owner").slice(0, 60),
+  };
+}
+
+function assertNotFinanciallyRestricted(userData, operationType, opts = {}) {
+  const verdict = evaluateAccountFinancialRestriction(userData, operationType, opts);
+  if (!verdict.allowed) {
+    throw new HttpsError("failed-precondition", verdict.reason, {
+      code: verdict.code,
+      freezeMode: verdict.mode,
+    });
+  }
 }
 
 /**
@@ -740,6 +788,8 @@ exports.sendDirectCoins = onCall({ region: "asia-southeast1" }, async (request) 
     if (!senderSnap.exists || !receiverSnap.exists) {
       throw new HttpsError("not-found", "Sender or receiver account not found");
     }
+    assertNotFinanciallyRestricted(senderSnap.data(), "coin_transfer");
+    assertNotFinanciallyRestricted(receiverSnap.data(), "coin_receive");
     const senderCoins = Number(senderSnap.get("coinsBalance")) || 0;
     if (senderCoins < safeCoins) {
       throw new HttpsError("failed-precondition", "Insufficient coin balance");
@@ -1602,6 +1652,7 @@ exports.adminAdjustUserCoins = onCall({ region: "asia-southeast1" }, async (requ
     if (!userSnap.exists) throw new HttpsError("not-found", "Target user not found");
 
     const user = userSnap.data();
+    assertNotFinanciallyRestricted(user, "owner_wallet_op", { isVerifiedOwner: actor.isCeo === true });
     const calc = computeAdminCoinAdjustment({
       currentCoinsBalance: user.coinsBalance,
       amountCoins,
@@ -1733,9 +1784,10 @@ exports.transferCoinsFromSeller = onCall({ region: "asia-southeast1" }, async (r
   const immutableAuditRef = db.collection("admin_audit_logs").doc(`aal_${txId}`);
 
   const outcome = await db.runTransaction(async (tx) => {
-    const [existingTx, sellerSnap, recipientSnap] = await Promise.all([
+    const [existingTx, sellerSnap, sellerUserSnap, recipientSnap] = await Promise.all([
       tx.get(rechargeRef),
       tx.get(sellerRef),
+      tx.get(db.collection("users").doc(sellerUid)),
       tx.get(recipientRef),
     ]);
     if (existingTx.exists) {
@@ -1743,6 +1795,10 @@ exports.transferCoinsFromSeller = onCall({ region: "asia-southeast1" }, async (r
     }
     if (!sellerSnap.exists) throw new HttpsError("permission-denied", "Active Coin Seller account required");
     if (!recipientSnap.exists) throw new HttpsError("not-found", "Recipient user not found");
+    if (sellerUserSnap.exists) {
+      assertNotFinanciallyRestricted(sellerUserSnap.data(), "seller_transfer");
+    }
+    assertNotFinanciallyRestricted(recipientSnap.data(), "coin_receive");
 
     const sellerRaw = sellerSnap.data();
     const seller = {
@@ -1976,19 +2032,19 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
   const senderUid = await requireActiveAccount(request);
   const {
     receiverUid,
-    giftId = "gift_custom",
-    giftName = "Gift",
-    giftEmoji = "🎁",
-    unitPriceCoins = 0,
+    giftId = "",
     quantity = 1,
     roomId = "",
     idempotencyKey,
   } = request.data || {};
 
   if (!receiverUid) throw new HttpsError("invalid-argument", "receiverUid is required");
-  const qty = Math.max(1, Math.min(999, Math.floor(Number(quantity) || 1)));
-  const unitPrice = Math.max(1, Math.floor(Number(unitPriceCoins) || 0));
-  const coinsSpent = unitPrice * qty;
+  if (!giftId || !String(giftId).trim()) throw new HttpsError("invalid-argument", "giftId is required");
+  const qty = Math.floor(Number(quantity));
+  if (!Number.isFinite(qty) || qty < 1 || qty > 999) {
+    throw new HttpsError("invalid-argument", "quantity must be between 1 and 999");
+  }
+  const cleanGiftId = String(giftId).trim();
   const cleanKey = String(idempotencyKey || `${senderUid}_${receiverUid}_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, "");
   const txId = `gtx_${cleanKey}`;
 
@@ -1996,28 +2052,46 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
   const receiverRef = db.collection("users").doc(String(receiverUid));
   const receiverPubRef = db.collection("publicProfiles").doc(String(receiverUid));
   const settingsRef = db.collection("appSettings").doc("global");
+  const giftCatalogRef = db.collection("giftCatalog").doc(cleanGiftId);
   const giftTxRef = db.collection("giftTransactions").doc(txId);
   const diamondLedgerRef = db.collection("diamondLedger").doc(txId);
   const processedRef = db.collection("giftDiamondProcessed").doc(txId);
+  const platformFinanceRef = db.collection("platformFinance").doc("summary");
+  const senderWalletTxRef = senderRef.collection("walletTransactions").doc(`wt_${txId}`);
+  const receiverWalletTxRef = receiverRef.collection("walletTransactions").doc(`wr_${txId}`);
 
   const outcome = await db.runTransaction(async (tx) => {
-    const [procSnap, senderSnap, receiverSnap, settingsSnap] = await Promise.all([
+    const [procSnap, giftTxSnap, senderSnap, receiverSnap, settingsSnap, catalogSnap] = await Promise.all([
       tx.get(processedRef),
+      tx.get(giftTxRef),
       tx.get(senderRef),
       tx.get(receiverRef),
       tx.get(settingsRef),
+      tx.get(giftCatalogRef),
     ]);
-    if (procSnap.exists) {
-      return { duplicate: true, txId, ...procSnap.data() };
+    if (procSnap.exists || giftTxSnap.exists) {
+      return { duplicate: true, txId, ...(procSnap.exists ? procSnap.data() : {}) };
     }
     if (!senderSnap.exists) throw new HttpsError("not-found", "Sender account not found");
     if (!receiverSnap.exists) throw new HttpsError("not-found", "Receiver account not found");
 
+    const catalogItem = catalogSnap.exists ? catalogSnap.data() : null;
+    const priceCheck = resolveAuthoritativeGiftCatalogPrice({
+      giftId: cleanGiftId,
+      quantity: qty,
+      catalogDoc: catalogItem,
+    });
+    if (!priceCheck.ok) {
+      throw new HttpsError("failed-precondition", `Gift price check rejected: ${priceCheck.reason}`);
+    }
+
     const sender = senderSnap.data();
     const receiver = receiverSnap.data();
+    assertNotFinanciallyRestricted(sender, "gift_send");
+    assertNotFinanciallyRestricted(receiver, "coin_receive");
     const settings = settingsSnap.exists ? settingsSnap.data() : {};
-    const receiverPct = Number(settings.receiverRewardPercent) || 70;
-    const platformPct = Number(settings.platformSharePercent) || 30;
+    const receiverPct = Math.max(1, Math.min(99, Math.floor(Number(settings.receiverRewardPercent) || 70)));
+    const platformPct = 100 - receiverPct;
     const agencyUid = String(receiver.agencyId || "").trim();
 
     const calc = computeGiftAndDiamondSettlement({
@@ -2030,28 +2104,31 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
           ? receiver.withdrawalDiamonds
           : receiver.rewardPointsBalance || 0,
       receiverRewardPoints: receiver.rewardPointsBalance || 0,
-      coinsSpent,
+      coinsSpent: priceCheck.coinsSpent,
       receiverRewardPercent: receiverPct,
       platformSharePercent: platformPct,
-      agencyActive: Boolean(agencyUid),
-      agencyCommissionPercent: Number(settings.agencyCommissionPercent) || 0,
+      agencyActive: false,
+      agencyCommissionPercent: 0,
     });
     if (!calc.ok) {
       throw new HttpsError("failed-precondition", `Gift send rejected: ${calc.reason}`);
     }
 
     const nowMs = Date.now();
+    const senderName = String(sender.displayName || "User").slice(0, 60);
+    const receiverName = String(receiver.displayName || "Host").slice(0, 60);
+
     tx.update(senderRef, {
       coinsBalance: calc.senderCoinsAfter,
-      totalCoinsSpent: FieldValue.increment(coinsSpent),
-      sentGiftsCount: FieldValue.increment(qty),
+      totalCoinsSpent: FieldValue.increment(priceCheck.coinsSpent),
+      sentGiftsCount: FieldValue.increment(priceCheck.quantity),
       updatedAt: FieldValue.serverTimestamp(),
     });
     tx.update(receiverRef, {
       withdrawalDiamonds: calc.receiverWithdrawalDiamondsAfter,
       rewardPointsBalance: calc.receiverRewardPointsAfter,
       totalEarnedDiamonds: FieldValue.increment(calc.diamondsAwarded),
-      receivedGiftsCount: FieldValue.increment(qty),
+      receivedGiftsCount: FieldValue.increment(priceCheck.quantity),
       lastGiftDiamondTxId: txId,
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -2059,26 +2136,27 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
       receiverPubRef,
       {
         rewardPointsTotal: FieldValue.increment(calc.diamondsAwarded),
-        receivedGiftsCount: FieldValue.increment(qty),
+        receivedGiftsCount: FieldValue.increment(priceCheck.quantity),
         updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true }
     );
     tx.set(giftTxRef, {
       senderUid,
-      senderName: String(sender.displayName || "User").slice(0, 60),
+      senderName,
       receiverUid: String(receiverUid),
-      receiverName: String(receiver.displayName || "Host").slice(0, 60),
+      receiverName,
       roomId: String(roomId || ""),
-      giftId: String(giftId),
-      giftName: String(giftName).slice(0, 60),
-      giftEmoji: String(giftEmoji).slice(0, 12),
-      quantity: qty,
-      coinsSpent,
+      giftId: priceCheck.giftId,
+      giftName: priceCheck.giftName,
+      giftCategory: priceCheck.giftCategory,
+      giftEmoji: priceCheck.giftEmoji,
+      quantity: priceCheck.quantity,
+      coinsSpent: priceCheck.coinsSpent,
       receiverRewardPoints: calc.diamondsAwarded,
       diamondsAwarded: calc.diamondsAwarded,
       platformShareCoins: calc.platformShareCoins,
-      agencyCommissionCoins: calc.agencyCommissionCoins,
+      agencyCommissionCoins: 0,
       agencyUid,
       status: "completed",
       createdAtMillis: nowMs,
@@ -2088,15 +2166,15 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
       id: txId,
       giftTxId: txId,
       hostUid: String(receiverUid),
-      hostName: String(receiver.displayName || "Host").slice(0, 60),
+      hostName: receiverName,
       senderUid,
-      senderName: String(sender.displayName || "User").slice(0, 60),
+      senderName,
       roomId: String(roomId || ""),
-      giftId: String(giftId),
-      giftName: String(giftName).slice(0, 60),
-      giftEmoji: String(giftEmoji).slice(0, 12),
-      quantity: qty,
-      coinsSpent,
+      giftId: priceCheck.giftId,
+      giftName: priceCheck.giftName,
+      giftEmoji: priceCheck.giftEmoji,
+      quantity: priceCheck.quantity,
+      coinsSpent: priceCheck.coinsSpent,
       diamondsAwarded: calc.diamondsAwarded,
       receiverRewardPercent: calc.receiverRewardPercent,
       platformShareCoins: calc.platformShareCoins,
@@ -2105,10 +2183,47 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
       createdAtMillis: nowMs,
       createdAt: FieldValue.serverTimestamp(),
     });
+    tx.set(senderWalletTxRef, {
+      userId: senderUid,
+      type: "gift_sent",
+      direction: "expense",
+      title: `Sent ${priceCheck.giftName} x${priceCheck.quantity} to ${receiverName}`.slice(0, 120),
+      accountType: "Coins account",
+      targetId: String(receiverUid).slice(0, 64),
+      amount: priceCheck.coinsSpent,
+      balanceAfter: calc.senderCoinsAfter,
+      status: "completed",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(receiverWalletTxRef, {
+      userId: String(receiverUid),
+      type: "gift_received",
+      direction: "gain",
+      title: `Received ${priceCheck.giftName} x${priceCheck.quantity} from ${senderName} (${calc.receiverRewardPercent}%)`.slice(0, 120),
+      accountType: "Reward Wallet",
+      targetId: senderUid.slice(0, 64),
+      amount: calc.diamondsAwarded,
+      balanceAfter: calc.receiverWithdrawalDiamondsAfter,
+      status: "completed",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(
+      platformFinanceRef,
+      {
+        totalCoinsSpent: FieldValue.increment(priceCheck.coinsSpent),
+        totalReceiverRewards: FieldValue.increment(calc.diamondsAwarded),
+        totalPlatformRevenue: FieldValue.increment(calc.platformShareCoins),
+        totalAgencyCommissions: FieldValue.increment(0),
+        totalGiftCount: FieldValue.increment(priceCheck.quantity),
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
     tx.set(processedRef, {
       txId,
       hostUid: String(receiverUid),
       diamondsAwarded: calc.diamondsAwarded,
+      platformShareCoins: calc.platformShareCoins,
       source: "sendGiftAtomic",
       processedAtMillis: nowMs,
       processedAt: FieldValue.serverTimestamp(),
@@ -2118,23 +2233,23 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
       buildEconomyLedgerEntry({
         txId,
         senderUid,
-        senderName: String(sender.displayName || "User"),
+        senderName,
         receiverUid: String(receiverUid),
-        receiverName: String(receiver.displayName || "Host"),
+        receiverName,
         transactionType: String(request.data?.sourceType || "live_gift"),
-        coinAmount: coinsSpent,
+        coinAmount: priceCheck.coinsSpent,
         diamondAmount: calc.diamondsAwarded,
         platformShareCoins: calc.platformShareCoins,
-        agencyCommissionCoins: calc.agencyCommissionCoins,
-        giftId: String(giftId),
-        giftName: String(giftName),
-        giftQuantity: qty,
+        agencyCommissionCoins: 0,
+        giftId: priceCheck.giftId,
+        giftName: priceCheck.giftName,
+        giftQuantity: priceCheck.quantity,
         roomId: String(roomId || ""),
         previousBalance: calc.senderCoinsBefore,
         newBalance: calc.senderCoinsAfter,
         currency: "MIXED",
         status: "completed",
-        note: `${qty}x ${giftName} -> +${calc.diamondsAwarded} diamonds`,
+        note: `${priceCheck.quantity}x ${priceCheck.giftName} -> +${calc.diamondsAwarded} diamonds (${calc.receiverRewardPercent}%/${calc.platformSharePercent}%)`,
         createdAtMillis: nowMs,
         serverTimestampValue: FieldValue.serverTimestamp(),
       })
@@ -2142,9 +2257,10 @@ exports.sendGiftAtomic = onCall({ region: "asia-southeast1" }, async (request) =
     return {
       duplicate: false,
       txId,
-      coinsSpent,
+      coinsSpent: priceCheck.coinsSpent,
       senderCoinsAfter: calc.senderCoinsAfter,
       diamondsAwarded: calc.diamondsAwarded,
+      platformShareCoins: calc.platformShareCoins,
       receiverWithdrawalDiamondsAfter: calc.receiverWithdrawalDiamondsAfter,
     };
   });
@@ -2264,6 +2380,7 @@ exports.submitHostDiamondWithdrawal = onCall({ region: "asia-southeast1" }, asyn
     const [userSnap, settingsSnap] = await Promise.all([tx.get(userRef), tx.get(settingsRef)]);
     if (!userSnap.exists) throw new HttpsError("not-found", "User account not found");
     const u = userSnap.data();
+    assertNotFinanciallyRestricted(u, "diamond_withdraw");
     const minWd = Number(settingsSnap.exists ? settingsSnap.data().minWithdrawalPoints : 1000) || 1000;
     const avail = Math.max(
       0,
@@ -2454,6 +2571,7 @@ exports.purchaseVirtualItemAtomic = onCall({ region: "asia-southeast1" }, async 
 
     const item = itemSnap.data();
     const user = userSnap.data();
+    assertNotFinanciallyRestricted(user, "store_purchase");
     const nowMs = Date.now();
     const calc = computeVirtualStorePurchase({
       item,
@@ -2806,6 +2924,10 @@ exports.ensureUserProfileScalable = onCall(SCALABLE_V2_OPTS, async (request) => 
 exports.getActiveBannersFeed = onRequest(
   { ...SCALABLE_V2_OPTS, cors: true },
   async (req, res) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.status(405).json({ ok: false, error: "method_not_allowed" });
+      return;
+    }
     try {
       const placement = String(req.query.placement || "all").trim().toLowerCase();
       const audience = String(req.query.audience || "all").trim().toLowerCase();
@@ -3425,10 +3547,38 @@ exports.ceoUpdateStaffRolePermissions = onCall(SCALABLE_V2_OPTS, async (request)
     const [userSnap, staffSnap] = await Promise.all([tx.get(userRef), tx.get(staffRef)]);
     if (!userSnap.exists) throw new HttpsError("not-found", "Target user not found.");
     const u = userSnap.data();
-    const safeRole = ["admin", "sub_admin", "bd_manager", "user"].includes(String(role).toLowerCase())
+    const allowedRoles = [
+      "admin",
+      "sub_admin",
+      "bd_manager",
+      "moderator",
+      "finance_manager",
+      "agency_manager",
+      "support",
+      "user",
+    ];
+    const safeRole = allowedRoles.includes(String(role).toLowerCase())
       ? String(role).toLowerCase()
       : "admin";
     const enabledCount = Object.values(normalizedPerms).filter(Boolean).length;
+    const finalActive = Boolean(active) && safeRole !== "user" && enabledCount > 0;
+
+    // Mirror both canonical 14-toggle keys AND legacy Firestore Rules aliases so every rule enforces cleanly
+    const ruleCompatibleAliases = {
+      permAgencyManagement: Boolean(normalizedPerms.permHostAgencyManagement || normalizedPerms.permAgentManagement),
+      permHostManagement: Boolean(normalizedPerms.permHostAgencyManagement),
+      permLiveRoomManagement: Boolean(normalizedPerms.permUserManagement || normalizedPerms.permBannerManagement),
+      permModeration: Boolean(normalizedPerms.permUserManagement || normalizedPerms.permFaceVerification),
+      permLiveBoost: Boolean(normalizedPerms.permBannerManagement),
+      permRewardsManagement: Boolean(normalizedPerms.permCommissionManagement || normalizedPerms.permGiftManagement),
+      permReports: Boolean(normalizedPerms.permReportsAnalytics || normalizedPerms.permAuditLogs),
+      permAdminCreation: false,
+      permPermissionManagement: false,
+      displayName: String(u.displayName || "Staff").slice(0, 60),
+      email: String(u.email || "").slice(0, 120),
+      coinAdjustLimit: normalizedPerms.permCoinManagement ? 10000000 : 0,
+      assignedByUid: ceoUid,
+    };
 
     tx.set(
       staffRef,
@@ -3438,34 +3588,37 @@ exports.ceoUpdateStaffRolePermissions = onCall(SCALABLE_V2_OPTS, async (request)
         userEmail: String(u.email || ""),
         lalaId: String(u.lalaId || ""),
         roleTitle: String(roleTitle || "Admin Manager").trim().slice(0, 60),
-        role: active ? safeRole : "user",
-        active: Boolean(active),
+        role: finalActive ? safeRole : "user",
+        active: finalActive,
         ...normalizedPerms,
+        ...ruleCompatibleAliases,
         updatedByUid: ceoUid,
         updatedAtMillis: nowMs,
+        createdAt: staffSnap.exists && staffSnap.data().createdAt ? staffSnap.data().createdAt : FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true }
     );
     tx.update(userRef, {
-      role: active ? safeRole : "user",
+      role: finalActive ? safeRole : "user",
       updatedAt: FieldValue.serverTimestamp(),
     });
-    tx.set(
-      db.collection("admin_audit_logs").doc(`aal_rbac_${cleanTarget}_${nowMs}`),
-      buildAdminAuditPayload({
-        adminUid: ceoUid,
-        adminName: "CEO",
-        adminRole: "ceo",
-        actionType: "staff_rbac_update",
-        affectedUserId: cleanTarget,
-        targetResourceId: cleanTarget,
-        financialOperation: false,
-        previousValue: staffSnap.exists ? `active=${Boolean(staffSnap.data().active)}` : "none",
-        newValue: `active=${Boolean(active)}, role=${safeRole}, enabledPerms=${enabledCount}`,
-        summary: `Updated staff RBAC for ${u.displayName || cleanTarget} (${enabledCount}/14 permissions, active=${Boolean(active)})`,
-      })
-    );
+    const auditPayload = buildAdminAuditPayload({
+      adminUid: ceoUid,
+      adminName: "CEO",
+      adminRole: "ceo",
+      actionType: "staff_rbac_update",
+      affectedUserId: cleanTarget,
+      targetResourceId: cleanTarget,
+      financialOperation: false,
+      previousValue: staffSnap.exists ? `active=${Boolean(staffSnap.data().active)}` : "none",
+      newValue: `active=${finalActive}, role=${finalActive ? safeRole : "user"}, enabledPerms=${enabledCount}`,
+      summary: finalActive
+        ? `Granted ${roleTitle || safeRole} access to ${u.displayName || cleanTarget} (${enabledCount}/14 permissions)`
+        : `Revoked staff access for ${u.displayName || cleanTarget}`,
+    });
+    tx.set(db.collection("admin_audit_logs").doc(`aal_rbac_${cleanTarget}_${nowMs}`), auditPayload);
+    tx.set(db.collection("permission_audit_logs").doc(`pal_${cleanTarget}_${nowMs}`), auditPayload);
   });
 
   return { ok: true, targetUid: cleanTarget, active: Boolean(active), permissions: normalizedPerms };
@@ -3788,7 +3941,10 @@ exports.pushOnDirectMessageCreated = onDocumentCreated(
     const snap = event.data;
     if (!snap) return;
     const msg = snap.data() || {};
+    const msgType = String(msg.msgType || "text").trim().toLowerCase();
+    if (msgType === "system" || msgType === "system_message" || msgType === "system_notice") return;
     const senderUid = String(msg.senderUid || "").trim();
+    if (!senderUid || senderUid === "system") return;
     const participants = Array.isArray(msg.participantUids) ? msg.participantUids : [];
     const recipients = participants.filter((uid) => String(uid || "").trim() && uid !== senderUid);
     if (recipients.length === 0) return;
@@ -3916,6 +4072,109 @@ exports.pushOnUserNotificationCreated = onDocumentCreated(
   }
 );
 
+/**
+ * FCM 6: New Follower Push Notification
+ */
+exports.pushOnFollowCreated = onDocumentCreated(
+  {
+    document: "follows/{edgeId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const follow = snap.data() || {};
+    const targetUid = String(follow.targetUid || "").trim();
+    const followerUid = String(follow.followerUid || "").trim();
+    if (!targetUid || targetUid === followerUid) return;
+
+    const payload = buildFollowerPushPayload({
+      edgeId: event.params.edgeId,
+      follow,
+    });
+    await dispatchFcmToUsers([targetUid], payload);
+  }
+);
+
+/**
+ * FCM 7: Audio Room Seat Invitation Push Notification
+ */
+exports.pushOnSeatInvitationCreated = onDocumentCreated(
+  {
+    document: "liveRooms/{roomId}/seatInvitations/{inviteId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const invite = snap.data() || {};
+    const targetUid = String(invite.targetUid || "").trim();
+    const hostUid = String(invite.hostUid || "").trim();
+    if (!targetUid || targetUid === hostUid || String(invite.status || "pending") !== "pending") return;
+
+    const payload = buildSeatInvitePushPayload({
+      roomId: event.params.roomId,
+      inviteId: event.params.inviteId,
+      invite,
+    });
+    await dispatchFcmToUsers([targetUid], payload);
+  }
+);
+
+/**
+ * FCM 8: VIP Membership Activation / Update Push Notification
+ */
+exports.pushOnVipMembershipWritten = onDocumentCreated(
+  {
+    document: "vipHistory/{histId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const hist = snap.data() || {};
+    const userId = String(hist.userId || "").trim();
+    if (!userId) return;
+
+    const payload = buildVipPushPayload({
+      userId,
+      membership: { tier: hist.tier || 0, tierName: `VIP ${hist.tier || 0}` },
+    });
+    await dispatchFcmToUsers([userId], payload);
+  }
+);
+
+/**
+ * FCM 9: Official Admin Announcement Broadcast Push Notification
+ */
+exports.pushOnOfficialAnnouncementCreated = onDocumentCreated(
+  {
+    document: "officialAnnouncements/{annId}",
+    database: DATABASE_ID,
+    region: "asia-southeast1",
+  },
+  async (event) => {
+    const snap = event.data;
+    if (!snap) return;
+    const ann = snap.data() || {};
+    if (ann.active === false) return;
+
+    const usersSnap = await db.collection("users").limit(2000).get().catch(() => null);
+    if (!usersSnap || usersSnap.empty) return;
+    const targetUids = usersSnap.docs.map((d) => d.id).filter(Boolean);
+    if (targetUids.length === 0) return;
+
+    const payload = buildAdminAnnouncementPushPayload({
+      annId: event.params.annId,
+      announcement: ann,
+    });
+    await dispatchFcmToUsers(targetUids, payload);
+  }
+);
+
 // ============================================================================
 // LALA LIVE COMPLETE PLATFORM POLICY SYSTEM — SERVER-AUTHORITATIVE CALLABLES
 // ============================================================================
@@ -4021,6 +4280,7 @@ exports.executeTieredGemExchange = onCall(
       const userSnap = await tx.get(userRef);
       if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
       const u = userSnap.data() || {};
+      assertNotFinanciallyRestricted(u, "coin_exchange");
       const currentGems = Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0);
       if (currentGems < quote.gemsSpent) {
         throw new HttpsError("failed-precondition", "Insufficient available gems for exchange.");
@@ -4102,6 +4362,7 @@ exports.submitPolicyWithdrawal = onCall(
       const userSnap = await tx.get(userRef);
       if (!userSnap.exists) throw new HttpsError("not-found", "User profile not found.");
       const u = userSnap.data() || {};
+      assertNotFinanciallyRestricted(u, "diamond_withdraw");
       const currentGems = Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0);
       const currentPending = Number(u.pendingWithdrawalDiamonds || 0);
       if (currentGems < quote.gemsRequested) {
@@ -4398,6 +4659,1610 @@ exports.claimYesterdayLeaderboardReward = onCall(
     return { ok: true, claimId, rewardGems };
   }
 );
+
+// ============================================================================
+// CARD PAYMENT GATEWAY (STRIPE CHECKOUT — SERVER-VERIFIED & IDEMPOTENT)
+// ============================================================================
+
+async function creditVerifiedCardOrderAtomically({
+  orderId,
+  stripeSessionId,
+  stripePaymentIntentId = "",
+  stripePaymentStatus,
+  amountTotalCents,
+  source = "verify_call",
+}) {
+  const orderRef = db.collection("card_payment_orders").doc(orderId);
+  const now = Date.now();
+
+  return db.runTransaction(async (tx) => {
+    const orderSnap = await tx.get(orderRef);
+    if (!orderSnap.exists) {
+      return { ok: false, credited: false, duplicate: false, reason: "order_not_found" };
+    }
+    const orderData = orderSnap.data() || {};
+    const decision = evaluateCardPaymentCredit(orderData, stripePaymentStatus, amountTotalCents);
+    if (decision.duplicate) {
+      return {
+        ok: true,
+        credited: true,
+        duplicate: true,
+        orderId,
+        totalCoins: decision.totalCoins,
+        status: "credited",
+      };
+    }
+    if (!decision.shouldCredit) {
+      if (String(stripePaymentStatus || "").toLowerCase() === "expired") {
+        tx.update(orderRef, {
+          status: "expired",
+          updatedAtMillis: now,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+      return {
+        ok: false,
+        credited: false,
+        duplicate: false,
+        orderId,
+        status: orderData.status || "pending",
+        reason: decision.reason,
+      };
+    }
+
+    const userId = String(orderData.userId || "");
+    if (!userId) {
+      return { ok: false, credited: false, duplicate: false, reason: "missing_order_user" };
+    }
+    const userRef = db.collection("users").doc(userId);
+    const userSnap = await tx.get(userRef);
+    if (!userSnap.exists) {
+      return { ok: false, credited: false, duplicate: false, reason: "user_not_found" };
+    }
+
+    const currentCoins = Number(userSnap.get("coinsBalance") || 0);
+    const nextCoins = currentCoins + decision.totalCoins;
+    const displayName = String(userSnap.get("displayName") || "Lala User");
+    const walletTxRef = userRef.collection("walletTransactions").doc(`card_${orderId}`);
+    const economyRef = db.collection("coinEconomyLedger").doc(`card_${orderId}`);
+    const auditRef = db.collection("auditLogs").doc(`card_${orderId}`);
+
+    tx.update(userRef, {
+      coinsBalance: nextCoins,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.update(orderRef, {
+      status: "credited",
+      stripeSessionId: String(stripeSessionId || orderData.stripeSessionId || ""),
+      stripePaymentIntentId: String(stripePaymentIntentId || ""),
+      stripePaymentStatus: String(stripePaymentStatus || "paid"),
+      paidAmountCents: decision.paidCents,
+      creditedSource: source,
+      creditedAtMillis: now,
+      updatedAtMillis: now,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(walletTxRef, {
+      id: `card_${orderId}`,
+      userId,
+      type: "coin_topup",
+      direction: "gain",
+      title: `Card Top-Up (${orderData.packageTitle || "Coins"} • ${orderData.displayPrice || ""})`,
+      accountType: "Coins account",
+      targetId: orderId,
+      amount: decision.totalCoins,
+      balanceAfter: nextCoins,
+      status: "completed",
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    tx.set(
+      economyRef,
+      buildEconomyLedgerEntry({
+        txId: `card_${orderId}`,
+        senderUid: "stripe_card_gateway",
+        senderName: "Card Payment Gateway",
+        receiverUid: userId,
+        receiverName: displayName,
+        transactionType: "card_coin_topup",
+        coinAmount: decision.totalCoins,
+        previousBalance: currentCoins,
+        newBalance: nextCoins,
+        currency: "COINS",
+        status: "completed",
+        note: `Verified Stripe Checkout ${orderId} (${orderData.displayPrice || ""})`,
+        createdAtMillis: now,
+        serverTimestampValue: FieldValue.serverTimestamp(),
+      })
+    );
+    tx.set(auditRef, {
+      actorUid: userId,
+      actorName: displayName,
+      actorRole: "user",
+      actionType: "card_coin_topup_credited",
+      targetCollection: "card_payment_orders",
+      targetId: orderId,
+      details: `Credited ${decision.totalCoins} coins for verified card order ${orderId} (${orderData.displayPrice || ""}) via ${source}`,
+      createdAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      ok: true,
+      credited: true,
+      duplicate: false,
+      orderId,
+      totalCoins: decision.totalCoins,
+      newCoinsBalance: nextCoins,
+      status: "credited",
+    };
+  });
+}
+
+/**
+ * CARD PAYMENT 1: Create a server-verified Stripe Checkout Session for Coin Top-Up.
+ * Never trusts client price or coin amounts — always resolves from COIN_CARD_PACKAGES.
+ */
+exports.createStripeCoinCheckoutSession = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const uid = await requireActiveAccount(request);
+    const packageId = String((request.data && request.data.packageId) || "").trim();
+    const pkg = findCoinCardPackage(packageId);
+    if (!pkg) {
+      throw new HttpsError("invalid-argument", "Invalid coin package selected.");
+    }
+
+    const stripeSecretKey = String(process.env.STRIPE_SECRET_KEY || "").trim();
+    if (!stripeSecretKey) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Card payment gateway is not yet configured. Set STRIPE_SECRET_KEY in Firebase Cloud Functions environment."
+      );
+    }
+
+    const userSnap = await db.collection("users").doc(uid).get();
+    const userData = userSnap.exists ? userSnap.data() || {} : {};
+    const now = Date.now();
+    const orderId = `ord_${uid.slice(0, 10)}_${now}_${Math.floor(Math.random() * 9000 + 1000)}`
+      .replace(/[^a-zA-Z0-9_-]/g, "");
+
+    const successUrl =
+      String(process.env.STRIPE_SUCCESS_URL || "").trim() ||
+      `https://lalalive.app/payment-success?order_id=${encodeURIComponent(orderId)}&session_id={CHECKOUT_SESSION_ID}`;
+    const cancelUrl =
+      String(process.env.STRIPE_CANCEL_URL || "").trim() ||
+      `https://lalalive.app/payment-cancel?order_id=${encodeURIComponent(orderId)}`;
+
+    const form = new URLSearchParams();
+    form.append("mode", "payment");
+    form.append("payment_method_types[0]", "card");
+    form.append("success_url", successUrl);
+    form.append("cancel_url", cancelUrl);
+    form.append("client_reference_id", orderId);
+    form.append("line_items[0][quantity]", "1");
+    form.append("line_items[0][price_data][currency]", "usd");
+    form.append("line_items[0][price_data][unit_amount]", String(pkg.usdCents));
+    form.append(
+      "line_items[0][price_data][product_data][name]",
+      `LALA LIVE ${pkg.totalCoins.toLocaleString("en-US")} Coins (${pkg.title})`
+    );
+    form.append(
+      "line_items[0][price_data][product_data][description]",
+      `Instant coin credit for Lala ID ${String(userData.lalaId || uid)}`
+    );
+    form.append("metadata[orderId]", orderId);
+    form.append("metadata[userId]", uid);
+    form.append("metadata[packageId]", pkg.packageId);
+    form.append("metadata[totalCoins]", String(pkg.totalCoins));
+    if (userData.email) {
+      form.append("customer_email", String(userData.email));
+    }
+
+    const stripeResp = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${stripeSecretKey}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Idempotency-Key": `checkout_${orderId}`,
+      },
+      body: form.toString(),
+    });
+    const stripeJson = await stripeResp.json();
+    if (!stripeResp.ok || !stripeJson || !stripeJson.id || !stripeJson.url) {
+      throw new HttpsError(
+        "internal",
+        (stripeJson && stripeJson.error && stripeJson.error.message) ||
+          "Unable to create Stripe Checkout session."
+      );
+    }
+
+    await db.collection("card_payment_orders").doc(orderId).set({
+      orderId,
+      userId: uid,
+      userLalaId: String(userData.lalaId || ""),
+      userDisplayName: String(userData.displayName || "Lala User"),
+      packageId: pkg.packageId,
+      packageTitle: pkg.title,
+      coins: pkg.coins,
+      bonusCoins: pkg.bonusCoins,
+      totalCoins: pkg.totalCoins,
+      usdCents: pkg.usdCents,
+      displayPrice: pkg.displayPrice,
+      currency: "usd",
+      provider: "stripe_checkout",
+      stripeSessionId: String(stripeJson.id),
+      checkoutUrl: String(stripeJson.url),
+      status: "pending",
+      createdAtMillis: now,
+      updatedAtMillis: now,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      ok: true,
+      orderId,
+      sessionId: String(stripeJson.id),
+      checkoutUrl: String(stripeJson.url),
+      packageId: pkg.packageId,
+      totalCoins: pkg.totalCoins,
+      usdCents: pkg.usdCents,
+      displayPrice: pkg.displayPrice,
+    };
+  }
+);
+
+/**
+ * CARD PAYMENT 2: Verify Stripe Checkout Session server-side & atomically credit coins.
+ */
+exports.verifyStripeCoinCheckoutSession = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const uid = await requireActiveAccount(request);
+    const orderId = String((request.data && request.data.orderId) || "").trim();
+    if (!orderId) {
+      throw new HttpsError("invalid-argument", "orderId is required.");
+    }
+
+    const orderSnap = await db.collection("card_payment_orders").doc(orderId).get();
+    if (!orderSnap.exists) {
+      throw new HttpsError("not-found", "Card payment order not found.");
+    }
+    const order = orderSnap.data() || {};
+    if (order.userId !== uid) {
+      throw new HttpsError("permission-denied", "You can only verify your own payment order.");
+    }
+    if (order.status === "credited") {
+      return {
+        ok: true,
+        credited: true,
+        duplicate: true,
+        orderId,
+        totalCoins: Number(order.totalCoins || 0),
+        status: "credited",
+      };
+    }
+
+    const stripeSecretKey = String(process.env.STRIPE_SECRET_KEY || "").trim();
+    if (!stripeSecretKey) {
+      throw new HttpsError("failed-precondition", "STRIPE_SECRET_KEY is not configured.");
+    }
+    const sessionId = String(order.stripeSessionId || "").trim();
+    if (!sessionId) {
+      throw new HttpsError("failed-precondition", "Missing Stripe session reference on order.");
+    }
+
+    const stripeResp = await fetch(
+      `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${stripeSecretKey}`,
+        },
+      }
+    );
+    const sessionJson = await stripeResp.json();
+    if (!stripeResp.ok || !sessionJson) {
+      throw new HttpsError(
+        "internal",
+        (sessionJson && sessionJson.error && sessionJson.error.message) ||
+          "Unable to verify payment status with Stripe."
+      );
+    }
+
+    const effectiveStatus =
+      sessionJson.status === "expired" ? "expired" : String(sessionJson.payment_status || "unpaid");
+
+    return creditVerifiedCardOrderAtomically({
+      orderId,
+      stripeSessionId: sessionId,
+      stripePaymentIntentId: String(sessionJson.payment_intent || ""),
+      stripePaymentStatus: effectiveStatus,
+      amountTotalCents: Number(sessionJson.amount_total || 0),
+      source: "callable_verify",
+    });
+  }
+);
+
+/**
+ * CARD PAYMENT 3: Stripe Webhook endpoint (HMAC-SHA256 verified) for automatic background coin crediting.
+ */
+exports.stripeCoinPaymentWebhook = onRequest(
+  { region: "asia-southeast1" },
+  async (req, res) => {
+    if (req.method !== "POST") {
+      res.status(405).send("Method Not Allowed");
+      return;
+    }
+    const webhookSecret = String(process.env.STRIPE_WEBHOOK_SECRET || "").trim();
+    const sigHeader = String(req.headers["stripe-signature"] || "");
+    const rawBody = req.rawBody || Buffer.from(JSON.stringify(req.body || {}));
+
+    const sigCheck = verifyStripeWebhookSignature(rawBody, sigHeader, webhookSecret);
+    if (!sigCheck.valid) {
+      res.status(400).json({ ok: false, error: sigCheck.reason });
+      return;
+    }
+
+    try {
+      const event = typeof req.body === "object" && req.body ? req.body : JSON.parse(rawBody.toString("utf8"));
+      const eventType = String(event.type || "");
+      if (
+        eventType === "checkout.session.completed" ||
+        eventType === "checkout.session.async_payment_succeeded"
+      ) {
+        const sessionObj = event.data && event.data.object ? event.data.object : {};
+        const orderId = String(
+          (sessionObj.metadata && sessionObj.metadata.orderId) ||
+            sessionObj.client_reference_id ||
+            ""
+        ).trim();
+        if (orderId) {
+          const outcome = await creditVerifiedCardOrderAtomically({
+            orderId,
+            stripeSessionId: String(sessionObj.id || ""),
+            stripePaymentIntentId: String(sessionObj.payment_intent || ""),
+            stripePaymentStatus: String(sessionObj.payment_status || ""),
+            amountTotalCents: Number(sessionObj.amount_total || 0),
+            source: "stripe_webhook",
+          });
+          res.status(200).json({ received: true, outcome });
+          return;
+        }
+      }
+      res.status(200).json({ received: true, ignored: true });
+    } catch (err) {
+      console.error("[stripeCoinPaymentWebhook] processing failed:", err && err.message ? err.message : err);
+      res.status(500).json({ ok: false, error: "webhook_processing_error" });
+    }
+  }
+);
+
+/**
+ * AGENCY CENTER 1: CEO / Authorized Admin reviews & approves/rejects an Agency Badge request.
+ * Syncs immediately to `/agency_badges/{agencyUid}` and notifies the Agency Owner.
+ */
+exports.ceoReviewAgencyBadge = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const actor = await requireCeoOrPermission(request, "permAgentManagement");
+    const data = request.data || {};
+    const agencyUid = String(data.agencyUid || "").trim();
+    const approve = data.approve === true;
+    const reviewNote = String(data.reviewNote || "").trim().slice(0, 300);
+
+    if (!agencyUid) {
+      throw new HttpsError("invalid-argument", "agencyUid is required.");
+    }
+
+    const badgeRef = db.collection("agency_badges").doc(agencyUid);
+    const badgeSnap = await badgeRef.get();
+    if (!badgeSnap.exists) {
+      throw new HttpsError("not-found", "Agency badge request not found.");
+    }
+
+    const badge = badgeSnap.data() || {};
+    const now = Date.now();
+    const newStatus = approve ? "approved" : "rejected";
+
+    const batch = db.batch();
+    batch.set(
+      badgeRef,
+      {
+        status: newStatus,
+        reviewNote,
+        reviewedByUid: actor.uid,
+        approvedAtMillis: approve ? now : 0,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    const notifRef = db.collection("notifications").doc();
+    batch.set(notifRef, {
+      userId: agencyUid,
+      type: "system",
+      title: approve ? "Agency Badge Approved" : "Agency Badge Rejected",
+      body: approve
+        ? `Your agency badge "${badge.badgeText || ""}" is now live across your agency and host profiles.`
+        : `Your agency badge "${badge.badgeText || ""}" was not approved. ${reviewNote}`.trim(),
+      read: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    const auditRef = db.collection("adminAuditLogs").doc();
+    batch.set(auditRef, {
+      actorUid: actor.uid,
+      actorName: actor.actorName,
+      action: approve ? "approve_agency_badge" : "reject_agency_badge",
+      targetUid: agencyUid,
+      details: `${badge.agencyName || agencyUid} -> ${badge.badgeText || ""} (${newStatus}) ${reviewNote}`.trim(),
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    await batch.commit();
+    return { ok: true, agencyUid, status: newStatus, approvedAtMillis: approve ? now : 0 };
+  }
+);
+
+/**
+ * AGENCY CENTER 2: CEO / Authorized Admin issues a Host Violation / Ban record.
+ * Writes authoritative violation reason, evidence URL, duration, and admin UID to `host_violations`,
+ * notifies the affected host and authorized agency owner, and updates host/user ban status if requested.
+ */
+exports.ceoIssueHostViolation = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const actor = await requireCeoOrPermission(request, "permUserManagement");
+    const data = request.data || {};
+    const hostUid = String(data.hostUid || "").trim();
+    const hostName = String(data.hostName || "Host").trim().slice(0, 80);
+    const agencyUid = String(data.agencyUid || "").trim();
+    const violationType = String(data.violationType || "policy_violation").trim().slice(0, 60);
+    const severity = String(data.severity || "warning").trim().toLowerCase();
+    const reason = String(data.reason || "").trim().slice(0, 500);
+    const evidenceUrl = String(data.evidenceUrl || "").trim().slice(0, 400);
+    const penaltyDiamonds = Math.max(0, Math.floor(Number(data.penaltyDiamonds || 0)));
+    const banDurationHours = Math.max(0, Math.floor(Number(data.banDurationHours || 0)));
+    const permanentBan = data.permanentBan === true || severity === "ban";
+
+    if (!hostUid || !reason) {
+      throw new HttpsError("invalid-argument", "hostUid and reason are required.");
+    }
+
+    const now = Date.now();
+    const expiresAtMillis = permanentBan
+      ? 0
+      : banDurationHours > 0
+      ? now + banDurationHours * 3600 * 1000
+      : 0;
+
+    let resolvedAgencyUid = agencyUid;
+    if (!resolvedAgencyUid) {
+      const hostSnap = await db.collection("hosts").doc(hostUid).get();
+      if (hostSnap.exists) {
+        resolvedAgencyUid = String(hostSnap.data().agencyUid || "");
+      }
+    }
+
+    const violationRef = db.collection("host_violations").doc();
+    const batch = db.batch();
+    batch.set(violationRef, {
+      hostUid,
+      hostName,
+      agencyUid: resolvedAgencyUid,
+      violationType,
+      severity: ["warning", "fine", "suspend", "ban"].includes(severity) ? severity : "warning",
+      reason,
+      evidenceUrl,
+      penaltyDiamonds,
+      banDurationHours,
+      permanentBan,
+      banExpiresAtMillis: expiresAtMillis,
+      status: "active",
+      issuedByUid: actor.uid,
+      issuedByName: actor.actorName,
+      createdAtMillis: now,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    if (permanentBan || banDurationHours > 0) {
+      batch.set(
+        db.collection("users").doc(hostUid),
+        {
+          accountStatus: permanentBan ? "banned" : "suspended",
+          banReason: reason,
+          banExpiresAtMillis: expiresAtMillis,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    const durationLabel = permanentBan
+      ? "Permanent"
+      : banDurationHours > 0
+      ? `${banDurationHours}h temporary`
+      : "Notice";
+
+    batch.set(db.collection("notifications").doc(), {
+      userId: hostUid,
+      type: "system",
+      title: `Host Violation Record (${durationLabel})`,
+      body: `Reason: ${reason}`,
+      read: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    if (resolvedAgencyUid) {
+      batch.set(db.collection("notifications").doc(), {
+        userId: resolvedAgencyUid,
+        type: "system",
+        title: `Agency Host Violation: ${hostName}`,
+        body: `${durationLabel} — ${reason}`,
+        read: false,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+
+    batch.set(db.collection("adminAuditLogs").doc(), {
+      actorUid: actor.uid,
+      actorName: actor.actorName,
+      action: "issue_host_violation",
+      targetUid: hostUid,
+      details: `[${severity}/${durationLabel}] ${hostName}: ${reason}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    await batch.commit();
+    return {
+      ok: true,
+      violationId: violationRef.id,
+      hostUid,
+      agencyUid: resolvedAgencyUid,
+      permanentBan,
+      banExpiresAtMillis: expiresAtMillis,
+    };
+  }
+);
+
+// ============================================================================
+// PROJECT 7: OWNER-ONLY FINANCIAL SECURITY, FREEZE, INVESTIGATION & RECOVERY
+// ============================================================================
+
+/**
+ * Resolve any valid account strictly by immutable IDs (User UID, Lala ID,
+ * Agent ID, Agency ID, or Coin Seller ID) — never editable display names.
+ */
+exports.ownerSearchFinancialAccount = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    requireVerifiedOwner(request);
+    const rawQuery = String((request.data && request.data.query) || "").trim();
+    if (!rawQuery) {
+      throw new HttpsError("invalid-argument", "Provide a User ID, Agent ID, Agency ID, or Coin Seller ID.");
+    }
+    const stripped = rawQuery.replace(/^id\s*[:#-]?/i, "").replace(/^#/, "").trim();
+
+    let resolvedUid = "";
+    let matchedBy = "";
+
+    // 1. Direct UID lookup
+    const directSnap = await db.collection("users").doc(rawQuery).get();
+    if (directSnap.exists) {
+      resolvedUid = directSnap.id;
+      matchedBy = "User UID";
+    }
+
+    // 2. Exact Lala ID lookup
+    if (!resolvedUid) {
+      const lalaSnap = await db.collection("users").where("lalaId", "==", stripped).limit(1).get();
+      if (!lalaSnap.empty) {
+        resolvedUid = lalaSnap.docs[0].id;
+        matchedBy = "User ID (Lala ID)";
+      }
+    }
+
+    // 3. Coin Seller Code lookup
+    if (!resolvedUid) {
+      const sellerSnap = await db.collection("coinSellers").where("sellerCode", "==", stripped).limit(1).get();
+      if (!sellerSnap.empty) {
+        resolvedUid = String(sellerSnap.docs[0].data().sellerUid || sellerSnap.docs[0].id);
+        matchedBy = "Coin Seller ID";
+      }
+    }
+
+    // 4. Agency ID / Invite Code lookup
+    if (!resolvedUid) {
+      const agByCode = await db.collection("agents").where("agencyIdCode", "==", stripped).limit(1).get();
+      if (!agByCode.empty) {
+        resolvedUid = String(agByCode.docs[0].data().agentUid || agByCode.docs[0].id);
+        matchedBy = "Agency ID";
+      }
+    }
+    if (!resolvedUid) {
+      const agByInvite = await db.collection("agents").where("inviteCode", "==", stripped).limit(1).get();
+      if (!agByInvite.empty) {
+        resolvedUid = String(agByInvite.docs[0].data().agentUid || agByInvite.docs[0].id);
+        matchedBy = "Agent Invite ID";
+      }
+    }
+
+    if (!resolvedUid) {
+      return { ok: true, found: false, account: null };
+    }
+
+    const [userSnap, sellerSnap, agentSnap, freezeSnap, ledgerRecvSnap, ledgerSendSnap] = await Promise.all([
+      db.collection("users").doc(resolvedUid).get(),
+      db.collection("coinSellers").doc(resolvedUid).get(),
+      db.collection("agents").doc(resolvedUid).get(),
+      db.collection("financialFreezeRecords").where("targetUid", "==", resolvedUid).limit(20).get(),
+      db.collection("coinEconomyLedger").where("receiverUid", "==", resolvedUid).limit(25).get(),
+      db.collection("coinEconomyLedger").where("senderUid", "==", resolvedUid).limit(25).get(),
+    ]);
+
+    if (!userSnap.exists) {
+      return { ok: true, found: false, account: null };
+    }
+
+    const u = userSnap.data() || {};
+    const snap = extractWalletSnapshot(u);
+    const seller = sellerSnap.exists ? sellerSnap.data() : null;
+    const agency = agentSnap.exists ? agentSnap.data() : null;
+    const txMap = new Map();
+    for (const d of [...ledgerRecvSnap.docs, ...ledgerSendSnap.docs]) {
+      txMap.set(d.id, { id: d.id, ...d.data() });
+    }
+    const recentTransactions = Array.from(txMap.values())
+      .sort((a, b) => (Number(b.createdAtMillis) || 0) - (Number(a.createdAtMillis) || 0))
+      .slice(0, 30);
+
+    return {
+      ok: true,
+      found: true,
+      account: {
+        uid: resolvedUid,
+        appId: String(u.lalaId || resolvedUid),
+        displayName: String(u.displayName || "User"),
+        avatarUri: u.avatarUri || null,
+        accountType: seller && seller.active ? "coin_seller" : agency && agency.status === "approved" ? "agency_owner" : String(u.role || "user"),
+        accountStatus: String(u.accountStatus || "active"),
+        matchedBy,
+        ...snap,
+        sellerInventoryCoins: seller ? Number(seller.coinBalance || seller.stockBalance || 0) : 0,
+        financialFreezeActive: Boolean(u.financialFreezeActive),
+        financialFreezeMode: String(u.financialFreezeMode || "none"),
+        coinFreezeActive: Boolean(u.coinFreezeActive),
+        diamondFreezeActive: Boolean(u.diamondFreezeActive),
+        completeFinancialFreeze: Boolean(u.completeFinancialFreeze),
+        financialFreezeReason: String(u.financialFreezeReason || ""),
+        financialFreezeCaseId: String(u.financialFreezeCaseId || ""),
+      },
+      freezeHistory: freezeSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+      recentTransactions,
+      suspiciousAlerts: detectSuspiciousTransactions(recentTransactions),
+    };
+  }
+);
+
+/**
+ * Owner-only atomic freeze (Options A–E) with investigation case, private evidence,
+ * append-only audit log, and real-time wallet synchronization.
+ */
+exports.ownerFreezeAccountAssets = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const owner = requireVerifiedOwner(request);
+    const {
+      targetUid,
+      freezeMode,
+      amountMode = "entire_available",
+      specificAmount = 0,
+      reason = "",
+      investigationCategory = "",
+      internalNotes = "",
+      relatedTransactionId = "",
+      evidenceUrls = [],
+      idempotencyKey = "",
+      confirmedByOwner = false,
+    } = request.data || {};
+
+    if (!confirmedByOwner) {
+      throw new HttpsError("failed-precondition", "Explicit Owner confirmation is required before freezing assets.");
+    }
+    const cleanTargetUid = String(targetUid || "").trim();
+    if (!cleanTargetUid) {
+      throw new HttpsError("invalid-argument", "targetUid is required.");
+    }
+
+    const safeEvidence = Array.isArray(evidenceUrls)
+      ? evidenceUrls.map((u) => String(u || "").trim()).filter((u) => u.length > 0 && u.length <= 2000).slice(0, 10)
+      : [];
+
+    const userRef = db.collection("users").doc(cleanTargetUid);
+    const nowMs = Date.now();
+    const result = await db.runTransaction(async (tx) => {
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new HttpsError("not-found", "Target account not found.");
+      const u = userSnap.data() || {};
+
+      const plan = computeFreezePlan({
+        userDoc: u,
+        freezeMode,
+        amountMode,
+        specificAmount,
+        reason,
+        investigationCategory,
+        relatedTransactionId,
+        idempotencyKey: idempotencyKey || `${owner.uid}_${cleanTargetUid}_${nowMs}`,
+      });
+      if (!plan.ok) {
+        throw new HttpsError("failed-precondition", `Freeze rejected: ${plan.reason}`);
+      }
+
+      const freezeRef = db.collection("financialFreezeRecords").doc(plan.freezeId);
+      const existingFreeze = await tx.get(freezeRef);
+      if (existingFreeze.exists) {
+        return { duplicate: true, freezeId: plan.freezeId, ...existingFreeze.data() };
+      }
+
+      const caseId = `case_${plan.idempotencyKey}`;
+      const caseRef = db.collection("financialInvestigations").doc(caseId);
+      const auditRef = db.collection("ownerFinancialAuditLogs").doc(`ofa_${plan.freezeId}`);
+      const notifRef = userRef.collection("notifications").doc(`nf_${plan.freezeId}`);
+
+      tx.update(userRef, {
+        coinsBalance: plan.nextState.availableCoins,
+        frozenCoins: plan.nextState.frozenCoins,
+        frozenRechargeCoins: plan.nextState.frozenRechargeCoins,
+        withdrawalDiamonds: plan.nextState.availableDiamonds,
+        rewardPointsBalance: plan.nextState.availableDiamonds,
+        frozenDiamonds: plan.nextState.frozenDiamonds,
+        frozenWithdrawalDiamonds: plan.nextState.frozenWithdrawalDiamonds,
+        financialFreezeActive: plan.nextState.financialFreezeActive,
+        financialFreezeMode: plan.nextState.financialFreezeMode,
+        coinFreezeActive: plan.nextState.coinFreezeActive,
+        diamondFreezeActive: plan.nextState.diamondFreezeActive,
+        completeFinancialFreeze: plan.nextState.completeFinancialFreeze,
+        financialFreezeReason: plan.reason,
+        financialFreezeCaseId: caseId,
+        financialFrozenAtMillis: nowMs,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      tx.set(freezeRef, {
+        freezeId: plan.freezeId,
+        targetUid: cleanTargetUid,
+        targetAppId: String(u.lalaId || cleanTargetUid).slice(0, 64),
+        targetName: String(u.displayName || "User").slice(0, 60),
+        targetAccountType: String(u.role || "user").slice(0, 32),
+        ownerUid: owner.uid,
+        freezeMode: plan.freezeMode,
+        amountMode: plan.amountMode,
+        assetType: plan.assetType,
+        frozenCoinsAmount: plan.coinsFrozenDelta,
+        frozenRechargeCoinsAmount: plan.rechargeCoinsFrozenDelta,
+        frozenDiamondsAmount: plan.diamondsFrozenDelta,
+        frozenWithdrawalDiamondsAmount: plan.withdrawalDiamondsFrozenDelta,
+        status: "active",
+        reason: plan.reason,
+        investigationCategory: plan.investigationCategory,
+        investigationCaseId: caseId,
+        relatedTransactionId: plan.relatedTransactionId,
+        unfreezeReason: "",
+        unfrozenAtMillis: 0,
+        createdAtMillis: nowMs,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      tx.set(caseRef, {
+        caseId,
+        targetUid: cleanTargetUid,
+        targetAppId: String(u.lalaId || cleanTargetUid).slice(0, 64),
+        targetName: String(u.displayName || "User").slice(0, 60),
+        targetAccountType: String(u.role || "user").slice(0, 32),
+        ownerUid: owner.uid,
+        category: plan.investigationCategory,
+        status: "pending",
+        restrictionStatus: plan.effectiveMode,
+        reason: plan.reason,
+        internalNotes: String(internalNotes || "").trim().slice(0, 1000),
+        relatedTransactionId: plan.relatedTransactionId,
+        privateEvidenceUrls: safeEvidence,
+        humanReviewRequired: true,
+        createdAtMillis: nowMs,
+        updatedAtMillis: nowMs,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      tx.set(
+        auditRef,
+        buildOwnerFinancialAuditRecord({
+          actionId: `ofa_${plan.freezeId}`,
+          ownerUid: owner.uid,
+          targetUid: cleanTargetUid,
+          targetAppId: String(u.lalaId || cleanTargetUid),
+          actionType: plan.actionType,
+          assetType: plan.assetType,
+          amount: plan.coinsFrozenDelta + plan.diamondsFrozenDelta,
+          previousStatus: plan.previousState.financialFreezeMode,
+          newStatus: plan.nextState.financialFreezeMode,
+          reason: plan.reason,
+          relatedTransactionId: plan.relatedTransactionId || plan.freezeId,
+          idempotencyKey: plan.idempotencyKey,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+
+      tx.set(notifRef, {
+        userId: cleanTargetUid,
+        category: "account_security",
+        title: "Financial Security Restriction Notice",
+        body: `A temporary financial security hold (${plan.freezeMode.replace(/_/g, " ")}) has been placed on your wallet pending review.`,
+        verifiedOfficial: true,
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      return {
+        duplicate: false,
+        freezeId: plan.freezeId,
+        caseId,
+        nextState: plan.nextState,
+        coinsFrozenDelta: plan.coinsFrozenDelta,
+        diamondsFrozenDelta: plan.diamondsFrozenDelta,
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+);
+
+/**
+ * Owner-only atomic unfreeze with mandatory reason, full linkage to original freeze,
+ * append-only audit log, and real-time wallet sync.
+ */
+exports.ownerUnfreezeAccountAssets = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const owner = requireVerifiedOwner(request);
+    const {
+      targetUid,
+      unfreezeOption = "unfreeze_entire_account",
+      specificAmount = 0,
+      reason = "",
+      originalFreezeId = "",
+      idempotencyKey = "",
+      confirmedByOwner = false,
+    } = request.data || {};
+
+    if (!confirmedByOwner) {
+      throw new HttpsError("failed-precondition", "Explicit Owner confirmation is required before unfreezing.");
+    }
+    const cleanTargetUid = String(targetUid || "").trim();
+    if (!cleanTargetUid) throw new HttpsError("invalid-argument", "targetUid is required.");
+
+    const userRef = db.collection("users").doc(cleanTargetUid);
+    const nowMs = Date.now();
+
+    const result = await db.runTransaction(async (tx) => {
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists) throw new HttpsError("not-found", "Target account not found.");
+      const u = userSnap.data() || {};
+
+      const plan = computeUnfreezePlan({
+        userDoc: u,
+        unfreezeOption,
+        specificAmount,
+        reason,
+        originalFreezeId,
+        idempotencyKey: idempotencyKey || `${owner.uid}_${cleanTargetUid}_${nowMs}`,
+      });
+      if (!plan.ok) {
+        throw new HttpsError("failed-precondition", `Unfreeze rejected: ${plan.reason}`);
+      }
+
+      const auditRef = db.collection("ownerFinancialAuditLogs").doc(`ofa_${plan.unfreezeId}`);
+      const existingAudit = await tx.get(auditRef);
+      if (existingAudit.exists) {
+        return { duplicate: true, unfreezeId: plan.unfreezeId, ...existingAudit.data() };
+      }
+
+      tx.update(userRef, {
+        coinsBalance: plan.nextState.availableCoins,
+        frozenCoins: plan.nextState.frozenCoins,
+        frozenRechargeCoins: plan.nextState.frozenRechargeCoins,
+        withdrawalDiamonds: plan.nextState.availableDiamonds,
+        rewardPointsBalance: plan.nextState.availableDiamonds,
+        frozenDiamonds: plan.nextState.frozenDiamonds,
+        frozenWithdrawalDiamonds: plan.nextState.frozenWithdrawalDiamonds,
+        financialFreezeActive: plan.nextState.financialFreezeActive,
+        financialFreezeMode: plan.nextState.financialFreezeMode,
+        coinFreezeActive: plan.nextState.coinFreezeActive,
+        diamondFreezeActive: plan.nextState.diamondFreezeActive,
+        completeFinancialFreeze: plan.nextState.completeFinancialFreeze,
+        financialFreezeReason: plan.nextState.financialFreezeActive ? String(u.financialFreezeReason || "") : "",
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      if (plan.originalFreezeId) {
+        const origRef = db.collection("financialFreezeRecords").doc(plan.originalFreezeId);
+        const origSnap = await tx.get(origRef);
+        if (origSnap.exists) {
+          tx.update(origRef, {
+            status: plan.nextState.financialFreezeActive ? "partially_unfrozen" : "unfrozen",
+            unfreezeReason: plan.reason,
+            unfrozenAtMillis: nowMs,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      tx.set(
+        auditRef,
+        buildOwnerFinancialAuditRecord({
+          actionId: `ofa_${plan.unfreezeId}`,
+          ownerUid: owner.uid,
+          targetUid: cleanTargetUid,
+          targetAppId: String(u.lalaId || cleanTargetUid),
+          actionType: "account_unfreeze",
+          assetType: plan.assetType,
+          amount: plan.coinsUnfrozenDelta + plan.diamondsUnfrozenDelta,
+          previousStatus: plan.previousMode,
+          newStatus: plan.nextMode,
+          reason: plan.reason,
+          relatedTransactionId: plan.originalFreezeId || plan.unfreezeId,
+          idempotencyKey: plan.idempotencyKey,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+
+      tx.set(userRef.collection("notifications").doc(`nf_${plan.unfreezeId}`), {
+        userId: cleanTargetUid,
+        category: "account_security",
+        title: "Wallet Restriction Updated",
+        body: plan.nextState.financialFreezeActive
+          ? "Selected frozen balances have been released back to your available wallet."
+          : "All financial restrictions on your wallet have been lifted.",
+        verifiedOfficial: true,
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+
+      return {
+        duplicate: false,
+        unfreezeId: plan.unfreezeId,
+        nextState: plan.nextState,
+        coinsUnfrozenDelta: plan.coinsUnfrozenDelta,
+        diamondsUnfrozenDelta: plan.diamondsUnfrozenDelta,
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+);
+
+/**
+ * Owner-only atomic Coin & Diamond Recovery (supports full and partial recovery,
+ * never creates negative balances, never alters historical transactions).
+ */
+exports.ownerRecoverAccountAssets = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const owner = requireVerifiedOwner(request);
+    const {
+      sourceUid,
+      assetType,
+      originalTransactionId,
+      originalCreditedAmount = 0,
+      requestedRecoveryAmount = 0,
+      includeFrozen = true,
+      allowPartialRecovery = true,
+      reason = "",
+      idempotencyKey = "",
+      confirmedByOwner = false,
+    } = request.data || {};
+
+    if (!confirmedByOwner) {
+      throw new HttpsError("failed-precondition", "Explicit Owner confirmation is required to execute recovery.");
+    }
+    const cleanSourceUid = String(sourceUid || "").trim();
+    const cleanTxId = String(originalTransactionId || "").trim();
+    if (!cleanSourceUid || !cleanTxId) {
+      throw new HttpsError("invalid-argument", "sourceUid and originalTransactionId are required.");
+    }
+
+    const userRef = db.collection("users").doc(cleanSourceUid);
+    const txLedgerRef = db.collection("coinEconomyLedger").doc(cleanTxId);
+    const nowMs = Date.now();
+    const cleanAsset = String(assetType || "").trim().toUpperCase();
+    const poolDocId = cleanAsset === "DIAMONDS" ? "diamonds" : "coins";
+    const poolRef = db.collection("financialRecoveryPool").doc(poolDocId);
+
+    const priorRecoveriesSnap = await db
+      .collection("financialRecoveryRecords")
+      .where("originalTransactionId", "==", cleanTxId)
+      .get();
+    const alreadyRecoveredForTx = priorRecoveriesSnap.docs.reduce(
+      (sum, d) => sum + (Number(d.data().recoveredAmount) || 0),
+      0
+    );
+
+    const result = await db.runTransaction(async (tx) => {
+      const [userSnap, ledgerSnap, poolSnap] = await Promise.all([
+        tx.get(userRef),
+        tx.get(txLedgerRef),
+        tx.get(poolRef),
+      ]);
+      if (!userSnap.exists) throw new HttpsError("not-found", "Source account not found.");
+      const u = userSnap.data() || {};
+
+      // Verify original transaction amount from authoritative ledger if present
+      let verifiedOriginalAmount = Math.floor(Number(originalCreditedAmount) || 0);
+      if (ledgerSnap.exists) {
+        const lg = ledgerSnap.data() || {};
+        verifiedOriginalAmount =
+          cleanAsset === "DIAMONDS"
+            ? Number(lg.diamondAmount || verifiedOriginalAmount)
+            : Number(lg.coinAmount || verifiedOriginalAmount);
+      }
+
+      const plan = computeRecoveryPlan({
+        userDoc: u,
+        assetType: cleanAsset,
+        originalTransactionId: cleanTxId,
+        originalCreditedAmount: verifiedOriginalAmount,
+        alreadyRecoveredForTx,
+        requestedRecoveryAmount,
+        includeFrozen: includeFrozen !== false,
+        allowPartialRecovery: allowPartialRecovery !== false,
+        reason,
+        idempotencyKey: idempotencyKey || `${owner.uid}_${cleanTxId}_${nowMs}`,
+      });
+
+      if (!plan.ok) {
+        throw new HttpsError("failed-precondition", `Recovery rejected: ${plan.reason}`, {
+          recoverableAmount: plan.recoverableAmount || 0,
+          unrecoverableAmount: plan.unrecoverableAmount || 0,
+        });
+      }
+
+      const recRef = db.collection("financialRecoveryRecords").doc(plan.recoveryId);
+      const existingRec = await tx.get(recRef);
+      if (existingRec.exists) {
+        return { duplicate: true, recoveryId: plan.recoveryId, ...existingRec.data() };
+      }
+
+      if (plan.assetType === "COINS") {
+        tx.update(userRef, {
+          coinsBalance: plan.nextState.availableCoins,
+          frozenCoins: plan.nextState.frozenCoins,
+          frozenRechargeCoins: plan.nextState.frozenRechargeCoins,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      } else {
+        tx.update(userRef, {
+          withdrawalDiamonds: plan.nextState.availableDiamonds,
+          rewardPointsBalance: plan.nextState.availableDiamonds,
+          frozenDiamonds: plan.nextState.frozenDiamonds,
+          frozenWithdrawalDiamonds: plan.nextState.frozenWithdrawalDiamonds,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      const prevPoolAvail = poolSnap.exists ? Number(poolSnap.data().availableBalance || 0) : 0;
+      const prevPoolRec = poolSnap.exists ? Number(poolSnap.data().totalRecovered || 0) : 0;
+      const prevPoolTrans = poolSnap.exists ? Number(poolSnap.data().totalTransferred || 0) : 0;
+
+      tx.set(
+        poolRef,
+        {
+          assetType: plan.assetType,
+          availableBalance: prevPoolAvail + plan.recoveredAmount,
+          totalRecovered: prevPoolRec + plan.recoveredAmount,
+          totalTransferred: prevPoolTrans,
+          updatedAtMillis: nowMs,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      tx.set(recRef, {
+        recoveryId: plan.recoveryId,
+        ownerUid: owner.uid,
+        sourceUid: cleanSourceUid,
+        sourceAppId: String(u.lalaId || cleanSourceUid).slice(0, 64),
+        sourceName: String(u.displayName || "User").slice(0, 60),
+        originalTransactionId: plan.originalTransactionId,
+        assetType: plan.assetType,
+        originalAmount: plan.originalAmount,
+        recoveredAmount: plan.recoveredAmount,
+        unrecoverableAmount: plan.unrecoverableAmount,
+        transferredAmount: 0,
+        partialRecovery: plan.partialRecovery,
+        status: "recovered",
+        reason: plan.reason,
+        idempotencyKey: plan.idempotencyKey,
+        createdAtMillis: nowMs,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+
+      tx.set(
+        db.collection("coinEconomyLedger").doc(plan.recoveryId),
+        buildEconomyLedgerEntry({
+          txId: plan.recoveryId,
+          senderUid: cleanSourceUid,
+          senderName: String(u.displayName || "User"),
+          receiverUid: owner.uid,
+          receiverName: "Owner Recovery Pool",
+          transactionType: plan.assetType === "COINS" ? "coin_recovery" : "diamond_recovery",
+          coinAmount: plan.assetType === "COINS" ? plan.recoveredAmount : 0,
+          diamondAmount: plan.assetType === "DIAMONDS" ? plan.recoveredAmount : 0,
+          previousBalance:
+            plan.assetType === "COINS"
+              ? Number(u.coinsBalance || 0)
+              : Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0),
+          newBalance:
+            plan.assetType === "COINS"
+              ? plan.nextState.availableCoins
+              : plan.nextState.availableDiamonds,
+          currency: plan.assetType,
+          status: "completed",
+          note: `Owner recovery for tx ${plan.originalTransactionId}: ${plan.reason}`,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+
+      tx.set(
+        db.collection("ownerFinancialAuditLogs").doc(`ofa_${plan.recoveryId}`),
+        buildOwnerFinancialAuditRecord({
+          actionId: `ofa_${plan.recoveryId}`,
+          ownerUid: owner.uid,
+          targetUid: cleanSourceUid,
+          targetAppId: String(u.lalaId || cleanSourceUid),
+          actionType: plan.actionType,
+          assetType: plan.assetType,
+          amount: plan.recoveredAmount,
+          previousStatus: `orig=${plan.originalAmount}`,
+          newStatus: plan.partialRecovery
+            ? `partial_recovered=${plan.recoveredAmount},unrecoverable=${plan.unrecoverableAmount}`
+            : `recovered=${plan.recoveredAmount}`,
+          reason: plan.reason,
+          relatedTransactionId: plan.originalTransactionId,
+          idempotencyKey: plan.idempotencyKey,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+
+      return {
+        duplicate: false,
+        recoveryId: plan.recoveryId,
+        recoveredAmount: plan.recoveredAmount,
+        unrecoverableAmount: plan.unrecoverableAmount,
+        partialRecovery: plan.partialRecovery,
+        poolBalanceAfter: prevPoolAvail + plan.recoveredAmount,
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+);
+
+/**
+ * Owner-only atomic Transfer of Recovered Balances to a verified compatible wallet.
+ */
+exports.ownerTransferRecoveredAssets = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const owner = requireVerifiedOwner(request);
+    const {
+      recipientUid,
+      assetType,
+      destinationWalletType,
+      destinationWallet,
+      transferAmount,
+      amount,
+      recoveryId = "",
+      relatedRecoveryId = "",
+      reason = "",
+      idempotencyKey = "",
+      confirmedByOwner = false,
+    } = request.data || {};
+    const resolvedDestWallet = destinationWalletType || destinationWallet || "";
+    const resolvedTransferAmount = transferAmount ?? amount ?? 0;
+    const resolvedRecoveryId = recoveryId || relatedRecoveryId || "";
+
+    if (!confirmedByOwner) {
+      throw new HttpsError("failed-precondition", "Explicit Owner confirmation is required to transfer recovered balances.");
+    }
+    const cleanRecipientUid = String(recipientUid || "").trim();
+    const cleanAsset = String(assetType || "").trim().toUpperCase();
+    const poolDocId = cleanAsset === "DIAMONDS" ? "diamonds" : "coins";
+    const poolRef = db.collection("financialRecoveryPool").doc(poolDocId);
+    const recipientRef = db.collection("users").doc(cleanRecipientUid);
+    const sellerRef = db.collection("coinSellers").doc(cleanRecipientUid);
+    const agentWalletRef = db.collection("agentWallets").doc(cleanRecipientUid);
+    const nowMs = Date.now();
+
+    const result = await db.runTransaction(async (tx) => {
+      const [poolSnap, recipientSnap, sellerSnap, agentWalletSnap] = await Promise.all([
+        tx.get(poolRef),
+        tx.get(recipientRef),
+        tx.get(sellerRef),
+        tx.get(agentWalletRef),
+      ]);
+      if (!recipientSnap.exists) throw new HttpsError("not-found", "Recipient account not found.");
+      const poolAvail = poolSnap.exists ? Number(poolSnap.data().availableBalance || 0) : 0;
+      const recipient = recipientSnap.data() || {};
+
+      const plan = computeRecoveredTransferPlan({
+        assetType: cleanAsset,
+        destinationWalletType: resolvedDestWallet,
+        poolAvailableAmount: poolAvail,
+        transferAmount: resolvedTransferAmount,
+        recipientUid: cleanRecipientUid,
+        recipientUserDoc: recipient,
+        reason,
+        idempotencyKey: idempotencyKey || `${owner.uid}_${cleanRecipientUid}_${nowMs}`,
+      });
+      if (!plan.ok) {
+        throw new HttpsError("failed-precondition", `Recovered transfer rejected: ${plan.reason}`);
+      }
+
+      const auditRef = db.collection("ownerFinancialAuditLogs").doc(`ofa_${plan.transferId}`);
+      if ((await tx.get(auditRef)).exists) {
+        return { duplicate: true, transferId: plan.transferId };
+      }
+
+      if (plan.destinationWalletType === "coin_seller_inventory" && !sellerSnap.exists) {
+        throw new HttpsError("failed-precondition", "Recipient is not a registered Coin Seller.");
+      }
+
+      // Deduct from recovery pool
+      tx.set(
+        poolRef,
+        {
+          assetType: plan.assetType,
+          availableBalance: plan.poolRemainingAfter,
+          totalTransferred: (poolSnap.exists ? Number(poolSnap.data().totalTransferred || 0) : 0) + plan.amount,
+          updatedAtMillis: nowMs,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      // Credit strictly the compatible wallet type
+      let prevBal = 0;
+      let nextBal = 0;
+      switch (plan.destinationWalletType) {
+        case "user_wallet":
+          prevBal = Number(recipient.coinsBalance || 0);
+          nextBal = prevBal + plan.amount;
+          tx.update(recipientRef, { coinsBalance: nextBal, updatedAt: FieldValue.serverTimestamp() });
+          break;
+        case "coin_trading_wallet":
+          prevBal = Number(recipient.tradableCoinsBalance || 0);
+          nextBal = prevBal + plan.amount;
+          tx.update(recipientRef, { tradableCoinsBalance: nextBal, updatedAt: FieldValue.serverTimestamp() });
+          break;
+        case "coin_seller_inventory":
+          prevBal = Number(sellerSnap.data().coinBalance ?? sellerSnap.data().stockBalance ?? 0);
+          nextBal = prevBal + plan.amount;
+          tx.update(sellerRef, { coinBalance: nextBal, stockBalance: nextBal, updatedAt: FieldValue.serverTimestamp() });
+          break;
+        case "agent_wallet":
+          prevBal = agentWalletSnap.exists ? Number(agentWalletSnap.data().availableCoins || 0) : 0;
+          nextBal = prevBal + plan.amount;
+          tx.set(
+            agentWalletRef,
+            {
+              agentUid: cleanRecipientUid,
+              availableCoins: nextBal,
+              totalEarnedCoins: (agentWalletSnap.exists ? Number(agentWalletSnap.data().totalEarnedCoins || 0) : 0) + plan.amount,
+              updatedAt: FieldValue.serverTimestamp(),
+            },
+            { merge: true }
+          );
+          break;
+        case "eligible_diamond_wallet":
+          prevBal = Number(recipient.withdrawalDiamonds ?? recipient.rewardPointsBalance ?? 0);
+          nextBal = prevBal + plan.amount;
+          tx.update(recipientRef, {
+            withdrawalDiamonds: nextBal,
+            rewardPointsBalance: nextBal,
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+          break;
+      }
+
+      if (resolvedRecoveryId) {
+        const recRef = db.collection("financialRecoveryRecords").doc(String(resolvedRecoveryId));
+        const recSnap = await tx.get(recRef);
+        if (recSnap.exists) {
+          const rec = recSnap.data() || {};
+          const nextTransferred = (Number(rec.transferredAmount) || 0) + plan.amount;
+          tx.update(recRef, {
+            transferredAmount: nextTransferred,
+            status: nextTransferred >= (Number(rec.recoveredAmount) || 0) ? "transferred" : "partially_transferred",
+            updatedAt: FieldValue.serverTimestamp(),
+          });
+        }
+      }
+
+      tx.set(
+        db.collection("coinEconomyLedger").doc(plan.transferId),
+        buildEconomyLedgerEntry({
+          txId: plan.transferId,
+          senderUid: owner.uid,
+          senderName: "Owner Recovery Pool",
+          receiverUid: cleanRecipientUid,
+          receiverName: String(recipient.displayName || "User"),
+          transactionType: "recovered_balance_transfer",
+          coinAmount: plan.assetType === "COINS" ? plan.amount : 0,
+          diamondAmount: plan.assetType === "DIAMONDS" ? plan.amount : 0,
+          previousBalance: prevBal,
+          newBalance: nextBal,
+          currency: plan.assetType,
+          status: "completed",
+          note: `Recovered ${plan.assetType} transfer to ${plan.destinationWalletType}: ${plan.reason}`,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+
+      tx.set(
+        auditRef,
+        buildOwnerFinancialAuditRecord({
+          actionId: `ofa_${plan.transferId}`,
+          ownerUid: owner.uid,
+          targetUid: cleanRecipientUid,
+          targetAppId: String(recipient.lalaId || cleanRecipientUid),
+          actionType: plan.assetType === "COINS" ? "coin_transfer" : "diamond_transfer",
+          assetType: plan.assetType,
+          amount: plan.amount,
+          previousStatus: `pool=${poolAvail},dest=${plan.destinationWalletType}`,
+          newStatus: `pool=${plan.poolRemainingAfter},bal=${nextBal}`,
+          reason: plan.reason,
+          relatedTransactionId: String(resolvedRecoveryId || plan.transferId),
+          idempotencyKey: plan.idempotencyKey,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+
+      return {
+        duplicate: false,
+        transferId: plan.transferId,
+        amount: plan.amount,
+        previousBalance: prevBal,
+        newBalance: nextBal,
+        poolRemainingAfter: plan.poolRemainingAfter,
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+);
+
+/**
+ * Owner-only Coin & Diamond Generator — NEVER counted as customer recharge revenue.
+ */
+exports.ownerGenerateFinancialAssets = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const owner = requireVerifiedOwner(request);
+    const {
+      targetUid,
+      assetType,
+      destinationWalletType,
+      destinationWallet,
+      amount,
+      reason = "",
+      idempotencyKey = "",
+      confirmedByOwner = false,
+    } = request.data || {};
+    const resolvedDestWallet = destinationWalletType || destinationWallet || "";
+
+    if (!confirmedByOwner) {
+      throw new HttpsError("failed-precondition", "Explicit Owner confirmation is required for asset generation.");
+    }
+    const cleanUid = String(targetUid || "").trim();
+    if (!cleanUid) throw new HttpsError("invalid-argument", "targetUid is required.");
+
+    const userRef = db.collection("users").doc(cleanUid);
+    const sellerRef = db.collection("coinSellers").doc(cleanUid);
+    const agentWalletRef = db.collection("agentWallets").doc(cleanUid);
+    const nowMs = Date.now();
+
+    const result = await db.runTransaction(async (tx) => {
+      const [userSnap, sellerSnap, agentWalletSnap] = await Promise.all([
+        tx.get(userRef),
+        tx.get(sellerRef),
+        tx.get(agentWalletRef),
+      ]);
+      if (!userSnap.exists) throw new HttpsError("not-found", "Target account not found.");
+      const u = userSnap.data() || {};
+
+      let curBal = 0;
+      const dest = String(resolvedDestWallet || "").trim().toLowerCase();
+      if (dest === "user_wallet") curBal = Number(u.coinsBalance || 0);
+      else if (dest === "coin_trading_wallet") curBal = Number(u.tradableCoinsBalance || 0);
+      else if (dest === "coin_seller_inventory") {
+        if (!sellerSnap.exists) throw new HttpsError("failed-precondition", "Target is not a Coin Seller.");
+        curBal = Number(sellerSnap.data().coinBalance ?? sellerSnap.data().stockBalance ?? 0);
+      } else if (dest === "agent_wallet") {
+        curBal = agentWalletSnap.exists ? Number(agentWalletSnap.data().availableCoins || 0) : 0;
+      } else if (dest === "eligible_diamond_wallet") {
+        curBal = Number(u.withdrawalDiamonds ?? u.rewardPointsBalance ?? 0);
+      }
+
+      const plan = computeOwnerAssetGenerationPlan({
+        assetType,
+        destinationWalletType: dest,
+        amount,
+        currentBalance: curBal,
+        reason,
+        idempotencyKey: idempotencyKey || `${owner.uid}_${cleanUid}_${nowMs}`,
+      });
+      if (!plan.ok) {
+        throw new HttpsError("failed-precondition", `Generation rejected: ${plan.reason}`);
+      }
+
+      const auditRef = db.collection("ownerFinancialAuditLogs").doc(`ofa_${plan.txId}`);
+      if ((await tx.get(auditRef)).exists) {
+        return { duplicate: true, txId: plan.txId };
+      }
+
+      if (dest === "user_wallet") {
+        tx.update(userRef, { coinsBalance: plan.newBalance, updatedAt: FieldValue.serverTimestamp() });
+      } else if (dest === "coin_trading_wallet") {
+        tx.update(userRef, { tradableCoinsBalance: plan.newBalance, updatedAt: FieldValue.serverTimestamp() });
+      } else if (dest === "coin_seller_inventory") {
+        tx.update(sellerRef, { coinBalance: plan.newBalance, stockBalance: plan.newBalance, updatedAt: FieldValue.serverTimestamp() });
+      } else if (dest === "agent_wallet") {
+        tx.set(
+          agentWalletRef,
+          { agentUid: cleanUid, availableCoins: plan.newBalance, updatedAt: FieldValue.serverTimestamp() },
+          { merge: true }
+        );
+      } else if (dest === "eligible_diamond_wallet") {
+        tx.update(userRef, {
+          withdrawalDiamonds: plan.newBalance,
+          rewardPointsBalance: plan.newBalance,
+          updatedAt: FieldValue.serverTimestamp(),
+        });
+      }
+
+      tx.set(db.collection("coinEconomyLedger").doc(plan.txId), {
+        ...buildEconomyLedgerEntry({
+          txId: plan.txId,
+          senderUid: owner.uid,
+          senderName: owner.name,
+          receiverUid: cleanUid,
+          receiverName: String(u.displayName || "User"),
+          transactionType: plan.actionType,
+          coinAmount: plan.assetType === "COINS" ? plan.amount : 0,
+          diamondAmount: plan.assetType === "DIAMONDS" ? plan.amount : 0,
+          previousBalance: plan.previousBalance,
+          newBalance: plan.newBalance,
+          currency: plan.assetType,
+          status: "completed",
+          note: `[OWNER GENERATED • NON-REVENUE] ${plan.reason}`,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        }),
+        isCustomerRevenue: false,
+        revenueClassification: "owner_generated_non_revenue",
+      });
+
+      tx.set(
+        auditRef,
+        buildOwnerFinancialAuditRecord({
+          actionId: `ofa_${plan.txId}`,
+          ownerUid: owner.uid,
+          targetUid: cleanUid,
+          targetAppId: String(u.lalaId || cleanUid),
+          actionType: plan.actionType,
+          assetType: plan.assetType,
+          amount: plan.amount,
+          previousStatus: `bal=${plan.previousBalance}`,
+          newStatus: `bal=${plan.newBalance},non_revenue`,
+          reason: plan.reason,
+          relatedTransactionId: plan.txId,
+          idempotencyKey: plan.idempotencyKey,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+
+      return {
+        duplicate: false,
+        txId: plan.txId,
+        previousBalance: plan.previousBalance,
+        newBalance: plan.newBalance,
+        isCustomerRevenue: false,
+      };
+    });
+
+    return { ok: true, ...result };
+  }
+);
+
+/**
+ * Owner-only Fraud Investigation status & private evidence update (append-only audit recorded).
+ */
+exports.ownerUpdateInvestigationCase = onCall(
+  { region: "asia-southeast1" },
+  async (request) => {
+    const owner = requireVerifiedOwner(request);
+    const {
+      caseId,
+      status = "under_review",
+      internalNotes = "",
+      evidenceUrls = null,
+      reason = "",
+    } = request.data || {};
+    const cleanCaseId = String(caseId || "").trim();
+    if (!cleanCaseId || !["pending", "under_review", "completed", "dismissed"].includes(status)) {
+      throw new HttpsError("invalid-argument", "Valid caseId and status required.");
+    }
+    const cleanReason = String(reason || `Case status updated to ${status}`).trim().slice(0, 300);
+    const caseRef = db.collection("financialInvestigations").doc(cleanCaseId);
+    const nowMs = Date.now();
+
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(caseRef);
+      if (!snap.exists) throw new HttpsError("not-found", "Investigation case not found.");
+      const prev = snap.data() || {};
+      const patch = {
+        status,
+        internalNotes: String(internalNotes || prev.internalNotes || "").trim().slice(0, 1000),
+        updatedAtMillis: nowMs,
+        updatedAt: FieldValue.serverTimestamp(),
+      };
+      if (Array.isArray(evidenceUrls)) {
+        patch.privateEvidenceUrls = evidenceUrls
+          .map((u) => String(u || "").trim())
+          .filter((u) => u.length > 0 && u.length <= 2000)
+          .slice(0, 10);
+      }
+      tx.update(caseRef, patch);
+
+      const auditId = `ofa_inv_${cleanCaseId}_${nowMs}`;
+      tx.set(
+        db.collection("ownerFinancialAuditLogs").doc(auditId),
+        buildOwnerFinancialAuditRecord({
+          actionId: auditId,
+          ownerUid: owner.uid,
+          targetUid: String(prev.targetUid || ""),
+          targetAppId: String(prev.targetAppId || ""),
+          actionType: "investigation_status_change",
+          assetType: "ALL",
+          amount: 0,
+          previousStatus: String(prev.status || "pending"),
+          newStatus: status,
+          reason: cleanReason,
+          relatedTransactionId: String(prev.relatedTransactionId || cleanCaseId),
+          idempotencyKey: auditId,
+          createdAtMillis: nowMs,
+          serverTimestampValue: FieldValue.serverTimestamp(),
+        })
+      );
+    });
+
+    return { ok: true, caseId: cleanCaseId, status };
+  }
+);
+
+
+
 
 
 

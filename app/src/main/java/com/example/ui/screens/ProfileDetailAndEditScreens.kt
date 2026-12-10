@@ -45,15 +45,24 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.core.AppPreferences
 import com.example.data.AgentProfile
+import com.example.data.CountryCatalog
+import com.example.data.GiftCenterItem
 import com.example.data.SquarePost
 import com.example.data.UserProfile
+import com.example.data.level.LevelConfig
 import com.example.ui.components.*
 import com.example.ui.social.ProfilePhotoCropPreviewDialog
+import com.example.ui.theme.LocalLalaBrand
+import com.example.ui.theme.lalaScreenCanvasBrush
 
-private val ProfileInkDark = LalaLuxuryColors.InkPrimary
-private val ProfileInkMuted = LalaLuxuryColors.InkSecondary
-private val ProfileSoftBg = LalaLuxuryColors.LavenderCanvas
-private val ProfileDivider = LalaLuxuryColors.LavenderBorder
+private val ProfileInkDark: Color
+    @Composable get() = LocalLalaBrand.current.inkPrimary
+private val ProfileInkMuted: Color
+    @Composable get() = LocalLalaBrand.current.inkMuted
+private val ProfileSoftBg: Color
+    @Composable get() = LocalLalaBrand.current.canvasBottom
+private val ProfileDivider: Color
+    @Composable get() = LocalLalaBrand.current.cardBorder
 
 val LalaInterestTagCatalog = listOf(
     "Music", "Singing", "Gaming", "Travel", "Dance", "Chatting",
@@ -89,8 +98,12 @@ fun calculateProfileCompleteness(profile: UserProfile?, prefs: AppPreferences): 
 }
 
 fun formatPureNumericId(rawId: String?): String {
-    val digits = rawId.orEmpty().filter(Char::isDigit)
-    return digits.ifBlank { "5751172" }
+    val cleaned = rawId.orEmpty()
+        .trim()
+        .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
+        .removePrefix("#")
+        .replace(Regex("[^a-zA-Z0-9_-]"), "")
+    return cleaned.ifBlank { "5751172" }
 }
 
 fun calculateAgeFromDob(dob: String): Int {
@@ -111,6 +124,8 @@ fun UserProfileDetailScreen(
     prefs: AppPreferences,
     agentProfile: AgentProfile?,
     myPosts: List<SquarePost>,
+    giftCatalog: List<GiftCenterItem> = emptyList(),
+    levelConfig: LevelConfig = LevelConfig(),
     onCopyMessage: (String) -> Unit,
     onToggleOnline: (Boolean) -> Unit,
     onAddPhotoToWall: (Uri) -> Unit,
@@ -127,6 +142,8 @@ fun UserProfileDetailScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var selectedSubTab by remember { mutableIntStateOf(2) } // Default to Profile tab (index 2)
+    var levelPopupIsWealth by remember { mutableStateOf<Boolean?>(null) }
+    var showGiftWallSheet by remember { mutableStateOf(false) }
 
     val photoWallPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -138,10 +155,12 @@ fun UserProfileDetailScreen(
     val lalaId = formatPureNumericId(profile?.lalaId)
     val isOnline = profile?.online ?: true
     val sendingLv = maxOf(profile?.userLevel ?: 1, profile?.wealthLevel ?: 1).coerceIn(1, 100)
+    val charmLv = (profile?.charmLevel ?: 1).coerceIn(1, 100)
     val streamingLv = (profile?.streamingLevel ?: 1).coerceIn(1, 25)
     val followingCount = profile?.followingCount ?: 0
     val followersCount = profile?.followersCount ?: 0
-    val litGifts = (profile?.receivedGiftsCount ?: 0).coerceAtMost(12)
+    val activeCatalogCount = remember(giftCatalog) { giftCatalog.count { it.isAvailableForPurchase() }.coerceAtLeast(1) }
+    val litGifts = (profile?.receivedGiftsCount ?: 0).coerceAtLeast(0)
     val gender = profile?.gender?.lowercase() ?: "female"
     val age = calculateAgeFromDob(prefs.profileDob)
     val countryCode = profile?.countryCode?.ifBlank { "PK" } ?: "PK"
@@ -270,33 +289,19 @@ fun UserProfileDetailScreen(
                                 verticalAlignment = Alignment.Top,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                // Golden-Halo Avatar + Winged LALA Crest
-                                Box(modifier = Modifier.width(108.dp).height(82.dp)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(78.dp)
-                                            .clip(CircleShape)
-                                            .border(
-                                                width = 2.8.dp,
-                                                brush = Brush.linearGradient(LalaLuxuryColors.GoldGradient),
-                                                shape = CircleShape
-                                            )
-                                            .clickable(onClick = onOpenEditData)
-                                    ) {
-                                        if (!profile?.avatarUri.isNullOrBlank()) {
-                                            LalaAsyncImage(
-                                                model = profile!!.avatarUri,
-                                                contentDescription = "$displayName avatar",
-                                                contentScale = ContentScale.Crop,
-                                                allowRetryOnError = false,
-                                                fallbackContent = {
-                                                    LalaAvatarBadge(name = displayName, size = 78.dp, highlightGold = true)
-                                                },
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                        } else {
-                                            LalaAvatarBadge(name = displayName, size = 78.dp, highlightGold = true)
-                                        }
+                                // Equipped Dress Store Frame + Avatar + Winged LALA Crest
+                                Box(modifier = Modifier.width(114.dp).height(88.dp), contentAlignment = Alignment.CenterStart) {
+                                    Box(modifier = Modifier.clickable(onClick = onOpenEditData)) {
+                                        com.example.ui.components.FramedUserAvatar(
+                                            avatarUri = profile?.avatarUri,
+                                            displayName = displayName,
+                                            frameId = profile?.equippedFrameId,
+                                            frameAssetUrl = profile?.equippedFrameUrl,
+                                            frameScale = profile?.equippedFrameScale ?: 1f,
+                                            size = 78.dp,
+                                            userLevel = profile?.wealthLevel ?: profile?.userLevel ?: 1,
+                                            vipTier = profile?.vipTier ?: 0
+                                        )
                                     }
                                     // Winged golden LALA badge overlapping right of avatar
                                     Surface(
@@ -369,13 +374,19 @@ fun UserProfileDetailScreen(
                                 )
                             }
 
-                            // Sending Level (1–100) + Streaming Level (1–25) + ID copy pill + Face Status
+                            // Unified Wealth Level + Charm Level + ID copy pill + Face Status
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                CompactLevelBadge(level = sendingLv)
-                                CompactStreamingLevelBadge(streamingLevel = streamingLv)
+                                CompactLevelBadge(
+                                    level = sendingLv,
+                                    onClick = { levelPopupIsWealth = true }
+                                )
+                                com.example.ui.components.CompactCharmLevelBadge(
+                                    level = charmLv,
+                                    onClick = { levelPopupIsWealth = false }
+                                )
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
                                     color = Color(0x3DFFFFFF),
@@ -440,7 +451,7 @@ fun UserProfileDetailScreen(
                                 }
                             }
 
-                            // Glowing Violet-Rimmed Gift Gallery Glass Bar
+                            // Glowing Violet-Rimmed Gift Gallery Glass Bar (Dynamic Gift Wall)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = Color(0x4A2B096B),
@@ -448,7 +459,7 @@ fun UserProfileDetailScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 18.dp)
-                                    .clickable(onClick = onOpenGiftCenter)
+                                    .clickable { showGiftWallSheet = true }
                                     .testTag("profile_detail_gift_gallery_bar")
                             ) {
                                 Row(
@@ -469,7 +480,7 @@ fun UserProfileDetailScreen(
                                             modifier = Modifier.size(19.dp)
                                         )
                                         Text(
-                                            text = "Gift Gallery",
+                                            text = "Gift Wall",
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 14.sp
@@ -477,7 +488,7 @@ fun UserProfileDetailScreen(
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = "Lit: $litGifts/12",
+                                            text = "$litGifts received • $activeCatalogCount gifts",
                                             color = LalaLuxuryColors.GoldBright,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 13.sp
@@ -961,29 +972,46 @@ fun UserProfileDetailScreen(
                             }
 
                             1 -> {
-                                // Likes & Gifts Tab
+                                // Likes & Dynamic Gift Wall Tab
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                                     verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Text("Received Gifts & Likes", color = ProfileInkDark, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                                     Text("Total Likes: ${profile?.totalLikes ?: 0} • Gifts Received: ${profile?.receivedGiftsCount ?: 0}", color = ProfileInkMuted, fontSize = 13.sp)
-                                    Button(onClick = onOpenGiftCenter, shape = RoundedCornerShape(12.dp)) {
-                                        Text("Open Gift Center")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Button(onClick = { showGiftWallSheet = true }, shape = RoundedCornerShape(12.dp)) {
+                                            Text("Open Gift Wall")
+                                        }
+                                        OutlinedButton(onClick = onOpenGiftCenter, shape = RoundedCornerShape(12.dp)) {
+                                            Text("Gift Store")
+                                        }
                                     }
                                 }
                             }
 
                             else -> {
-                                // Medals & Badges Tab
+                                // Clean Auto-Unlocking Level Medals Tab
+                                val unlocked = remember(sendingLv, charmLv) {
+                                    autoUnlockedLevelMedals(sendingLv, charmLv)
+                                }
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(20.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text("Medals & Honor Badges", color = ProfileInkDark, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                    Text("Sending Lv.$sendingLv • Streaming Lv.$streamingLv • VIP Tier ${profile?.vipTier ?: 0}", color = ProfileInkMuted, fontSize = 13.sp)
+                                    Text(
+                                        text = "Level Medals (${unlocked.size}/${LalaMilestoneLevelMedals.size})",
+                                        color = ProfileInkDark,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                    Text(
+                                        text = "Wealth Lv.$sendingLv • Charm Lv.$charmLv • Auto-unlocks at milestone levels.",
+                                        color = ProfileInkMuted,
+                                        fontSize = 13.sp
+                                    )
                                     Button(onClick = onOpenMedalWall, shape = RoundedCornerShape(12.dp)) {
-                                        Text("Explore Medal Wall")
+                                        Text("View Level Medals")
                                     }
                                 }
                             }
@@ -991,6 +1019,29 @@ fun UserProfileDetailScreen(
                     }
                 }
             }
+        }
+
+        levelPopupIsWealth?.let { isWealth ->
+            val charmExp = maxOf(
+                profile?.totalEarnedDiamonds ?: 0L,
+                profile?.rewardPointsBalance ?: 0L
+            ).coerceAtLeast(0L)
+            LevelProgressQuickDialog(
+                isWealth = isWealth,
+                currentLevel = if (isWealth) sendingLv else charmLv,
+                currentExp = if (isWealth) (profile?.totalGiftedCoins ?: 0L).coerceAtLeast(0L) else charmExp,
+                thresholds = if (isWealth) levelConfig.effectiveWealthThresholds() else levelConfig.effectiveCharmThresholds(),
+                onDismiss = { levelPopupIsWealth = null }
+            )
+        }
+
+        if (showGiftWallSheet) {
+            DynamicGiftWallBottomSheet(
+                targetUid = profile?.userId.orEmpty(),
+                displayName = displayName,
+                giftCatalog = giftCatalog,
+                onDismiss = { showGiftWallSheet = false }
+            )
         }
     }
 }
@@ -1095,23 +1146,25 @@ fun ProfileEditDataScreen(
         }
     }
 
-    Surface(
+    val brand = LocalLalaBrand.current
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("profile_edit_data_screen"),
-        color = Color.White
+            .background(lalaScreenCanvasBrush())
+            .testTag("profile_edit_data_screen")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            // Crisp White Centered Two-Line Top Bar
+            // Pro Centered Two-Line Top Bar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(64.dp)
-                    .background(Color.White)
+                    .background(brand.navBarBg)
                     .padding(horizontal = 8.dp)
             ) {
                 IconButton(
@@ -1230,8 +1283,9 @@ fun ProfileEditDataScreen(
                                 modifier = Modifier
                                     .weight(2f)
                                     .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFF5F6FA))
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(brand.subtleSurface)
+                                    .border(1.dp, brand.cardBorder, RoundedCornerShape(14.dp))
                                     .clickable {
                                         avatarPicker.launch(
                                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1601,24 +1655,38 @@ fun ProfileEditDataScreen(
     }
 
     if (showCountryDialog) {
+        var countryQuery by remember { mutableStateOf("") }
+        val filteredCountries = remember(countryQuery) { CountryCatalog.search(countryQuery) }
         AlertDialog(
             onDismissRequest = { showCountryDialog = false },
-            title = { Text("Select Country/Region") },
+            title = { Text("Select Country / Region (${CountryCatalog.allCountries.size})") },
             text = {
-                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                    items(LalaCountryOptions) { (code, name) ->
-                        ListItem(
-                            headlineContent = { Text("${countryFlag(name)} $name") },
-                            trailingContent = {
-                                if (currentCountryName.equals(name, ignoreCase = true)) {
-                                    Icon(Icons.Default.Check, contentDescription = null)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = countryQuery,
+                        onValueChange = { countryQuery = it },
+                        placeholder = { Text("Search country or ISO code...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("profile_country_search_input")
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(filteredCountries, key = { it.isoCode }) { info ->
+                            ListItem(
+                                headlineContent = { Text("${info.flag} ${info.name}") },
+                                supportingContent = { Text("${info.isoCode} • ${info.currencyCode}", fontSize = 11.sp) },
+                                trailingContent = {
+                                    if (currentCountryCode.equals(info.isoCode, ignoreCase = true) ||
+                                        currentCountryName.equals(info.name, ignoreCase = true)
+                                    ) {
+                                        Icon(Icons.Default.Check, contentDescription = null)
+                                    }
+                                },
+                                modifier = Modifier.clickable {
+                                    onUpdateProfile(currentName, currentBio, info.isoCode, info.name, currentGender)
+                                    showCountryDialog = false
                                 }
-                            },
-                            modifier = Modifier.clickable {
-                                onUpdateProfile(currentName, currentBio, code, name, currentGender)
-                                showCountryDialog = false
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             },
@@ -1724,12 +1792,14 @@ private fun PhotoWallSmallSlot(
     onAddOrReplace: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val brand = LocalLalaBrand.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFFF5F6FA))
+            .clip(RoundedCornerShape(14.dp))
+            .background(brand.subtleSurface)
+            .border(1.dp, brand.cardBorder, RoundedCornerShape(14.dp))
             .clickable(onClick = onAddOrReplace),
         contentAlignment = Alignment.Center
     ) {

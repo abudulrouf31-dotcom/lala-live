@@ -23,8 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.example.ui.theme.LocalLalaBrand
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -63,39 +65,39 @@ import kotlin.math.sin
  * and Luminous Lavender Pearl surfaces for a cohesive, ultra-polished experience.
  */
 object LalaLuxuryColors {
-    val RoyalDeep = Color(0xFF26065C)
-    val RoyalPurple = Color(0xFF5D13E8)
-    val ElectricViolet = Color(0xFF8B2CF5)
-    val NeonMagenta = Color(0xFFD91BFF)
-    val HotPink = Color(0xFFFF2E93)
-    val OrchidGlow = Color(0xFFF0A6FF)
+    val RoyalDeep = Color(0xFF141A30)
+    val RoyalPurple = Color(0xFF4C3FD6)
+    val ElectricViolet = Color(0xFF6E5CF6)
+    val NeonMagenta = Color(0xFF8C7BFF)
+    val HotPink = Color(0xFFF04E7E)
+    val OrchidGlow = Color(0xFFC9C2FF)
 
-    val GoldBright = Color(0xFFFFE78F)
-    val GoldChampion = Color(0xFFFFC83D)
-    val GoldRich = Color(0xFFE6910A)
-    val GoldDeep = Color(0xFF9A5700)
+    val GoldBright = Color(0xFFF9E2A2)
+    val GoldChampion = Color(0xFFE8BE63)
+    val GoldRich = Color(0xFFC89632)
+    val GoldDeep = Color(0xFF8F6518)
 
-    val LavenderCanvas = Color(0xFFF6F0FF)
-    val LavenderCanvasBottom = Color(0xFFFAF6FF)
+    val LavenderCanvas = Color(0xFFF3F5FA)
+    val LavenderCanvasBottom = Color(0xFFF7F8FC)
     val PearlSurface = Color(0xFFFFFFFF)
-    val PearlLavenderTint = Color(0xFFFAF5FF)
-    val LavenderBorder = Color(0xFFE7D8FF)
-    val LavenderBorderStrong = Color(0xFFD2B4FF)
+    val PearlLavenderTint = Color(0xFFEEF1F8)
+    val LavenderBorder = Color(0xFFE1E6F2)
+    val LavenderBorderStrong = Color(0xFFCBD4E8)
 
-    val InkPrimary = Color(0xFF1A0E33)
-    val InkSecondary = Color(0xFF5B4A80)
-    val InkMuted = Color(0xFF8F7EB3)
+    val InkPrimary = Color(0xFF111626)
+    val InkSecondary = Color(0xFF4F5A75)
+    val InkMuted = Color(0xFF7D87A1)
 
-    val StageAbyss = Color(0xFF0E0424)
-    val StageMid = Color(0xFF240954)
-    val StageGlow = Color(0xFF4C119C)
-    val StageGlass = Color(0xB8180838)
+    val StageAbyss = Color(0xFF090C15)
+    val StageMid = Color(0xFF141B30)
+    val StageGlow = Color(0xFF2B3263)
+    val StageGlass = Color(0xC2101626)
 
-    val HeaderGradient = listOf(Color(0xFF2D076E), Color(0xFF6B14EC), Color(0xFFD41FFF))
-    val MagentaVioletGradient = listOf(Color(0xFF831CF7), Color(0xFFE01FFF), Color(0xFFFF2E93))
-    val GoldGradient = listOf(Color(0xFFFFE58A), Color(0xFFFFC131), Color(0xFFE0870B))
+    val HeaderGradient = listOf(Color(0xFF141A30), Color(0xFF282D5E), Color(0xFF5348D6))
+    val MagentaVioletGradient = listOf(Color(0xFF3E35B8), Color(0xFF6E5CF6), Color(0xFF8C7BFF))
+    val GoldGradient = listOf(Color(0xFFF9E2A2), Color(0xFFE8BE63), Color(0xFFC89632))
     val LavenderPageBrush = Brush.verticalGradient(
-        listOf(Color(0xFFF4EAFF), Color(0xFFF8F3FF), Color(0xFFFDFBFF))
+        listOf(Color(0xFFEDF0FA), Color(0xFFF3F5FA), Color(0xFFF8F9FD))
     )
 }
 
@@ -270,12 +272,13 @@ fun LalaRoyalWaveHeader(
     bottomCornerRadius: Dp = 24.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val brand = LocalLalaBrand.current
     val shimmerAnim = rememberInfiniteTransition(label = "royal_header_shimmer")
     val wavePhase by shimmerAnim.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 6400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "wave_phase"
@@ -288,46 +291,43 @@ fun LalaRoyalWaveHeader(
             .background(
                 Brush.linearGradient(
                     colors = listOf(
-                        Color(0xFF280668),
-                        Color(0xFF6314EB),
-                        Color(0xFFB81BF7),
-                        Color(0xFFE024CC)
+                        brand.headerStart,
+                        brand.headerMid,
+                        brand.headerEnd
                     ),
                     start = Offset(0f, 0f),
-                    end = Offset(980f, 340f)
+                    end = Offset(980f, 360f)
                 )
             )
     ) {
-        // Flowing silk energy waves & subtle twinkling stars
+        // Refined ambient sheen & delicate champagne ribbon
         Canvas(modifier = Modifier.matchParentSize()) {
             val w = size.width
             val h = size.height
             if (w <= 1f || h <= 1f) return@Canvas
-            val shift = (wavePhase - 0.5f) * w * 0.08f
-            val highlightRadius = (w * 0.56f).coerceAtLeast(1f)
+            val shift = (wavePhase - 0.5f) * w * 0.06f
+            val highlightRadius = (w * 0.54f).coerceAtLeast(1f)
 
-            // Glowing radial highlight top-center
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color(0x66FF55E0),
-                        Color(0x289B3BFF),
+                        brand.gold.copy(alpha = 0.22f),
+                        brand.headerEnd.copy(alpha = 0.14f),
                         Color.Transparent
                     ),
-                    center = Offset(w * 0.52f + shift, h * 0.18f),
+                    center = Offset(w * 0.78f + shift, h * 0.14f),
                     radius = highlightRadius
                 ),
                 radius = highlightRadius,
-                center = Offset(w * 0.52f + shift, h * 0.18f)
+                center = Offset(w * 0.78f + shift, h * 0.14f)
             )
 
-            // Flowing magenta-orchid ribbon 1
             val wave1 = Path().apply {
-                moveTo(-w * 0.05f, h * 0.84f)
+                moveTo(-w * 0.05f, h * 0.86f)
                 cubicTo(
-                    w * 0.28f + shift, h * 0.42f,
-                    w * 0.65f - shift, h * 1.05f,
-                    w * 1.08f, h * 0.46f
+                    w * 0.28f + shift, h * 0.48f,
+                    w * 0.68f - shift, h * 1.02f,
+                    w * 1.08f, h * 0.54f
                 )
             }
             drawPath(
@@ -335,41 +335,16 @@ fun LalaRoyalWaveHeader(
                 brush = Brush.horizontalGradient(
                     listOf(
                         Color.Transparent,
-                        Color(0x88FF7CF5),
-                        Color(0xAAFFFFFF),
-                        Color(0x66FFD15C),
+                        Color.White.copy(alpha = 0.22f),
+                        brand.gold.copy(alpha = 0.45f),
                         Color.Transparent
-                    )
-                ),
-                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
-            )
-
-            // Secondary lower silk highlight ribbon
-            val wave2 = Path().apply {
-                moveTo(-w * 0.05f, h * 0.96f)
-                cubicTo(
-                    w * 0.35f - shift, h * 0.66f,
-                    w * 0.72f + shift, h * 1.12f,
-                    w * 1.06f, h * 0.72f
-                )
-            }
-            drawPath(
-                path = wave2,
-                brush = Brush.horizontalGradient(
-                    listOf(
-                        Color(0x44FFD15C),
-                        Color(0x66F3A8FF),
-                        Color(0x33FFFFFF)
                     )
                 ),
                 style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
             )
 
-            // Crisp 4-point decorative star sparkles
-            drawFourPointStar(Offset(w * 0.16f, h * 0.32f), 5.dp.toPx(), Color.White.copy(alpha = 0.65f))
-            drawFourPointStar(Offset(w * 0.44f, h * 0.24f), 3.5.dp.toPx(), LalaLuxuryColors.GoldBright.copy(alpha = 0.75f))
-            drawFourPointStar(Offset(w * 0.72f, h * 0.34f), 4.5.dp.toPx(), Color.White.copy(alpha = 0.55f))
-            drawFourPointStar(Offset(w * 0.91f, h * 0.26f), 3.dp.toPx(), LalaLuxuryColors.GoldBright.copy(alpha = 0.65f))
+            drawFourPointStar(Offset(w * 0.18f, h * 0.30f), 3.2.dp.toPx(), Color.White.copy(alpha = 0.35f))
+            drawFourPointStar(Offset(w * 0.76f, h * 0.26f), 3.6.dp.toPx(), brand.gold.copy(alpha = 0.55f))
         }
 
         Column(
@@ -725,14 +700,17 @@ fun LalaLuxuryFooterWave(modifier: Modifier = Modifier) {
 }
 
 /**
- * Unified 5-tab Royal Purple → Electric Magenta glowing Bottom Navigation Bar.
- * Preserves ALL 5 MainTabs (`Live`, `Party`, `Moments`, `Message`, `Me`) with exact testTags
- * while giving the center tab an elevated luminous circular emblem matching the luxury reference.
+ * Crisp HD White 5-Tab Bottom Navigation Bar matching the reference design:
+ * - Pure white background with subtle 0.8dp hairline top border & navigationBarsPadding
+ * - 5 evenly spaced tabs: Live, Party, Moments, Message (with red badge), Me (with optional badge)
+ * - Active tab: vibrant purple filled icon + purple SemiBold label
+ * - Inactive tabs: crisp dark charcoal outlined icon + dark Medium label
  */
 data class LalaNavTabSpec(
     val key: String,
     val label: String,
     val icon: ImageVector,
+    val activeIcon: ImageVector = icon,
     val badgeCount: Int = 0,
     val isCenterFeatured: Boolean = false
 )
@@ -744,50 +722,36 @@ fun LalaRoyalBottomNavBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(Color.Transparent)
+    val brand = LocalLalaBrand.current
+    val activeAccent = if (brand.isDark) brand.gold else MaterialTheme.colorScheme.primary
+    val activePillBg = if (brand.isDark) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    }
+    val inactiveInk = brand.inkMuted
+
+    Surface(
+        color = brand.navBarBg,
+        shadowElevation = if (brand.isDark) 0.dp else 8.dp,
+        modifier = modifier.fillMaxWidth()
     ) {
-        // Main glowing Royal Purple → Electric Magenta dock surface
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 12.dp)
-                .shadow(
-                    elevation = 14.dp,
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                    ambientColor = Color(0xFF7B19F0),
-                    spotColor = Color(0xFFD91BFF)
-                )
-                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            Color(0xFF3E0B9E),
-                            Color(0xFF7819F2),
-                            Color(0xFFA91DF7),
-                            Color(0xFF6B15E8)
-                        )
-                    )
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.horizontalGradient(
-                        listOf(
-                            Color(0x66F3B4FF),
-                            Color(0xCCFFE9A3),
-                            Color(0x66F3B4FF)
-                        )
-                    ),
-                    shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-                )
+                .background(brand.navBarBg)
                 .navigationBarsPadding()
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(brand.navBarBorder)
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(64.dp)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -796,168 +760,76 @@ fun LalaRoyalBottomNavBar(
                     val interaction = remember { MutableInteractionSource() }
                     val pressed by interaction.collectIsPressedAsState()
                     val scale by animateFloatAsState(
-                        targetValue = if (pressed) 0.90f else 1f,
+                        targetValue = if (pressed) 0.92f else 1f,
                         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                         label = "nav_scale_$idx"
                     )
 
-                    if (tab.isCenterFeatured) {
-                        // Reserve center slot space; floating button draws over it cleanly
-                        Spacer(modifier = Modifier.weight(1f))
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                }
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = null,
-                                    onClick = { onSelect(idx) }
-                                )
-                                .testTag("nav_tab_${tab.key}"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = tab.label,
-                                    tint = if (selected) Color.White else Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(if (selected) 24.dp else 22.dp)
-                                )
-                                if (tab.badgeCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .offset(x = 10.dp, y = (-5).dp)
-                                            .defaultMinSize(minWidth = 17.dp, minHeight = 17.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(0xFFFF2B56))
-                                            .border(1.dp, Color.White, CircleShape)
-                                            .padding(horizontal = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = if (tab.badgeCount > 99) "99+" else "${tab.badgeCount}",
-                                            color = Color.White,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            lineHeight = 10.sp
-                                        )
-                                    }
-                                }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
                             }
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = tab.label,
-                                color = if (selected) Color.White else Color.White.copy(alpha = 0.76f),
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                                maxLines = 1
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                onClick = { onSelect(idx) }
                             )
-                            Spacer(Modifier.height(2.dp))
+                            .testTag("nav_tab_${tab.key}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Box(
                                 modifier = Modifier
-                                    .width(if (selected) 20.dp else 0.dp)
-                                    .height(2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (selected) LalaLuxuryColors.GoldChampion else Color.Transparent
+                                    .width(50.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) activePillBg else Color.Transparent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) tab.activeIcon else tab.icon,
+                                    contentDescription = tab.label,
+                                    tint = if (selected) activeAccent else inactiveInk,
+                                    modifier = Modifier.size(if (selected) 23.dp else 22.dp)
+                                )
+                            }
+                            if (tab.badgeCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-3).dp)
+                                        .defaultMinSize(minWidth = 18.dp, minHeight = 16.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0xFFEF4444))
+                                        .border(1.5.dp, brand.navBarBg, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 4.5.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (tab.badgeCount > 99) "99+" else "${tab.badgeCount}",
+                                        color = Color.White,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        lineHeight = 10.sp
                                     )
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Elevated glowing center circular button for the middle tab (Moments)
-        val centerIdx = tabs.indexOfFirst { it.isCenterFeatured }
-        if (centerIdx >= 0) {
-            val centerTab = tabs[centerIdx]
-            val selected = selectedIndex == centerIdx
-            val interaction = remember { MutableInteractionSource() }
-            val pressed by interaction.collectIsPressedAsState()
-            val scale by animateFloatAsState(
-                targetValue = if (pressed) 0.90f else if (selected) 1.05f else 1f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                label = "center_nav_scale"
-            )
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .navigationBarsPadding()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
-                        onClick = { onSelect(centerIdx) }
-                    )
-                    .testTag("nav_tab_${centerTab.key}")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(54.dp)
-                        .drawBehind {
-                            val glowRadius = size.maxDimension * 0.72f
-                            if (glowRadius <= 1f) return@drawBehind
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    listOf(
-                                        Color(0x99F06BFF),
-                                        Color(0x448B2CF5),
-                                        Color.Transparent
-                                    ),
-                                    center = center,
-                                    radius = glowRadius
-                                ),
-                                radius = glowRadius
-                            )
-                        }
-                        .shadow(10.dp, CircleShape, ambientColor = Color(0xFFD91BFF), spotColor = Color(0xFF7B19F0))
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                if (selected) {
-                                    listOf(Color(0xFFFF2E93), Color(0xFFB31DFF), Color(0xFF6B15F2))
-                                } else {
-                                    listOf(Color(0xFF8B2CF5), Color(0xFF5D13E8))
                                 }
-                            )
+                            }
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) activeAccent else inactiveInk,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
-                        .border(
-                            width = 2.dp,
-                            brush = Brush.linearGradient(
-                                if (selected) listOf(Color(0xFFFFF2B0), Color(0xFFFFC83D), Color(0xFFFF96E8))
-                                else listOf(Color.White.copy(alpha = 0.85f), Color(0xCCB98CFF))
-                            ),
-                            shape = CircleShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (selected) centerTab.icon else Icons.Default.Videocam,
-                        contentDescription = centerTab.label,
-                        tint = Color.White,
-                        modifier = Modifier.size(25.dp)
-                    )
+                    }
                 }
-                Text(
-                    text = centerTab.label,
-                    color = if (selected) LalaLuxuryColors.GoldBright else Color.White.copy(alpha = 0.88f),
-                    fontSize = 9.sp,
-                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    maxLines = 1
-                )
             }
         }
     }

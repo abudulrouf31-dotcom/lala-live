@@ -272,7 +272,8 @@ class FirestoreSchemaInitializer(
             return@callbackFlow
         }
         val reg = db.collection(FirestoreCollections.LIVE_ROOMS)
-            .whereEqualTo("privateRoom", false)
+            .whereEqualTo("status", RoomStatus.LIVE.firestoreValue)
+            .limit(200L)
             .addSnapshotListener { snap, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, FirestoreCollections.LIVE_ROOMS)
@@ -284,7 +285,7 @@ class FirestoreSchemaInitializer(
                         EconomicLiveRoom::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
-                }?.filter { it.status == RoomStatus.LIVE.firestoreValue }
+                }?.filter { it.status == RoomStatus.LIVE.firestoreValue && !it.privateRoom }
                     ?.sortedByDescending { it.popularityScore }
                     .orEmpty()
                 trySend(rooms)

@@ -287,6 +287,10 @@ class CommissionRepository(
                 }
 
                 val senderSnap = tx.get(senderRef)
+                com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                    snap = senderSnap,
+                    operation = com.example.data.security.FinancialOperationType.COIN_TRANSFER
+                )
                 val liveCoins = (senderSnap.getLong("coinsBalance") ?: 0L).coerceAtLeast(0L)
                 if (liveCoins < coinsAmount) {
                     throw IllegalStateException("Insufficient coins balance ($liveCoins available, need $coinsAmount).")

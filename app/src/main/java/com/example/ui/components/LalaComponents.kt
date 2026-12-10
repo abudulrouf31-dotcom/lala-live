@@ -63,47 +63,65 @@ fun LalaTopBar(
     onBack: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
+    val brand = LocalLalaBrand.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .background(
                 Brush.horizontalGradient(
-                    listOf(Color(0xFF280668), Color(0xFF6314EB), Color(0xFFB81BF7))
+                    listOf(brand.headerStart, brand.headerMid, brand.headerEnd)
                 )
             )
     ) {
-        TopAppBar(
-            title = {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            navigationIcon = {
-                if (onBack != null) {
-                    IconButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("top_bar_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Navigate back",
-                            tint = Color.White
-                        )
+        Column(modifier = Modifier.fillMaxWidth()) {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    if (onBack != null) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.testTag("top_bar_back_button")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Navigate back",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
                     }
-                }
-            },
-            actions = actions,
-            colors = TopAppBarDefaults.topAppBarColors(
-                containerColor = Color.Transparent,
-                titleContentColor = Color.White,
-                actionIconContentColor = Color.White,
-                navigationIconContentColor = Color.White
+                },
+                actions = actions,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    titleContentColor = Color.White,
+                    actionIconContentColor = Color.White,
+                    navigationIconContentColor = Color.White
+                )
             )
-        )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(brand.gold.copy(alpha = 0.22f))
+            )
+        }
     }
 }
 
@@ -111,18 +129,19 @@ fun LalaTopBar(
 fun LalaCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant,
-    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    containerColor: Color = LocalLalaBrand.current.cardSurface,
+    borderColor: Color = LocalLalaBrand.current.cardBorder,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val brand = LocalLalaBrand.current
+    val shape = RoundedCornerShape(20.dp)
     Surface(
         modifier = modifier
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = shape,
         color = containerColor,
-        shadowElevation = 2.dp,
+        shadowElevation = if (brand.isDark) 0.dp else 2.dp,
         border = BorderStroke(1.dp, borderColor)
     ) {
         Column(modifier = Modifier.padding(contentPadding), content = content)
@@ -138,18 +157,20 @@ fun LalaGradientButton(
     icon: ImageVector? = null,
     testTagName: String? = null
 ) {
+    val brand = LocalLalaBrand.current
+    val primary = MaterialTheme.colorScheme.primary
     val gradient = Brush.horizontalGradient(
-        if (enabled) LalaLuxuryColors.MagentaVioletGradient
-        else listOf(Color.Gray.copy(alpha = 0.4f), Color.Gray.copy(alpha = 0.4f))
+        if (enabled) listOf(brand.headerMid, primary, brand.headerEnd)
+        else listOf(Color.Gray.copy(alpha = 0.35f), Color.Gray.copy(alpha = 0.35f))
     )
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = Color.Transparent,
         border = BorderStroke(
             width = 1.dp,
-            color = if (enabled) Color(0xAAFFE6A3) else Color.Transparent
+            color = if (enabled) brand.gold.copy(alpha = 0.45f) else Color.Transparent
         ),
-        shadowElevation = if (enabled) 5.dp else 0.dp,
+        shadowElevation = if (enabled) 4.dp else 0.dp,
         modifier = modifier
             .heightIn(min = 50.dp)
             .clip(RoundedCornerShape(999.dp))
@@ -158,7 +179,7 @@ fun LalaGradientButton(
             .then(if (testTagName != null) Modifier.testTag(testTagName) else Modifier)
     ) {
         Box(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(
@@ -177,7 +198,7 @@ fun LalaGradientButton(
                 Text(
                     text = text,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

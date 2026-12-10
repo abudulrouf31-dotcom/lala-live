@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,25 +39,34 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.AppNotification
 import com.example.data.Conversation
+import com.example.data.GlobalUserSearchStore
 import com.example.data.OfficialAnnouncement
 import com.example.data.PublicProfile
 import com.example.ui.components.LalaAsyncImage
 import com.example.ui.components.LalaAvatarBadge
 import com.example.ui.components.formatTimestamp
-import com.example.ui.theme.LalaLiveTheme
+import com.example.ui.theme.LocalLalaBrand
 import com.google.firebase.auth.FirebaseAuth
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val FeedCanvasBg = Color(0xFFF6F7FB)
-private val InkPrimary = Color(0xFF161922)
-private val InkSecondary = Color(0xFF7B8190)
-private val InkMuted = Color(0xFF9EA4B3)
-private val UnreadPinkBg = Color(0xFFFFEBF0)
-private val UnreadPinkText = Color(0xFFF04E78)
-private val DetailsLinkBlue = Color(0xFF5668DC)
-private val SoftInputBg = Color(0xFFF3F5FA)
+private val FeedCanvasBg: Color
+    @Composable get() = MaterialTheme.colorScheme.background
+private val InkPrimary: Color
+    @Composable get() = LocalLalaBrand.current.inkPrimary
+private val InkSecondary: Color
+    @Composable get() = LocalLalaBrand.current.inkSecondary
+private val InkMuted: Color
+    @Composable get() = LocalLalaBrand.current.inkMuted
+private val UnreadPinkBg: Color
+    @Composable get() = Color(0xFFFF3B6E).copy(alpha = 0.14f)
+private val UnreadPinkText = Color(0xFFFF4D7D)
+private val DetailsLinkBlue: Color
+    @Composable get() = LocalLalaBrand.current.accentPrimary
+private val SoftInputBg: Color
+    @Composable get() = LocalLalaBrand.current.subtleSurface
 
 internal fun pureNumericUserId(raw: String?): String {
     val digits = raw.orEmpty().replace(Regex("[^0-9]"), "")
@@ -75,13 +85,14 @@ private fun CompactLightTopBar(
     onBack: () -> Unit,
     trailing: @Composable RowScope.() -> Unit = {}
 ) {
-    Surface(color = Color.White, shadowElevation = 0.5.dp) {
+    val brand = LocalLalaBrand.current
+    Surface(color = brand.cardSurface, shadowElevation = 0.5.dp) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .height(48.dp)
+                    .height(52.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -94,15 +105,14 @@ private fun CompactLightTopBar(
                     Icon(
                         Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = "Back",
-                        tint = InkPrimary,
+                        tint = brand.inkPrimary,
                         modifier = Modifier.size(26.dp)
                     )
                 }
                 Text(
                     text = title,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = InkPrimary,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = brand.inkPrimary,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -115,7 +125,7 @@ private fun CompactLightTopBar(
                     content = trailing
                 )
             }
-            HorizontalDivider(color = Color(0xFFF0F2F7), thickness = 0.8.dp)
+            HorizontalDivider(color = brand.cardBorder, thickness = 0.8.dp)
         }
     }
 }
@@ -313,136 +323,131 @@ fun OfficialAnnouncementFeedScreen(
         }
     }
 
-    LalaLiveTheme(darkTheme = false) {
-        Scaffold(
-            containerColor = FeedCanvasBg,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                CompactLightTopBar(
-                    title = "Official Announcement",
-                    backTag = "official_ann_back",
-                    onBack = onBack
-                )
-            }
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                items(announcements, key = { it.id }) { ann ->
-                    val isUnread = ann.id in initiallyUnread && ann.id !in readAnnouncementIds
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
-                        shadowElevation = 0.5.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("official_ann_card_${ann.id}")
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+    val brand = LocalLalaBrand.current
+    Scaffold(
+        containerColor = FeedCanvasBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            CompactLightTopBar(
+                title = "Official Announcement",
+                backTag = "official_ann_back",
+                onBack = onBack
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(announcements, key = { it.id }) { ann ->
+                val isUnread = ann.id in initiallyUnread && ann.id !in readAnnouncementIds
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = brand.cardSurface,
+                    border = BorderStroke(0.9.dp, brand.cardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("official_ann_card_${ann.id}")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = ann.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = InkPrimary
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text(
-                                text = ann.title,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = InkPrimary,
-                                lineHeight = 19.sp
+                                text = ann.dateLabel.ifBlank { formatTimestamp(ann.createdAt) },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted
                             )
-                            Spacer(Modifier.height(5.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = ann.dateLabel.ifBlank { formatTimestamp(ann.createdAt) },
-                                    fontSize = 11.5.sp,
-                                    color = InkMuted
-                                )
-                                if (isUnread) {
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = UnreadPinkBg
-                                    ) {
-                                        Text(
-                                            text = "Unread",
-                                            color = UnreadPinkText,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                        )
-                                    }
+                            if (isUnread) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = UnreadPinkBg
+                                ) {
+                                    Text(
+                                        text = "Unread",
+                                        color = UnreadPinkText,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
                                 }
                             }
-                            Spacer(Modifier.height(10.dp))
-                            AnnouncementBannerArt(announcement = ann)
-                            Spacer(Modifier.height(10.dp))
-                            Text(
-                                text = ann.body,
-                                fontSize = 12.8.sp,
-                                color = Color(0xFF2B303C),
-                                lineHeight = 18.sp
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            HorizontalDivider(color = Color(0xFFF3F4F8), thickness = 0.8.dp)
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        onMarkRead(setOf(ann.id))
-                                        val target = ann.actionTarget.orEmpty()
-                                        if (target.isNotBlank() && target != "detail") {
-                                            onActionTarget(target)
-                                        } else {
-                                            detailAnnouncement = ann
-                                        }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        AnnouncementBannerArt(announcement = ann)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = ann.body,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = InkSecondary
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(color = brand.cardBorder, thickness = 0.8.dp)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onMarkRead(setOf(ann.id))
+                                    val target = ann.actionTarget.orEmpty()
+                                    if (target.isNotBlank() && target != "detail") {
+                                        onActionTarget(target)
+                                    } else {
+                                        detailAnnouncement = ann
                                     }
-                                    .padding(vertical = 2.dp)
-                                    .testTag("official_ann_details_${ann.id}"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = ann.actionLabel?.ifBlank { "Check for Details" } ?: "Check for Details",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = DetailsLinkBlue
-                                )
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = "Open details",
-                                    tint = InkPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                                }
+                                .padding(vertical = 2.dp)
+                                .testTag("official_ann_details_${ann.id}"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = ann.actionLabel?.ifBlank { "Check for Details" } ?: "Check for Details",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = DetailsLinkBlue
+                            )
+                            Icon(
+                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Open details",
+                                tint = InkPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
             }
         }
+    }
 
-        detailAnnouncement?.let { ann ->
-            AlertDialog(
-                onDismissRequest = { detailAnnouncement = null },
-                containerColor = Color.White,
-                title = { Text(ann.title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = InkPrimary) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(ann.dateLabel, fontSize = 11.5.sp, color = InkMuted)
-                        AnnouncementBannerArt(announcement = ann)
-                        Text(ann.body, fontSize = 13.sp, color = InkPrimary, lineHeight = 18.sp)
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { detailAnnouncement = null }) {
-                        Text("Close", color = DetailsLinkBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
+    detailAnnouncement?.let { ann ->
+        AlertDialog(
+            onDismissRequest = { detailAnnouncement = null },
+            containerColor = brand.cardSurface,
+            title = { Text(ann.title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = InkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(ann.dateLabel, style = MaterialTheme.typography.labelSmall, color = InkMuted)
+                    AnnouncementBannerArt(announcement = ann)
+                    Text(ann.body, style = MaterialTheme.typography.bodyMedium, color = InkSecondary)
                 }
-            )
-        }
+            },
+            confirmButton = {
+                TextButton(onClick = { detailAnnouncement = null }) {
+                    Text("Close", color = DetailsLinkBlue, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        )
     }
 }
 
@@ -471,196 +476,193 @@ fun AccountSecurityCenterScreen(
         }
     }
 
-    LalaLiveTheme(darkTheme = false) {
-        Scaffold(
-            containerColor = FeedCanvasBg,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                CompactLightTopBar(
-                    title = "Account Security Center",
-                    backTag = "security_center_back",
-                    onBack = onBack
+    val brand = LocalLalaBrand.current
+    Scaffold(
+        containerColor = FeedCanvasBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            CompactLightTopBar(
+                title = "Account Security Center",
+                backTag = "security_center_back",
+                onBack = onBack
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = brand.cardSurface,
+                    border = BorderStroke(0.9.dp, brand.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFFA5C5C)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Current Active Device",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = InkPrimary
+                                )
+                                Text(
+                                    text = "$currentDevice • $currentOs",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = InkSecondary
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = Color(0xFF159A57).copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "Active",
+                                    color = Color(0xFF22C55E),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = brand.cardBorder)
+                        SecurityKeyValueRow(label = "Signed-in Gmail", value = currentEmail)
+                        SecurityKeyValueRow(label = "Device Model", value = "$currentDevice ($currentOs)")
+                        SecurityKeyValueRow(label = "Session Checked", value = nowFormatted)
+                    }
+                }
+            }
+
+            item {
+                Text(
+                    text = "Recent Login Activity (${securityNotifications.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkSecondary,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                 )
             }
-        ) { padding ->
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+
+            if (securityNotifications.isEmpty()) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.White,
+                        shape = RoundedCornerShape(18.dp),
+                        color = brand.cardSurface,
+                        border = BorderStroke(0.9.dp, brand.cardBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Rounded.Shield, contentDescription = null, tint = Color(0xFFFA5C5C), modifier = Modifier.size(32.dp))
+                            Spacer(Modifier.height(8.dp))
+                            Text("Your account is protected", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = InkPrimary)
+                            Text(
+                                "Every login device, Gmail account, date, and time appears here automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(securityNotifications, key = { it.id }) { notif ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = brand.cardSurface,
+                        border = BorderStroke(0.9.dp, brand.cardBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { if (!notif.read) onMarkNotificationRead(notif.id) }
+                            .testTag("security_notif_${notif.id}")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFFA5C5C)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.VerifiedUser,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
-                                        text = "Current Active Device",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        text = notif.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = InkPrimary
                                     )
-                                    Text(
-                                        text = "$currentDevice • $currentOs",
-                                        fontSize = 12.sp,
-                                        color = InkSecondary
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color(0xFFE7F9EF)
-                                ) {
-                                    Text(
-                                        text = "Active",
-                                        color = Color(0xFF159A57),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            HorizontalDivider(color = Color(0xFFF1F2F6))
-                            SecurityKeyValueRow(label = "Signed-in Gmail", value = currentEmail)
-                            SecurityKeyValueRow(label = "Device Model", value = "$currentDevice ($currentOs)")
-                            SecurityKeyValueRow(label = "Session Checked", value = nowFormatted)
-                        }
-                    }
-                }
-
-                item {
-                    Text(
-                        text = "Recent Login Activity (${securityNotifications.size})",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = InkSecondary,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                }
-
-                if (securityNotifications.isEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(Icons.Rounded.Shield, contentDescription = null, tint = Color(0xFFFA5C5C), modifier = Modifier.size(30.dp))
-                                Spacer(Modifier.height(6.dp))
-                                Text("Your account is protected", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = InkPrimary)
-                                Text(
-                                    "Every login device, Gmail account, date, and time appears here automatically.",
-                                    fontSize = 12.sp,
-                                    color = InkSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    items(securityNotifications, key = { it.id }) { notif ->
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color.White,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { if (!notif.read) onMarkNotificationRead(notif.id) }
-                                .testTag("security_notif_${notif.id}")
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Surface(shape = RoundedCornerShape(7.dp), color = brand.accentPillBg) {
                                         Text(
-                                            text = notif.title,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = InkPrimary
+                                            text = "Official",
+                                            color = brand.accentPillText,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                         )
-                                        Surface(shape = RoundedCornerShape(7.dp), color = Color(0xFFECEEFF)) {
-                                            Text(
-                                                text = "Official",
-                                                color = Color(0xFF6B75D6),
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                    if (!notif.read) {
-                                        Surface(shape = RoundedCornerShape(8.dp), color = UnreadPinkBg) {
-                                            Text(
-                                                text = "Unread",
-                                                color = UnreadPinkText,
-                                                fontSize = 9.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                            )
-                                        }
                                     }
                                 }
-                                Text(
-                                    text = formatTimestamp(notif.createdAt),
-                                    fontSize = 11.sp,
-                                    color = InkMuted
-                                )
-                                Text(
-                                    text = notif.body,
-                                    fontSize = 12.5.sp,
-                                    color = Color(0xFF2B303C),
-                                    lineHeight = 18.sp
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .clickable(onClick = onContactSupport)
-                                        .padding(vertical = 3.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Not you? Report to Support",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = DetailsLinkBlue
-                                    )
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = InkPrimary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
+                                if (!notif.read) {
+                                    Surface(shape = RoundedCornerShape(8.dp), color = UnreadPinkBg) {
+                                        Text(
+                                            text = "Unread",
+                                            color = UnreadPinkText,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
+                            }
+                            Text(
+                                text = formatTimestamp(notif.createdAt),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkMuted
+                            )
+                            Text(
+                                text = notif.body,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkSecondary
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onContactSupport)
+                                    .padding(vertical = 3.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Not you? Report to Support",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = DetailsLinkBlue
+                                )
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = null,
+                                    tint = InkPrimary,
+                                    modifier = Modifier.size(17.dp)
+                                )
                             }
                         }
                     }
@@ -700,12 +702,38 @@ fun MessageUserSearchScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    var remoteUsers by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var isSearchingRemote by remember { mutableStateOf(false) }
 
     val cleanQuery = query.trim()
     val numericQuery = cleanQuery.replace(Regex("[^0-9]"), "")
 
-    val matchedUsers = remember(allPublicProfiles, cleanQuery, numericQuery, currentUid) {
+    LaunchedEffect(cleanQuery) {
+        if (cleanQuery.isBlank()) {
+            remoteUsers = emptyList()
+            isSearchingRemote = false
+            return@LaunchedEffect
+        }
+        isSearchingRemote = true
+        delay(220L)
+        GlobalUserSearchStore.searchUsersPaginated(
+            context = context,
+            query = cleanQuery,
+            pageSize = 25,
+            lastCursorUserId = null
+        ).onSuccess { page ->
+            remoteUsers = page.users
+            isSearchingRemote = false
+        }.onFailure {
+            isSearchingRemote = false
+        }
+    }
+
+    val matchedUsers = remember(allPublicProfiles, remoteUsers, cleanQuery, numericQuery, currentUid) {
+        val merged = linkedMapOf<String, PublicProfile>()
+        remoteUsers.filter { it.userId != currentUid }.forEach { merged[it.userId] = it }
         allPublicProfiles
             .filter { it.userId != currentUid }
             .filter { user ->
@@ -714,10 +742,12 @@ fun MessageUserSearchScreen(
                     val pureId = pureNumericUserId(user.lalaId)
                     user.displayName.contains(cleanQuery, ignoreCase = true) ||
                         user.lalaId.contains(cleanQuery, ignoreCase = true) ||
+                        user.userId.equals(cleanQuery, ignoreCase = true) ||
                         (numericQuery.isNotBlank() && pureId.contains(numericQuery))
                 }
             }
-            .sortedByDescending { it.online }
+            .forEach { merged.putIfAbsent(it.userId, it) }
+        merged.values.sortedByDescending { it.online }
     }
 
     val matchedConversations = remember(conversations, cleanQuery, numericQuery) {
@@ -729,56 +759,56 @@ fun MessageUserSearchScreen(
         }
     }
 
-    LalaLiveTheme(darkTheme = false) {
-        Scaffold(
-            containerColor = Color.White,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.White)
-                        .statusBarsPadding()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Search User ID or Name...", fontSize = 13.sp, color = InkMuted) },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(19.dp)) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) {
-                                IconButton(onClick = { query = "" }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = InkSecondary, modifier = Modifier.size(17.dp))
-                                }
+    val brand = LocalLalaBrand.current
+    Scaffold(
+        containerColor = FeedCanvasBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(brand.cardSurface)
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search User ID or Name...", style = MaterialTheme.typography.bodyMedium, color = InkMuted) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(19.dp)) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = InkSecondary, modifier = Modifier.size(17.dp))
                             }
-                        },
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, color = InkPrimary),
-                        shape = RoundedCornerShape(22.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = SoftInputBg,
-                            unfocusedContainerColor = SoftInputBg,
-                            focusedBorderColor = DetailsLinkBlue,
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedTextColor = InkPrimary,
-                            unfocusedTextColor = InkPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("message_user_search_input")
-                    )
-                    TextButton(
-                        onClick = onBack,
-                        modifier = Modifier.testTag("message_search_cancel")
-                    ) {
-                        Text("Cancel", color = InkPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
-                    }
+                        }
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkPrimary),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = SoftInputBg,
+                        unfocusedContainerColor = SoftInputBg,
+                        focusedBorderColor = DetailsLinkBlue,
+                        unfocusedBorderColor = brand.cardBorder,
+                        focusedTextColor = InkPrimary,
+                        unfocusedTextColor = InkPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("message_user_search_input")
+                )
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("message_search_cancel")
+                ) {
+                    Text("Cancel", color = InkPrimary, style = MaterialTheme.typography.labelLarge)
                 }
             }
-        ) { padding ->
+        }
+    ) { padding ->
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -916,7 +946,6 @@ fun MessageUserSearchScreen(
                 }
             }
         }
-    }
 }
 
 @Composable
@@ -944,96 +973,96 @@ fun CreateGroupChatScreen(
     val selectedMembers = remember(allPublicProfiles, selectedUids) {
         allPublicProfiles.filter { it.userId in selectedUids }
     }
+    val brand = LocalLalaBrand.current
 
-    LalaLiveTheme(darkTheme = false) {
-        Scaffold(
-            containerColor = Color.White,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            topBar = {
-                CompactLightTopBar(
-                    title = "Create Group",
-                    backTag = "create_group_back",
-                    onBack = onBack,
-                    trailing = {
-                        TextButton(
-                            enabled = selectedMembers.isNotEmpty(),
-                            onClick = { onCreateGroup(groupName, selectedMembers) },
-                            modifier = Modifier.testTag("create_group_confirm")
-                        ) {
-                            Text(
-                                text = "Create (${selectedMembers.size})",
-                                fontSize = 13.sp,
-                                color = if (selectedMembers.isNotEmpty()) DetailsLinkBlue else InkMuted,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                )
-            }
-        ) { padding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = groupName,
-                    onValueChange = { if (it.length <= 50) groupName = it },
-                    label = { Text("Group Name", fontSize = 12.5.sp) },
-                    placeholder = { Text("e.g., Lala VIP Squad", fontSize = 13.sp, color = InkMuted) },
-                    leadingIcon = { Icon(Icons.Outlined.Group, contentDescription = null, tint = DetailsLinkBlue, modifier = Modifier.size(19.dp)) },
-                    singleLine = true,
-                    textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, color = InkPrimary),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = SoftInputBg,
-                        unfocusedContainerColor = SoftInputBg,
-                        focusedBorderColor = DetailsLinkBlue,
-                        unfocusedBorderColor = Color(0xFFE6E9F2),
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary
-                    ),
-                    modifier = Modifier.fillMaxWidth().testTag("create_group_name_input")
-                )
-
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search users by ID or name...", fontSize = 13.sp, color = InkMuted) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(19.dp)) },
-                    singleLine = true,
-                    textStyle = LocalTextStyle.current.copy(fontSize = 13.5.sp, color = InkPrimary),
-                    shape = RoundedCornerShape(22.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = SoftInputBg,
-                        unfocusedContainerColor = SoftInputBg,
-                        focusedBorderColor = DetailsLinkBlue,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = InkPrimary,
-                        unfocusedTextColor = InkPrimary
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (selectedMembers.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(selectedMembers, key = { it.userId }) { m ->
-                            InputChip(
-                                selected = true,
-                                onClick = { selectedUids = selectedUids - m.userId },
-                                label = { Text(m.displayName, fontSize = 12.sp, maxLines = 1) },
-                                trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
-                                colors = InputChipDefaults.inputChipColors(
-                                    selectedContainerColor = Color(0xFFEDEFFF),
-                                    selectedLabelColor = DetailsLinkBlue,
-                                    selectedTrailingIconColor = DetailsLinkBlue
-                                )
-                            )
-                        }
+    Scaffold(
+        containerColor = FeedCanvasBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        topBar = {
+            CompactLightTopBar(
+                title = "Create Group",
+                backTag = "create_group_back",
+                onBack = onBack,
+                trailing = {
+                    TextButton(
+                        enabled = selectedMembers.isNotEmpty(),
+                        onClick = { onCreateGroup(groupName, selectedMembers) },
+                        modifier = Modifier.testTag("create_group_confirm")
+                    ) {
+                        Text(
+                            text = "Create (${selectedMembers.size})",
+                            fontSize = 13.sp,
+                            color = if (selectedMembers.isNotEmpty()) DetailsLinkBlue else InkMuted,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
+            )
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = groupName,
+                onValueChange = { if (it.length <= 50) groupName = it },
+                label = { Text("Group Name", fontSize = 12.5.sp) },
+                placeholder = { Text("e.g., Lala VIP Squad", fontSize = 13.sp, color = InkMuted) },
+                leadingIcon = { Icon(Icons.Outlined.Group, contentDescription = null, tint = DetailsLinkBlue, modifier = Modifier.size(19.dp)) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkPrimary),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SoftInputBg,
+                    unfocusedContainerColor = SoftInputBg,
+                    focusedBorderColor = DetailsLinkBlue,
+                    unfocusedBorderColor = brand.cardBorder,
+                    focusedTextColor = InkPrimary,
+                    unfocusedTextColor = InkPrimary
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("create_group_name_input")
+            )
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search users by ID or name...", fontSize = 13.sp, color = InkMuted) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = InkSecondary, modifier = Modifier.size(19.dp)) },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(color = InkPrimary),
+                shape = RoundedCornerShape(22.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SoftInputBg,
+                    unfocusedContainerColor = SoftInputBg,
+                    focusedBorderColor = DetailsLinkBlue,
+                    unfocusedBorderColor = brand.cardBorder,
+                    focusedTextColor = InkPrimary,
+                    unfocusedTextColor = InkPrimary
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            if (selectedMembers.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(selectedMembers, key = { it.userId }) { m ->
+                        InputChip(
+                            selected = true,
+                            onClick = { selectedUids = selectedUids - m.userId },
+                            label = { Text(m.displayName, fontSize = 12.sp, maxLines = 1) },
+                            trailingIcon = { Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            colors = InputChipDefaults.inputChipColors(
+                                selectedContainerColor = brand.accentPillBg,
+                                selectedLabelColor = brand.accentPillText,
+                                selectedTrailingIconColor = brand.accentPillText
+                            )
+                        )
+                    }
+                }
+            }
 
                 LazyColumn(
                     modifier = Modifier.weight(1f),
@@ -1085,7 +1114,6 @@ fun CreateGroupChatScreen(
                 }
             }
         }
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1097,58 +1125,57 @@ fun NewMessageNotificationsSheet(
     onMarkAllRead: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    LalaLiveTheme(darkTheme = false) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            containerColor = Color.White,
-            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+    val brand = LocalLalaBrand.current
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = brand.cardSurface,
+        contentColor = InkPrimary,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Text(
+                text = "New Message Notifications",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = InkPrimary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "New Message Notifications",
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = InkPrimary
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Receive Message Alerts", fontWeight = FontWeight.SemiBold, fontSize = 13.8.sp, color = InkPrimary)
-                        Text(
-                            "Get real-time alerts for direct chats, Official Announcements, and Account Security logins.",
-                            fontSize = 11.8.sp,
-                            color = InkSecondary
-                        )
-                    }
-                    Switch(
-                        checked = notificationsEnabled,
-                        onCheckedChange = onToggleNotifications,
-                        modifier = Modifier.testTag("toggle_new_msg_notifs")
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Receive Message Alerts", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = InkPrimary)
+                    Text(
+                        "Get real-time alerts for direct chats, Official Announcements, and Account Security logins.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkSecondary
                     )
                 }
-                if (unreadCount > 0) {
-                    OutlinedButton(
-                        onClick = {
-                            onMarkAllRead()
-                            onDismiss()
-                        },
-                        modifier = Modifier.fillMaxWidth().height(42.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Mark $unreadCount Unread as Read", color = DetailsLinkBlue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
+                Switch(
+                    checked = notificationsEnabled,
+                    onCheckedChange = onToggleNotifications,
+                    modifier = Modifier.testTag("toggle_new_msg_notifs")
+                )
             }
+            if (unreadCount > 0) {
+                OutlinedButton(
+                    onClick = {
+                        onMarkAllRead()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Mark $unreadCount Unread as Read", color = DetailsLinkBlue, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

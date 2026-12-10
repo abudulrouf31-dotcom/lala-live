@@ -47,6 +47,11 @@ enum class FaceRequestType(val code: String, val displayLabel: String) {
  * static photo, print-out, or pre-recorded video spoofing attacks.
  */
 enum class LivenessChallenge(val code: String, val instruction: String, val aiPromptDetail: String) {
+    BLINK_AND_TURN(
+        code = "blink_turn",
+        instruction = "Blink naturally and turn your head slightly to one side",
+        aiPromptDetail = "a natural eye blink or slight horizontal head turn showing clear 3D perspective change and live eye/face motion compared to the neutral frame"
+    ),
     SMILE_NATURALLY(
         code = "smile",
         instruction = "Smile naturally while looking at the camera",
@@ -70,6 +75,39 @@ enum class LivenessChallenge(val code: String, val instruction: String, val aiPr
 }
 
 /**
+ * Dynamic, data-driven Face Verification settings controlled from the Admin Panel
+ * (stored on `appSettings/global` — zero hardcoded rules).
+ */
+@Keep
+@IgnoreExtraProperties
+data class FaceVerificationPolicy(
+    val faceEnabled: Boolean = true,
+    val requireForAllAccounts: Boolean = true,
+    val requireForHostApply: Boolean = true,
+    val requireForAgentApply: Boolean = true,
+    val requireForLive: Boolean = true,
+    val autoApprove: Boolean = true,
+    val matchThreshold: Double = 0.90,
+    val reviewThreshold: Double = 0.80,
+    val maxRolesPerFace: Int = 1,
+    val maxAccountsPerDevice: Int = 2,
+    val duplicateCanApply: Boolean = false,
+    val reuseVerified: Boolean = true,
+    val minQuality: Double = 0.45,
+    val uplineCanToggle: Boolean = false,
+    val parentApproveWithoutAdmin: Boolean = false,
+    val approveNowAllowed: Boolean = true,
+    val visibilityRoleIds: List<String> = listOf("ceo")
+) {
+    fun canRoleViewFaceImages(isCeo: Boolean, staffRoleCode: String?): Boolean {
+        if (isCeo) return true
+        val normalized = staffRoleCode?.trim()?.lowercase().orEmpty()
+        if (normalized.isBlank()) return false
+        return visibilityRoleIds.any { it.trim().equals(normalized, ignoreCase = true) }
+    }
+}
+
+/**
  * Structured response parsed from Firebase AI Logic (`gemini-3.8-flash`) multimodal
  * facial recognition + liveness + anti-spoofing analysis.
  */
@@ -81,6 +119,9 @@ data class AiFaceAnalysisResult(
     val livenessConfidence: Double = 0.0,
     val samePersonMatch: Boolean = false,
     val faceMatchConfidence: Double = 0.0,
+    val faceCount: Int = 1,
+    val qualityScore: Double = 0.0,
+    val outcomeCode: String = "ok",
     val faceGeometryVector: List<Double> = emptyList(),
     val summary: String = ""
 )
@@ -125,6 +166,7 @@ data class FaceBiometricIndexEntry(
     val ownerName: String = "",
     val perceptualSignatureHash: String = "",
     val featureVectorSummary: List<Double> = emptyList(),
+    val deviceKey: String = "",
     val active: Boolean = true,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -159,6 +201,11 @@ data class FaceVerificationRequest(
     val duplicateMatchedLalaId: String? = null,
     val duplicateMatchedName: String? = null,
     val duplicateSimilarityScore: Double = 0.0,
+    val linkedDuplicateIds: List<String> = emptyList(),
+    val deviceKey: String = "",
+    val qualityScore: Double = 0.0,
+    val outcomeCode: String = "",
+    val roleContext: String = "account",
     val reason: String = "",
     val ceoDecisionByUid: String? = null,
     val ceoDecisionNote: String? = null,
@@ -188,6 +235,9 @@ data class FaceVerificationLog(
     val duplicateMatchedUid: String? = null,
     val matchScore: Double = 0.0,
     val livenessScore: Double = 0.0,
+    val qualityScore: Double = 0.0,
+    val outcomeCode: String = "",
+    val deviceKey: String = "",
     val details: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null
 )

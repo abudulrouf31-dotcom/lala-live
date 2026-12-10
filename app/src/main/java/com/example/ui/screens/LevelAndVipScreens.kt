@@ -1,48 +1,70 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SupportAgent
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.AgentProfile
 import com.example.data.HostRecord
 import com.example.data.UserProfile
 import com.example.data.level.*
+import com.example.ui.components.CompactCharmLevelBadge
 import com.example.ui.components.CompactLevelBadge
-import com.example.ui.components.CompactStreamingLevelBadge
 import com.example.ui.components.CompactVipTierBadge
+import com.example.ui.components.LevelEntryRibbonStrip
+import com.example.ui.components.LevelTierEmblemCircle
 import java.text.NumberFormat
 import java.util.Locale
 
 private fun formatCoins(v: Long): String = NumberFormat.getNumberInstance(Locale.US).format(v)
 
+private enum class MyLevelSubRoute { MAIN, DESCRIPTION, WEALTH_TABLE, CHARM_TABLE }
+
 /**
- * Full 100-Level Progression & Compact Badge Gallery Screen.
- * Shows sender's verified gifting progress, compact level badge, remaining coins to next level,
- * separate Host Level (1–50) & Agency Rank (D..Royal) badges if applicable, and all 100 unique level badges.
+ * Redesigned LALA LIVE "My level" Screen (Wealth level + Charm level).
+ * Features glowing spotlight stage pedestal, unified Wealth/Charm badges, live progress bar,
+ * all 10 interactive Wealth privileges & modals, Level description, full Lv.0–Lv.150+ Upgrade Table,
+ * and direct CEO configuration editor when signed in as CEO.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,433 +73,855 @@ fun LevelGalleryScreen(
     levelConfig: LevelConfig,
     myHostRecord: HostRecord?,
     myAgentProfile: AgentProfile?,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    isCeo: Boolean = false,
+    onPublishLevelConfig: ((LevelConfig, String) -> Unit)? = null,
+    onOpenCustomerService: (() -> Unit)? = null
 ) {
-    val totalGifted = profile?.totalGiftedCoins ?: 0L
-    val snapshot = remember(totalGifted, levelConfig.thresholds) {
-        LevelProgressionEngine.calculateProgress(totalGifted, levelConfig.thresholds)
+    val wealthThresholds = remember(levelConfig.thresholds, levelConfig.wealthThresholds) {
+        levelConfig.effectiveWealthThresholds()
     }
-    val streamingSnapshot = remember(profile?.streamingXp) {
-        StreamingLevelEngine.calculateProgress(profile?.streamingXp ?: 0L)
-    }
-    var activeLevelTab by remember { mutableIntStateOf(0) } // 0 = User Level 1–100, 1 = Streaming Level 1–25
-    var selectedTier by remember { mutableStateOf<LevelBadgeTier?>(null) }
-    val allLevels = remember(selectedTier) {
-        val base = (1..100).toList()
-        val filter = selectedTier
-        if (filter == null) base else base.filter { it in filter.minLevel..filter.maxLevel }
+    val charmThresholds = remember(levelConfig.charmThresholds) {
+        levelConfig.effectiveCharmThresholds()
     }
 
-    val hostRank = remember(myHostRecord) {
-        myHostRecord?.let {
-            HostAndAgencyRankingEngine.computeHostLevel(
-                totalPointsEarned = it.totalPointsEarned.toLong(),
-                liveSessions = it.liveSessions,
-                workingHours = it.workingHours
-            )
-        }
+    val wealthExp = (profile?.totalGiftedCoins ?: 0L).coerceAtLeast(0L)
+    val wealthProg = remember(wealthExp, wealthThresholds) {
+        LevelProgressionEngine.calculateWealthProgress(wealthExp, wealthThresholds)
     }
-    val agencyRank = remember(myAgentProfile) {
-        myAgentProfile?.takeIf { it.status == "approved" }?.let {
-            HostAndAgencyRankingEngine.computeAgencyRank(
-                activeHostsCount = it.hostCount,
-                accumulatedEarnings = it.accumulatedEarnings.toLong()
-            )
-        }
+    val displayWealthLevel = maxOf(wealthProg.level, (profile?.userLevel ?: 0).coerceAtLeast(0))
+
+    val charmExp = maxOf(
+        profile?.totalEarnedDiamonds ?: 0L,
+        profile?.rewardPointsBalance ?: 0L
+    ).coerceAtLeast(0L)
+    val charmProg = remember(charmExp, charmThresholds) {
+        LevelProgressionEngine.calculateCharmProgress(charmExp, charmThresholds)
     }
+    val displayCharmLevel = maxOf(charmProg.level, (profile?.charmLevel ?: 0).coerceAtLeast(0))
+
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Wealth level, 1 = Charm level
+    var subRoute by remember { mutableStateOf(MyLevelSubRoute.MAIN) }
+    var activeModal by remember { mutableStateOf<MyLevelPrivilegeType?>(null) }
+    var showCeoManager by remember { mutableStateOf(false) }
+
+    when (subRoute) {
+        MyLevelSubRoute.DESCRIPTION -> {
+            LevelDescriptionSubScreen(
+                onOpenWealthUpgradeTable = { subRoute = MyLevelSubRoute.WEALTH_TABLE },
+                onOpenCharmUpgradeTable = { subRoute = MyLevelSubRoute.CHARM_TABLE },
+                onBack = { subRoute = MyLevelSubRoute.MAIN }
+            )
+            return
+        }
+        MyLevelSubRoute.WEALTH_TABLE -> {
+            LevelUpgradeTableSubScreen(
+                isCharmTable = false,
+                thresholds = wealthThresholds,
+                currentUserLevel = displayWealthLevel,
+                onBack = { subRoute = MyLevelSubRoute.DESCRIPTION }
+            )
+            return
+        }
+        MyLevelSubRoute.CHARM_TABLE -> {
+            LevelUpgradeTableSubScreen(
+                isCharmTable = true,
+                thresholds = charmThresholds,
+                currentUserLevel = displayCharmLevel,
+                onBack = { subRoute = MyLevelSubRoute.DESCRIPTION }
+            )
+            return
+        }
+        MyLevelSubRoute.MAIN -> Unit
+    }
+
+    val isCharm = selectedTab == 1
+    val activeLevel = if (isCharm) displayCharmLevel else displayWealthLevel
+    val activeProg = if (isCharm) charmProg else wealthProg
+    val activeThresholds = if (isCharm) charmThresholds else wealthThresholds
+    val nextLevelNum = (activeLevel + 1).coerceAtMost(activeThresholds.lastIndex)
+    val remainingToNext = if (activeLevel >= activeThresholds.lastIndex) {
+        0L
+    } else if (activeLevel == activeProg.level) {
+        activeProg.remainingToNext
+    } else {
+        (activeThresholds[nextLevelNum] - (if (isCharm) charmExp else wealthExp)).coerceAtLeast(0L)
+    }
+    val progressFrac = if (activeLevel >= activeThresholds.lastIndex) {
+        1f
+    } else if (activeLevel == activeProg.level) {
+        activeProg.progressFraction
+    } else {
+        0.5f
+    }
+
+    val displayName = profile?.displayName?.ifBlank { "LALA Member" } ?: "LALA Member"
+    val nextWealthTier = LevelProgressionEngine.nextWealthTierLevel(displayWealthLevel) ?: 150
+    val nextCharmTier = LevelProgressionEngine.nextCharmTierLevel(displayCharmLevel) ?: 150
+
+    // Count unlocked wealth privileges out of 10
+    val unlockedWealthPrivs = remember(displayWealthLevel, levelConfig.vehicleLv31MinLevel) {
+        var count = 0
+        if (displayWealthLevel >= 1) count += 4 // Badge, Upgrade notice, Top rank, Entry animation
+        if (displayWealthLevel >= 1) count += 3 // Livestream Mic, Start party, Start livestream
+        if (displayWealthLevel >= 3) count += 1 // Exclusive gifts
+        if (displayWealthLevel >= 10) count += 1 // Exclusive customer service
+        if (displayWealthLevel >= levelConfig.vehicleLv31MinLevel) count += 1 // Exclusive vehicle
+        count.coerceIn(0, 10)
+    }
+
+    val pageBg = if (isCharm) Color(0xFF140B1B) else Color(0xFF140E0B)
+    val stageTopBg = if (isCharm) Color(0xFF281239) else Color(0xFF2A1D12)
+    val stageGlow = if (isCharm) Color(0xFFD946EF) else Color(0xFFF5B724)
+    val cardBgStart = if (isCharm) Color(0xFF2B1938) else Color(0xFF3E2D22)
+    val cardBgEnd = if (isCharm) Color(0xFF22132D) else Color(0xFF2E2119)
+    val cardBorder = if (isCharm) Color(0xFF9333EA).copy(alpha = 0.45f) else Color(0xFF9A7B5D).copy(alpha = 0.48f)
+    val goldText = if (isCharm) Color(0xFFF5D0FE) else Color(0xFFFCE2B8)
+    val mutedWarm = if (isCharm) Color(0xFFC4A7D6) else Color(0xFFC6AE97)
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("User Level 1–100", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Text(
-                            "Free gifting progression • Config v${levelConfig.version}",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("level_gallery_back")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                }
-            )
-        }
+        containerColor = pageBg,
+        contentWindowInsets = WindowInsets.safeDrawing
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .testTag("my_level_screen_list"),
+            contentPadding = PaddingValues(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            TabRow(selectedTabIndex = activeLevelTab) {
-                Tab(
-                    selected = activeLevelTab == 0,
-                    onClick = { activeLevelTab = 0 },
-                    text = { Text("User Level (1–100)", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-                    modifier = Modifier.testTag("level_tab_user")
-                )
-                Tab(
-                    selected = activeLevelTab == 1,
-                    onClick = { activeLevelTab = 1 },
-                    text = { Text("Streaming Level (1–25)", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
-                    modifier = Modifier.testTag("level_tab_streaming")
-                )
-            }
-
-            if (activeLevelTab == 1) {
-                // Separate Streaming Level 1–25 Hero Card & 25-Badge Grid
-                Surface(
+            // Top Stage: App Bar + Segmented Toggle + Spotlight Pedestal + Progress Bar
+            item {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF101929),
-                    border = BorderStroke(1.dp, Color(streamingSnapshot.tier.borderHex).copy(alpha = 0.8f))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(stageTopBg, if (isCharm) Color(0xFF1D0E29) else Color(0xFF24180F), pageBg)
+                            )
+                        )
                 ) {
+                    // Radial spotlight rays canvas behind pedestal
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val cx = size.width / 2f
+                        val beamTopY = size.height * 0.14f
+                        val podiumY = size.height * 0.72f
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    stageGlow.copy(alpha = 0.30f),
+                                    stageGlow.copy(alpha = 0.08f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(cx, podiumY * 0.85f),
+                                radius = size.width * 0.65f
+                            )
+                        )
+                        // Subtle light cone
+                        val cone = Path().apply {
+                            moveTo(cx - size.width * 0.14f, beamTopY)
+                            lineTo(cx + size.width * 0.14f, beamTopY)
+                            lineTo(cx + size.width * 0.34f, podiumY)
+                            lineTo(cx - size.width * 0.34f, podiumY)
+                            close()
+                        }
+                        drawPath(
+                            path = cone,
+                            brush = Brush.verticalGradient(
+                                listOf(stageGlow.copy(alpha = 0.18f), Color.Transparent),
+                                startY = beamTopY,
+                                endY = podiumY
+                            )
+                        )
+                        // Curved bottom gold/plum horizon line
+                        val arcPath = Path().apply {
+                            moveTo(0f, size.height - 16f)
+                            quadraticTo(cx, size.height + 12f, size.width, size.height - 16f)
+                        }
+                        drawPath(
+                            path = arcPath,
+                            brush = Brush.horizontalGradient(
+                                listOf(Color.Transparent, stageGlow.copy(alpha = 0.65f), Color.Transparent)
+                            ),
+                            style = Stroke(width = 2.5f)
+                        )
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        Color(streamingSnapshot.tier.primaryHex).copy(alpha = 0.3f),
-                                        Color(0xFF101929),
-                                        Color(streamingSnapshot.tier.secondaryHex).copy(alpha = 0.25f)
-                                    )
-                                )
-                            )
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
+                        // Top Navigation Bar
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = "${streamingSnapshot.tier.displayName} • Level ${streamingSnapshot.level}",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
-                                )
-                                Text(
-                                    text = "Verified Streaming XP: ${formatCoins(streamingSnapshot.streamingXp)} XP",
-                                    color = Color(0xFFCBD5E1),
-                                    fontSize = 12.sp
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.size(48.dp).testTag("level_gallery_back")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                    contentDescription = "Back",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
                                 )
                             }
-                            CompactStreamingLevelBadge(streamingLevel = streamingSnapshot.level)
+                            Text(
+                                text = "My level",
+                                color = Color.White,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (isCeo && onPublishLevelConfig != null) {
+                                    IconButton(
+                                        onClick = { showCeoManager = true },
+                                        modifier = Modifier.size(44.dp).testTag("my_level_ceo_config_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Settings,
+                                            contentDescription = "CEO Level Settings",
+                                            tint = Color(0xFFFDE047),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { subRoute = MyLevelSubRoute.DESCRIPTION },
+                                    modifier = Modifier.size(48.dp).testTag("my_level_help_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.HelpOutline,
+                                        contentDescription = "Level description",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                            }
                         }
 
-                        LinearProgressIndicator(
-                            progress = { streamingSnapshot.progressFraction },
+                        Spacer(Modifier.height(6.dp))
+
+                        // Segmented Pill Toggle: Wealth level | Charm level
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.White.copy(alpha = 0.11f),
+                            border = BorderStroke(0.7.dp, Color.White.copy(alpha = 0.15f))
+                        ) {
+                            Row(modifier = Modifier.padding(3.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (!isCharm) Brush.horizontalGradient(listOf(Color(0xFFFCE2B0), Color(0xFFF5D194)))
+                                            else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                        )
+                                        .clickable { selectedTab = 0 }
+                                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                                        .testTag("level_tab_user"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Wealth level",
+                                        color = if (!isCharm) Color(0xFF3E240D) else Color.White.copy(alpha = 0.72f),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (isCharm) Brush.horizontalGradient(listOf(Color(0xFFF5D0FE), Color(0xFFE879F9)))
+                                            else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                                        )
+                                        .clickable { selectedTab = 1 }
+                                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                                        .testTag("level_tab_charm"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "Charm level",
+                                        color = if (isCharm) Color(0xFF3B0764) else Color.White.copy(alpha = 0.72f),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.5.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(22.dp))
+
+                        // Spotlight Podium + Circular Avatar + Overlapping Unified Badge
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = Color(streamingSnapshot.tier.secondaryHex),
-                            trackColor = Color.White.copy(alpha = 0.14f)
-                        )
+                                .height(132.dp),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            // Illuminated Pedestal Disc under avatar
+                            Canvas(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .width(170.dp)
+                                    .height(48.dp)
+                            ) {
+                                // Pedestal body
+                                drawOval(
+                                    brush = Brush.verticalGradient(
+                                        listOf(stageGlow.copy(alpha = 0.48f), Color.Transparent)
+                                    ),
+                                    topLeft = Offset(size.width * 0.12f, size.height * 0.35f),
+                                    size = Size(size.width * 0.76f, size.height * 0.65f)
+                                )
+                                // Glowing top disc
+                                drawOval(
+                                    brush = Brush.radialGradient(
+                                        listOf(Color.White.copy(alpha = 0.85f), stageGlow.copy(alpha = 0.72f), Color.Transparent)
+                                    ),
+                                    topLeft = Offset(size.width * 0.14f, size.height * 0.12f),
+                                    size = Size(size.width * 0.72f, size.height * 0.42f)
+                                )
+                            }
 
+                            // User Avatar + overlapping badge
+                            Box(contentAlignment = Alignment.BottomCenter) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(bottom = 10.dp)
+                                        .size(86.dp)
+                                        .clip(CircleShape)
+                                        .border(2.5.dp, Color.White.copy(alpha = 0.9f), CircleShape)
+                                        .background(Color(0xFF2B2138)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (!profile?.avatarUri.isNullOrBlank()) {
+                                        AsyncImage(
+                                            model = profile?.avatarUri,
+                                            contentDescription = displayName,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            text = displayName.take(1).uppercase(),
+                                            color = Color.White,
+                                            fontSize = 30.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                                // Unified Badge centered overlapping bottom of avatar
+                                if (isCharm) {
+                                    CompactCharmLevelBadge(level = displayCharmLevel)
+                                } else {
+                                    CompactLevelBadge(
+                                        level = displayWealthLevel,
+                                        customArtworkUrl = levelConfig.customBadgeUrls[displayWealthLevel.toString()]
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+
+                        // Sleek Progress Bar with Endpoint Dots
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color.White.copy(alpha = 0.18f))
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .fillMaxWidth(progressFrac.coerceIn(0.04f, 1f))
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (isCharm) Brush.horizontalGradient(listOf(Color(0xFFEC4899), Color(0xFFF5D0FE)))
+                                            else Brush.horizontalGradient(listOf(Color(0xFFFF7A18), Color(0xFFFDE047)))
+                                        )
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.72f))
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+
+                        // Progress Labels: Lv: X | To level up still need N | Lv: X+1
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Valid Live Time: ${profile?.validStreamingMinutes ?: 0}m • ${profile?.monthlyValidSessions ?: 0} sessions",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 11.sp
+                                text = "Lv: $activeLevel",
+                                color = goldText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val pctValue = if (activeLevel >= activeThresholds.lastIndex) 100 else (progressFrac * 100f).toInt().coerceIn(0, 100)
+                            Text(
+                                text = if (activeLevel >= activeThresholds.lastIndex) {
+                                    "100% • Max Level Lv.$activeLevel"
+                                } else {
+                                    "$pctValue% • Need ${formatCoins(remainingToNext)} to Lv.${activeLevel + 1}"
+                                },
+                                color = mutedWarm,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
                             )
                             Text(
-                                text = if (streamingSnapshot.isMaxLevel) {
-                                    "MAX SLv.25"
-                                } else {
-                                    "${formatCoins(streamingSnapshot.remainingXpToNext)} XP to SLv.${streamingSnapshot.level + 1}"
-                                },
-                                color = Color(0xFF7DD3FC),
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp
+                                text = "Lv: $nextLevelNum",
+                                color = goldText,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-                    }
-                }
 
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 106.dp),
-                    contentPadding = PaddingValues(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items((1..MAX_STREAMING_LEVEL).toList(), key = { "slv_$it" }) { sLvl ->
-                        val unlocked = sLvl <= streamingSnapshot.level
-                        val reqXp = StreamingLevelEngine.thresholdForLevel(sLvl)
-                        val sTier = StreamingLevelEngine.tierForLevel(sLvl)
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (unlocked) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(
-                                width = if (sLvl == streamingSnapshot.level) 2.dp else 1.dp,
-                                color = if (unlocked) Color(sTier.secondaryHex).copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                CompactStreamingLevelBadge(streamingLevel = sLvl)
-                                Text(
-                                    text = sTier.displayName,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${formatCoins(reqXp)} XP",
-                                    fontSize = 10.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        Spacer(Modifier.height(16.dp))
                     }
                 }
-                return@Column
             }
 
-            // Current Level Hero Card
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xFF141628),
-                border = BorderStroke(1.dp, Color(snapshot.tier.borderHex).copy(alpha = 0.7f))
-            ) {
-                Column(
+            // Privileges Section Header
+            item {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    Color(snapshot.tier.primaryHex).copy(alpha = 0.28f),
-                                    Color(0xFF141628),
-                                    Color(snapshot.tier.secondaryHex).copy(alpha = 0.22f)
-                                )
-                            )
-                        )
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = LevelProgressionEngine.badgeTitleForLevel(snapshot.level),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
-                            )
-                            Text(
-                                text = "Total Verified Gifting: ${formatCoins(snapshot.totalGiftedCoins)} coins",
-                                color = Color(0xFFCBD5E1),
-                                fontSize = 12.sp
-                            )
-                        }
-                        CompactLevelBadge(
-                            level = snapshot.level,
-                            customArtworkUrl = levelConfig.customBadgeUrls[snapshot.level.toString()]
-                        )
-                    }
-
-                    LinearProgressIndicator(
-                        progress = { snapshot.progressFraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = Color(snapshot.tier.secondaryHex),
-                        trackColor = Color.White.copy(alpha = 0.14f)
+                    Text(
+                        text = "Upgrade to unlock the following privileges",
+                        color = goldText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
                     )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Lv.${snapshot.level} (${formatCoins(snapshot.currentLevelThreshold)})",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 11.sp
-                        )
-                        Text(
-                            text = if (snapshot.isMaxLevel) {
-                                "MAX LEVEL 100 ACHIEVED"
-                            } else {
-                                "${formatCoins(snapshot.remainingCoinsToNext)} coins to Lv.${snapshot.level + 1}"
-                            },
-                            color = Color(0xFFFDE68A),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    // Separate Host Level & Agency Ranking Strip (strictly independent from User Level)
-                    if (hostRank != null || agencyRank != null) {
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            hostRank?.let { hr ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFF1E293B),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Column(modifier = Modifier.padding(8.dp)) {
-                                        Text("Host Level (Separate)", color = Color(0xFF94A3B8), fontSize = 10.sp)
-                                        Text(
-                                            "Host Lv.${hr.hostLevel} • ${hr.title}",
-                                            color = Color(0xFF38BDF8),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                            agencyRank?.let { ar ->
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = Color(0xFF1E293B),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Column(modifier = Modifier.padding(8.dp)) {
-                                        Text("Agency Rank (Separate)", color = Color(0xFF94A3B8), fontSize = 10.sp)
-                                        Text(
-                                            "Rank ${ar.tier} • ${ar.displayName}",
-                                            color = Color(0xFFFBBF24),
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    Text(
+                        text = if (isCharm) "(1/1)" else "($unlockedWealthPrivs/10)",
+                        color = mutedWarm,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
 
-            // Tier Filter Chips
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            if (isCharm) {
+                // Charm Tab Privilege Card (1/1): Charm Level Badge
                 item {
-                    FilterChip(
-                        selected = selectedTier == null,
-                        onClick = { selectedTier = null },
-                        label = { Text("All 1–100", fontSize = 12.sp) }
-                    )
-                }
-                items(LevelBadgeTier.entries) { tier ->
-                    FilterChip(
-                        selected = selectedTier == tier,
-                        onClick = { selectedTier = if (selectedTier == tier) null else tier },
-                        label = {
+                    LuxuryPrivilegeRowCard(
+                        title = "Level badge",
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_charm_badge",
+                        onClick = { activeModal = MyLevelPrivilegeType.LEVEL_BADGE }
+                    ) {
+                        CompactCharmLevelBadge(level = displayCharmLevel.coerceAtLeast(1))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("»»»»", color = mutedWarm.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                "${tier.minLevel}–${tier.maxLevel} ${tier.displayName}",
-                                fontSize = 11.sp
+                                text = "Reaching Lv.$nextCharmTier\nwill level up",
+                                color = mutedWarm,
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                textAlign = TextAlign.Center
                             )
                         }
+                        CompactCharmLevelBadge(level = nextCharmTier)
+                    }
+                }
+                // Quick Upgrade Table button for Charm
+                item {
+                    LuxuryPrivilegeRowCard(
+                        title = "Charm Upgrade Table",
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_charm_table",
+                        onClick = { subRoute = MyLevelSubRoute.CHARM_TABLE }
+                    ) {
+                        Text(
+                            text = "Lv.0 – Lv.${charmThresholds.lastIndex}  ›",
+                            color = Color(0xFFF5D0FE),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            } else {
+                // 1. Level badge
+                item {
+                    LuxuryPrivilegeRowCard(
+                        title = "Level badge",
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_level_badge",
+                        onClick = { activeModal = MyLevelPrivilegeType.LEVEL_BADGE }
+                    ) {
+                        CompactLevelBadge(level = displayWealthLevel.coerceAtLeast(1))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("»»»»", color = mutedWarm.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Reaching Lv.$nextWealthTier\nwill level up",
+                                color = mutedWarm,
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        CompactLevelBadge(level = nextWealthTier)
+                    }
+                }
+
+                // 2. Upgrade notification
+                item {
+                    LuxuryPrivilegeRowCard(
+                        title = "Upgrade\nnotification",
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_upgrade_notification",
+                        onClick = { activeModal = MyLevelPrivilegeType.UPGRADE_NOTIFICATION }
+                    ) {
+                        LevelTierEmblemCircle(level = displayWealthLevel.coerceAtLeast(1), size = 36.dp)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("»»»»", color = mutedWarm.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Reaching Lv.$nextWealthTier\nwill level up",
+                                color = mutedWarm,
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        LevelTierEmblemCircle(level = nextWealthTier, size = 36.dp)
+                    }
+                }
+
+                // 3. Top rank
+                item {
+                    LuxuryPrivilegeIconCard(
+                        title = "Top rank",
+                        icon = Icons.Rounded.EmojiEvents,
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_top_rank",
+                        onClick = { activeModal = MyLevelPrivilegeType.TOP_RANK }
                     )
                 }
-            }
 
-            // 100-Level Compact Badge Grid
-            val thresholds = LevelProgressionEngine.safeThresholds(levelConfig.thresholds)
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 106.dp),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(allLevels, key = { it }) { lvl ->
-                    val unlocked = lvl <= snapshot.level
-                    val isCurrent = lvl == snapshot.level
-                    val reqCoins = thresholds.getOrElse(lvl - 1) { 0L }
-                    val tier = LevelProgressionEngine.badgeTierForLevel(lvl)
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isCurrent) {
-                            Color(tier.primaryHex).copy(alpha = 0.22f)
-                        } else if (unlocked) {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        border = BorderStroke(
-                            width = if (isCurrent) 1.5.dp else 1.dp,
-                            color = if (isCurrent) Color(tier.borderHex)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (unlocked) 0.7f else 0.35f)
-                        ),
-                        modifier = Modifier.testTag("level_grid_card_$lvl")
+                // 4. Livestream Mic
+                item {
+                    LuxuryPrivilegeIconCard(
+                        title = "Livestream Mic",
+                        icon = Icons.Rounded.Mic,
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_livestream_mic",
+                        onClick = { activeModal = MyLevelPrivilegeType.LIVESTREAM_MIC }
+                    )
+                }
+
+                // 5. Exclusive gifts
+                item {
+                    val nextGiftUnlock = listOf(3, 5, 6, 8, 9, 10).firstOrNull { displayWealthLevel < it } ?: 10
+                    LuxuryPrivilegeRowCard(
+                        title = "Exclusive gifts",
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_exclusive_gifts",
+                        onClick = { activeModal = MyLevelPrivilegeType.EXCLUSIVE_GIFTS }
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_level_gift_wings_1796229663081),
+                            contentDescription = "Lv.3 Winged Heart",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("»»»»", color = mutedWarm.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Reaching Lv.$nextGiftUnlock\nwill level up",
+                                color = mutedWarm,
+                                fontSize = 10.5.sp,
+                                lineHeight = 13.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF4D3729)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("🌙", fontSize = 22.sp)
+                        }
+                    }
+                }
+
+                // 6. Start party
+                item {
+                    LuxuryPrivilegeIconCard(
+                        title = "Start party",
+                        icon = Icons.Rounded.Groups,
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_start_party",
+                        onClick = { activeModal = MyLevelPrivilegeType.START_PARTY }
+                    )
+                }
+
+                // 7. Start livestream
+                item {
+                    LuxuryPrivilegeIconCard(
+                        title = "Start livestream",
+                        icon = Icons.Rounded.LiveTv,
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_start_livestream",
+                        onClick = { activeModal = MyLevelPrivilegeType.START_LIVESTREAM }
+                    )
+                }
+
+                // 8. Entry animation
+                item {
+                    LuxuryPrivilegeRowCard(
+                        title = "Entry animation",
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_entry_animation",
+                        onClick = { activeModal = MyLevelPrivilegeType.ENTRY_ANIMATION }
                     ) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            CompactLevelBadge(
-                                level = lvl,
-                                customArtworkUrl = levelConfig.customBadgeUrls[lvl.toString()]
+                            LevelEntryRibbonStrip(
+                                level = displayWealthLevel.coerceAtLeast(1),
+                                displayName = displayName.take(12),
+                                compact = true
                             )
                             Text(
-                                text = LevelProgressionEngine.badgeTitleForLevel(lvl),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "Reaching Lv.$nextWealthTier will level up",
+                                color = mutedWarm,
+                                fontSize = 10.sp
+                            )
+                            LevelEntryRibbonStrip(
+                                level = nextWealthTier,
+                                displayName = displayName.take(12),
+                                compact = true
+                            )
+                        }
+                    }
+                }
+
+                // 9. Exclusive customer service
+                item {
+                    LuxuryPrivilegeIconCard(
+                        title = "Exclusive\ncustomer service",
+                        icon = Icons.Rounded.SupportAgent,
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_customer_service",
+                        onClick = { activeModal = MyLevelPrivilegeType.EXCLUSIVE_CUSTOMER_SERVICE }
+                    )
+                }
+
+                // 10. Exclusive vehicle (3D Golden Motorcycle Lv.31 & 3D Blue Supercar Lv.54)
+                item {
+                    val thumbRes = if (displayWealthLevel >= levelConfig.vehicleLv54MinLevel) {
+                        R.drawable.img_vehicle_blue_supercar_1796229664167
+                    } else {
+                        R.drawable.img_vehicle_gold_moto_1796229663483
+                    }
+                    LuxuryPrivilegeRowCard(
+                        title = "Exclusive vehicle",
+                        bgStart = cardBgStart,
+                        bgEnd = cardBgEnd,
+                        borderColor = cardBorder,
+                        titleColor = goldText,
+                        testTag = "priv_card_exclusive_vehicle",
+                        onClick = { activeModal = MyLevelPrivilegeType.EXCLUSIVE_VEHICLE }
+                    ) {
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Image(
+                                painter = painterResource(id = thumbRes),
+                                contentDescription = "3D Exclusive Vehicle",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(58.dp, 38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, Color(0xFFFDE68A), RoundedCornerShape(10.dp))
                             )
                             Text(
-                                text = "${formatCoins(reqCoins)} coins",
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
+                                text = "Lv.${levelConfig.vehicleLv31MinLevel} Moto • Lv.${levelConfig.vehicleLv54MinLevel} Car",
+                                color = mutedWarm,
+                                fontSize = 9.5.sp
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (unlocked) Icons.Default.CheckCircle else Icons.Default.Lock,
-                                    contentDescription = if (unlocked) "Unlocked" else "Locked",
-                                    tint = if (isCurrent) Color(0xFFF59E0B) else if (unlocked) Color(0xFF10B981) else MaterialTheme.colorScheme.outline,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = if (isCurrent) "Current" else if (unlocked) "Unlocked" else "Locked",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isCurrent) Color(0xFFF59E0B) else if (unlocked) Color(0xFF10B981) else MaterialTheme.colorScheme.outline
-                                )
-                            }
                         }
                     }
                 }
             }
+        }
+    }
+
+    // Active Privilege Preview Modal
+    activeModal?.let { modal ->
+        MyLevelPrivilegeModal(
+            privilege = modal,
+            isCharmTab = isCharm,
+            currentLevel = activeLevel,
+            displayName = displayName,
+            levelConfig = levelConfig,
+            onOpenCustomerService = onOpenCustomerService,
+            onDismiss = { activeModal = null }
+        )
+    }
+
+    // CEO Mobile Level Config Manager Sheet
+    if (showCeoManager && onPublishLevelConfig != null) {
+        CeoMobileLevelManagerSheet(
+            levelConfig = levelConfig,
+            onPublish = onPublishLevelConfig,
+            onDismiss = { showCeoManager = false }
+        )
+    }
+}
+
+@Composable
+private fun LuxuryPrivilegeRowCard(
+    title: String,
+    bgStart: Color,
+    bgEnd: Color,
+    borderColor: Color,
+    titleColor: Color,
+    testTag: String,
+    onClick: () -> Unit,
+    trailingContent: @Composable RowScope.() -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        border = BorderStroke(0.9.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.horizontalGradient(listOf(bgStart, bgEnd)))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                color = titleColor,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                lineHeight = 18.sp,
+                modifier = Modifier.weight(0.40f)
+            )
+            Row(
+                modifier = Modifier.weight(0.60f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                content = trailingContent
+            )
+        }
+    }
+}
+
+@Composable
+private fun LuxuryPrivilegeIconCard(
+    title: String,
+    icon: ImageVector,
+    bgStart: Color,
+    bgEnd: Color,
+    borderColor: Color,
+    titleColor: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    LuxuryPrivilegeRowCard(
+        title = title,
+        bgStart = bgStart,
+        bgEnd = bgEnd,
+        borderColor = borderColor,
+        titleColor = titleColor,
+        testTag = testTag,
+        onClick = onClick
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(Color(0xFF281D15))
+                .border(1.dp, Color(0xFFD4AF37).copy(alpha = 0.6f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = Color(0xFFF6D277),
+                modifier = Modifier.size(22.dp)
+            )
         }
     }
 }

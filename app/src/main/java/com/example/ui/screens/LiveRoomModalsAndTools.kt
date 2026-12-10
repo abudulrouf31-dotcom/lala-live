@@ -558,6 +558,9 @@ fun HostToolsGridSheet(
     onSetWishTarget: (Int) -> Unit,
     onShareRoom: () -> Unit,
     onOpenFeatureRoute: (String) -> Unit,
+    onOpenRolesManager: (() -> Unit)? = null,
+    onFlipCamera: (() -> Unit)? = null,
+    onMinimize: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var subModal by remember { mutableStateOf<String?>(null) }
@@ -580,7 +583,14 @@ fun HostToolsGridSheet(
                 Text("Host Tools", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Spacer(Modifier.height(10.dp))
                 val hostTools = listOf(
-                    ToolGridEntry("Admins", Icons.Default.AdminPanelSettings, null) { subModal = "admins" },
+                    ToolGridEntry("Admins & Bans", Icons.Default.AdminPanelSettings, null) {
+                        if (onOpenRolesManager != null) {
+                            onDismiss()
+                            onOpenRolesManager()
+                        } else {
+                            subModal = "admins"
+                        }
+                    },
                     ToolGridEntry("My theme", Icons.Default.Palette, null) { subModal = "theme" },
                     ToolGridEntry("Text Bubble", Icons.Default.ChatBubbleOutline, null) { subModal = "bubble" },
                     ToolGridEntry("Live Data", Icons.Default.BarChart, null) { subModal = "live_data" },
@@ -601,19 +611,25 @@ fun HostToolsGridSheet(
             item {
                 Text("Basic Tools", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Spacer(Modifier.height(10.dp))
-                val basicTools = listOf(
-                    ToolGridEntry("Microphone", if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic, if (isMicMuted) "Off" else "On") { onToggleMic() },
-                    ToolGridEntry("Message", Icons.AutoMirrored.Filled.Message, null) { onDismiss(); onOpenFeatureRoute("messages") },
-                    ToolGridEntry("Video", if (isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff, if (isVideoEnabled) "On" else "Off") { onToggleVideo() },
-                    ToolGridEntry("Share", Icons.Default.Share, null) { onShareRoom(); onDismiss() },
-                    ToolGridEntry("LIVE Event", Icons.Default.Event, null) { subModal = "event" },
-                    ToolGridEntry("Effect & Msg", Icons.Default.AutoAwesome, if (room.effectsEnabled) "On" else "Off") {
-                        onUpdateRoomSetting(mapOf("effectsEnabled" to !room.effectsEnabled), if (!room.effectsEnabled) "Gift effects enabled" else "Gift effects muted")
-                    },
-                    ToolGridEntry("Noise Reduction", Icons.Default.GraphicEq, if (room.noiseReductionEnabled) "On" else "Off") {
-                        onUpdateRoomSetting(mapOf("noiseReductionEnabled" to !room.noiseReductionEnabled), if (!room.noiseReductionEnabled) "Noise reduction ON" else "Noise reduction OFF")
+                val basicTools = buildList {
+                    add(ToolGridEntry("Microphone", if (isMicMuted) Icons.Default.MicOff else Icons.Default.Mic, if (isMicMuted) "Off" else "On") { onToggleMic() })
+                    add(ToolGridEntry("Video", if (isVideoEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff, if (isVideoEnabled) "On" else "Off") { onToggleVideo() })
+                    if (onFlipCamera != null) {
+                        add(ToolGridEntry("Flip Cam", Icons.Default.Cameraswitch, null) { onFlipCamera() })
                     }
-                )
+                    if (onMinimize != null) {
+                        add(ToolGridEntry("Minimize", Icons.Default.PictureInPictureAlt, null) { onDismiss(); onMinimize() })
+                    }
+                    add(ToolGridEntry("Message", Icons.AutoMirrored.Filled.Message, null) { onDismiss(); onOpenFeatureRoute("messages") })
+                    add(ToolGridEntry("Share", Icons.Default.Share, null) { onShareRoom(); onDismiss() })
+                    add(ToolGridEntry("LIVE Event", Icons.Default.Event, null) { subModal = "event" })
+                    add(ToolGridEntry("Effect & Msg", Icons.Default.AutoAwesome, if (room.effectsEnabled) "On" else "Off") {
+                        onUpdateRoomSetting(mapOf("effectsEnabled" to !room.effectsEnabled), if (!room.effectsEnabled) "Gift effects enabled" else "Gift effects muted")
+                    })
+                    add(ToolGridEntry("Noise Reduction", Icons.Default.GraphicEq, if (room.noiseReductionEnabled) "On" else "Off") {
+                        onUpdateRoomSetting(mapOf("noiseReductionEnabled" to !room.noiseReductionEnabled), if (!room.noiseReductionEnabled) "Noise reduction ON" else "Noise reduction OFF")
+                    })
+                }
                 ToolGridRows(entries = basicTools, columns = 5)
             }
 
@@ -622,6 +638,7 @@ fun HostToolsGridSheet(
                 Text("Features Center", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Spacer(Modifier.height(10.dp))
                 val features = listOf(
+                    FeatureCenterEntry("Fruit Roller", "\uD83C\uDF53", Color(0xFFEF4444)) { onDismiss(); onOpenFeatureRoute("fruit_roller") },
                     FeatureCenterEntry("Rank", "🏆", Color(0xFFF59E0B)) { onDismiss(); onOpenFeatureRoute("ranking") },
                     FeatureCenterEntry("Rewards", "🎁", Color(0xFFF97316)) { onDismiss(); onOpenFeatureRoute("reward") },
                     FeatureCenterEntry("Store", "🛍️", Color(0xFF14B8A6)) { onDismiss(); onOpenFeatureRoute("store") },

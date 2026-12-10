@@ -14,7 +14,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,7 +32,8 @@ import com.example.live.zego.ZegoSessionUiState
 
 /**
  * Local host/co-host camera surface bound directly to ZEGOCLOUD Express `ZegoCanvas`.
- * Avoids CameraX hardware contention when ZEGOCLOUD RTC is active.
+ * Uses OnAttachStateChangeListener + post so ZEGOCLOUD always receives an attached TextureView
+ * without interfering with Zego SDK's internal SurfaceTextureListener.
  */
 @Composable
 fun ZegoLocalPreviewSurface(
@@ -39,15 +42,37 @@ fun ZegoLocalPreviewSurface(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val currentOnBind by androidx.compose.runtime.rememberUpdatedState(onBindView)
+    val currentOnUnbind by androidx.compose.runtime.rememberUpdatedState(onUnbindView)
     val textureView = remember(context) { TextureView(context) }
 
     DisposableEffect(textureView) {
-        onBindView(textureView)
-        onDispose { onUnbindView(textureView) }
+        val attachListener = object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) {
+                textureView.post { currentOnBind(textureView) }
+            }
+
+            override fun onViewDetachedFromWindow(v: android.view.View) {
+                currentOnUnbind(textureView)
+            }
+        }
+        textureView.addOnAttachStateChangeListener(attachListener)
+        if (textureView.isAttachedToWindow) {
+            textureView.post { currentOnBind(textureView) }
+        }
+        onDispose {
+            textureView.removeOnAttachStateChangeListener(attachListener)
+            currentOnUnbind(textureView)
+        }
     }
 
     AndroidView(
         factory = { textureView },
+        update = { view ->
+            if (view.isAttachedToWindow) {
+                view.post { currentOnBind(view) }
+            }
+        },
         modifier = modifier.testTag("zego_local_video_surface")
     )
 }
@@ -64,15 +89,37 @@ fun ZegoRemoteVideoSurface(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val currentOnBind by androidx.compose.runtime.rememberUpdatedState(onBindRemoteView)
+    val currentOnUnbind by androidx.compose.runtime.rememberUpdatedState(onUnbindRemoteView)
     val textureView = remember(context, streamId) { TextureView(context) }
 
     DisposableEffect(streamId, textureView) {
-        onBindRemoteView(streamId, textureView)
-        onDispose { onUnbindRemoteView(streamId, textureView) }
+        val attachListener = object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) {
+                textureView.post { currentOnBind(streamId, textureView) }
+            }
+
+            override fun onViewDetachedFromWindow(v: android.view.View) {
+                currentOnUnbind(streamId, textureView)
+            }
+        }
+        textureView.addOnAttachStateChangeListener(attachListener)
+        if (textureView.isAttachedToWindow) {
+            textureView.post { currentOnBind(streamId, textureView) }
+        }
+        onDispose {
+            textureView.removeOnAttachStateChangeListener(attachListener)
+            currentOnUnbind(streamId, textureView)
+        }
     }
 
     AndroidView(
         factory = { textureView },
+        update = { view ->
+            if (view.isAttachedToWindow) {
+                view.post { currentOnBind(streamId, view) }
+            }
+        },
         modifier = modifier.testTag("zego_remote_video_surface_$streamId")
     )
 }

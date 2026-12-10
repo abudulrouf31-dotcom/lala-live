@@ -19,7 +19,11 @@ data class GiftAnimationEvent(
     val giftEmoji: String,
     val giftCategory: String,
     val quantity: Int,
-    val totalCoins: Int
+    val totalCoins: Int,
+    val animationUrl: String? = null,
+    val isAnimated: Boolean = false,
+    val hasSound: Boolean = false,
+    val soundUrl: String? = null
 )
 
 class SocialEconomyViewModel(
@@ -46,6 +50,9 @@ class SocialEconomyViewModel(
 
     private val _friendships = MutableStateFlow<List<Friendship>>(emptyList())
     val friendships: StateFlow<List<Friendship>> = _friendships.asStateFlow()
+
+    private val _myVisitors = MutableStateFlow<List<ProfileVisitRecord>>(emptyList())
+    val myVisitors: StateFlow<List<ProfileVisitRecord>> = _myVisitors.asStateFlow()
 
     private val _callSessions = MutableStateFlow<List<CallSession>>(emptyList())
     val callSessions: StateFlow<List<CallSession>> = _callSessions.asStateFlow()
@@ -91,10 +98,17 @@ class SocialEconomyViewModel(
     private val _isSendingGift = MutableStateFlow(false)
     val isSendingGift: StateFlow<Boolean> = _isSendingGift.asStateFlow()
 
+    private val giftSendInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pendingGiftAnimations = ArrayDeque<GiftAnimationEvent>()
+    private val shownGiftAnimationIds = LinkedHashSet<String>()
+
     private val sessionJobs = mutableListOf<kotlinx.coroutines.Job>()
+    private var socialGraphStarted = false
+    private var economyHistoryStarted = false
+    private var agencySocialStarted = false
 
     init {
-        val isCeo = repo.isCurrentUserCeo()
+        // Keep ONLY 4 essential social streams at launch to prevent Firestore congestion
         sessionJobs += viewModelScope.launch {
             com.example.core.ResilientFlow.run { repo.observePublicProfiles().resilient("publicProfiles", emptyList()) }
                 .collect { _publicProfiles.value = it }
@@ -102,14 +116,6 @@ class SocialEconomyViewModel(
         sessionJobs += viewModelScope.launch {
             com.example.core.ResilientFlow.run { repo.observeAllFollows(currentUid).resilient("follows", emptyList()) }
                 .collect { _follows.value = it }
-        }
-        sessionJobs += viewModelScope.launch {
-            com.example.core.ResilientFlow.run { repo.observeFriendRequests(currentUid).resilient("friendRequests", emptyList()) }
-                .collect { _friendRequests.value = it }
-        }
-        sessionJobs += viewModelScope.launch {
-            com.example.core.ResilientFlow.run { repo.observeFriendships(currentUid).resilient("friendships", emptyList()) }
-                .collect { _friendships.value = it }
         }
         sessionJobs += viewModelScope.launch {
             com.example.core.ResilientFlow.run { repo.observeCallSessions(currentUid).resilient("callSessions", emptyList()) }
@@ -130,6 +136,30 @@ class SocialEconomyViewModel(
             com.example.core.ResilientFlow.run { repo.observeGiftCatalog().resilient("giftCatalog", emptyList()) }
                 .collect { _giftCatalog.value = it }
         }
+    }
+
+    /** Lazy on-demand friends/requests/visitors listeners — started when opening Me, Messages, or Social Directory. */
+    fun ensureSocialGraphStarted() {
+        if (socialGraphStarted) return
+        socialGraphStarted = true
+        sessionJobs += viewModelScope.launch {
+            com.example.core.ResilientFlow.run { repo.observeFriendRequests(currentUid).resilient("friendRequests", emptyList()) }
+                .collect { _friendRequests.value = it }
+        }
+        sessionJobs += viewModelScope.launch {
+            com.example.core.ResilientFlow.run { repo.observeFriendships(currentUid).resilient("friendships", emptyList()) }
+                .collect { _friendships.value = it }
+        }
+        sessionJobs += viewModelScope.launch {
+            com.example.core.ResilientFlow.run { repo.observeMyVisitors(currentUid).resilient("visitors", emptyList()) }
+                .collect { _myVisitors.value = it }
+        }
+    }
+
+    /** Lazy on-demand gift history & diamond ledger listeners — started when opening Wallet, Live Summary, or Streamer Center. */
+    fun ensureEconomyHistoryStarted() {
+        if (economyHistoryStarted) return
+        economyHistoryStarted = true
         sessionJobs += viewModelScope.launch {
             com.example.core.ResilientFlow.run { repo.observeGiftTransactions().resilient("giftTransactions", emptyList()) }
                 .collect { _giftTransactions.value = it }
@@ -138,6 +168,13 @@ class SocialEconomyViewModel(
             com.example.core.ResilientFlow.run { repo.observeMyDiamondLedger(currentUid).resilient("diamondLedger", emptyList()) }
                 .collect { _myDiamondLedger.value = it }
         }
+    }
+
+    /** Lazy on-demand agency commission & join request listeners — started when opening Agency screens. */
+    fun ensureAgencySocialStarted() {
+        if (agencySocialStarted) return
+        agencySocialStarted = true
+        val isCeo = repo.isCurrentUserCeo()
         sessionJobs += viewModelScope.launch {
             com.example.core.ResilientFlow.run { repo.observeAgencyCommissions(currentUid, isCeo).resilient("agencyCommissions", emptyList()) }
                 .collect { _agencyCommissions.value = it }
@@ -161,6 +198,9 @@ class SocialEconomyViewModel(
     fun stopAllListeners() {
         sessionJobs.forEach { it.cancel() }
         sessionJobs.clear()
+        socialGraphStarted = false
+        economyHistoryStarted = false
+        agencySocialStarted = false
         ceoFinanceJob?.cancel()
         ceoFinanceJob = null
         _activeCall.value = null
@@ -201,14 +241,43 @@ class SocialEconomyViewModel(
     }
 
     fun clearSnackbar() { _snackbar.value = null }
-    fun clearGiftEffect() { _latestGiftEffect.value = null }
+
+    fun clearGiftEffect() {
+        val next = synchronized(pendingGiftAnimations) {
+            if (pendingGiftAnimations.isNotEmpty()) pendingGiftAnimations.removeFirst() else null
+        }
+        _latestGiftEffect.value = next
+    }
+
+    /** Enqueues a real-time gift animation (deduplicated by transaction ID) for sender, host, and all viewers. */
+    fun enqueueRoomGiftAnimation(event: GiftAnimationEvent) {
+        val normalizedId = event.id.removePrefix("gm_").trim()
+        if (normalizedId.isBlank()) return
+        synchronized(pendingGiftAnimations) {
+            if (!shownGiftAnimationIds.add(normalizedId)) return
+            if (shownGiftAnimationIds.size > 160) {
+                val oldest = shownGiftAnimationIds.firstOrNull()
+                if (oldest != null) shownGiftAnimationIds.remove(oldest)
+            }
+            if (_latestGiftEffect.value == null) {
+                _latestGiftEffect.value = event.copy(id = normalizedId)
+            } else {
+                pendingGiftAnimations.addLast(event.copy(id = normalizedId))
+            }
+        }
+    }
+
     fun clearVerifiedAgency() { _verifiedAgencyPreview.value = null }
 
     fun syncMyPublicProfile(profile: UserProfile) {
         viewModelScope.launch { repo.syncPublicProfile(profile) }
     }
 
-    fun uploadProfileAvatar(uri: Uri, previousAvatarUrl: String? = null) {
+    fun uploadProfileAvatar(
+        uri: Uri,
+        previousAvatarUrl: String? = null,
+        onUploaded: (() -> Unit)? = null
+    ) {
         viewModelScope.launch {
             _mediaUploadState.value = MediaUploadState.Preparing("Profile Photo")
             val uploadRes = mediaRepo.uploadPickedImage(
@@ -231,6 +300,7 @@ class SocialEconomyViewModel(
                             deduplicated = uploaded.deduplicated
                         )
                         _snackbar.value = "Profile photo updated in Cloud Storage"
+                        onUploaded?.invoke()
                         if (!uploaded.deduplicated && previousAvatarUrl != null && previousAvatarUrl != url) {
                             mediaRepo.deleteStorageObjectByUrlIfOwned(previousAvatarUrl)
                         }
@@ -311,11 +381,21 @@ class SocialEconomyViewModel(
     fun followerUids(): Set<String> =
         _follows.value.filter { it.targetUid == currentUid }.map { it.followerUid }.toSet()
 
-    fun friendUids(): Set<String> =
-        _friendships.value
+    fun friendUids(): Set<String> {
+        val explicit = _friendships.value
             .filter { currentUid in it.userUids }
             .mapNotNull { f -> f.userUids.firstOrNull { it != currentUid } }
             .toSet()
+        val mutualFollows = followingUids().intersect(followerUids())
+        return explicit + mutualFollows
+    }
+
+    fun recordProfileVisit(me: UserProfile, targetUid: String) {
+        if (targetUid.isBlank() || targetUid == currentUid) return
+        viewModelScope.launch {
+            repo.recordProfileVisit(me, targetUid)
+        }
+    }
 
     fun mutualFriendsWith(otherUid: String): List<PublicProfile> {
         val myFriends = friendUids()
@@ -329,10 +409,15 @@ class SocialEconomyViewModel(
 
     fun toggleFollow(me: UserProfile, target: PublicProfile) {
         val isFollowing = target.userId in followingUids()
+        val theyFollowMe = target.userId in followerUids()
         viewModelScope.launch {
             repo.toggleFollow(me, target, isFollowing)
                 .onSuccess { nowFollowing ->
-                    _snackbar.value = if (nowFollowing) "Following ${target.displayName}" else "Unfollowed ${target.displayName}"
+                    _snackbar.value = when {
+                        nowFollowing && theyFollowMe -> "You and ${target.displayName} are now Friends!"
+                        nowFollowing -> "Following ${target.displayName}"
+                        else -> "Unfollowed ${target.displayName}"
+                    }
                 }
                 .onFailure { _snackbar.value = it.message ?: "Follow action failed" }
         }
@@ -587,34 +672,82 @@ class SocialEconomyViewModel(
         quantity: Int,
         roomId: String?,
         settings: AppSettings,
-        levelThresholds: List<Long> = com.example.data.level.LevelProgressionEngine.generateDefaultThresholds(),
-        sourceType: String = "live_gift"
+        levelThresholds: List<Long> = com.example.data.level.LevelProgressionEngine.defaultWealthThresholds(),
+        charmThresholds: List<Long> = com.example.data.level.LevelProgressionEngine.defaultCharmThresholds(),
+        sourceType: String = "live_gift",
+        onSuccess: ((GiftTransaction) -> Unit)? = null
     ) {
-        if (_isSendingGift.value) {
+        if (receiverUid.isBlank() || receiverUid == sender.userId) {
+            _snackbar.value = "Cannot send gifts to yourself."
+            return
+        }
+        if (quantity !in 1..WalletEconomyCalculator.MAX_GIFT_QUANTITY) {
+            _snackbar.value = "Invalid gift quantity."
+            return
+        }
+        // Atomic compareAndSet prevents rapid double-tap race conditions from issuing duplicate transactions
+        if (!giftSendInFlight.compareAndSet(false, true)) {
             _snackbar.value = "Processing previous gift..."
             return
         }
+        val attemptKey = java.util.UUID.randomUUID().toString().replace("-", "").take(20)
         viewModelScope.launch {
             _isSendingGift.value = true
             try {
-                repo.sendGiftWithEconomy(sender, receiverUid, receiverName, gift, quantity, roomId, settings, levelThresholds, sourceType)
+                repo.sendGiftWithEconomy(
+                    sender = sender,
+                    receiverUid = receiverUid,
+                    receiverName = receiverName,
+                    gift = gift,
+                    quantity = quantity,
+                    roomId = roomId,
+                    settings = settings,
+                    levelThresholds = levelThresholds,
+                    charmThresholds = charmThresholds,
+                    idempotencyKey = attemptKey,
+                    sourceType = sourceType
+                )
                     .onSuccess { tx ->
-                        _latestGiftEffect.value = GiftAnimationEvent(
-                            id = tx.id,
-                            senderName = tx.senderName,
-                            receiverName = tx.receiverName,
-                            giftName = tx.giftName,
-                            giftEmoji = tx.giftEmoji,
-                            giftCategory = tx.giftCategory,
-                            quantity = tx.quantity,
-                            totalCoins = tx.coinsSpent
+                        onSuccess?.invoke(tx)
+                        enqueueRoomGiftAnimation(
+                            GiftAnimationEvent(
+                                id = tx.id,
+                                senderName = tx.senderName,
+                                receiverName = tx.receiverName,
+                                giftName = tx.giftName,
+                                giftEmoji = tx.giftEmoji,
+                                giftCategory = tx.giftCategory,
+                                quantity = tx.quantity,
+                                totalCoins = tx.coinsSpent,
+                                animationUrl = gift.animationUrl,
+                                isAnimated = gift.isAnimated ||
+                                    tx.giftCategory.equals("Animated", ignoreCase = true) ||
+                                    tx.giftCategory.equals("Luxury", ignoreCase = true) ||
+                                    tx.giftCategory.equals("Royal", ignoreCase = true) ||
+                                    tx.giftCategory.equals("Vehicle", ignoreCase = true),
+                                hasSound = gift.hasSound ||
+                                    tx.giftCategory.equals("Voice", ignoreCase = true) ||
+                                    !gift.soundUrl.isNullOrBlank(),
+                                soundUrl = gift.soundUrl
+                            )
                         )
                         val agencyNote = if (tx.agencyCommissionPoints > 0) " • Agency +${tx.agencyCommissionPoints} (${tx.agencyCommissionRate}%)" else ""
                         _snackbar.value = "Sent ${tx.giftEmoji} ${tx.giftName} x${tx.quantity} • Host +${tx.receiverRewardPoints} 💎$agencyNote"
                     }
-                    .onFailure { _snackbar.value = it.message ?: "Gift send failed" }
+                    .onFailure { err ->
+                        _snackbar.value = when (err) {
+                            is WalletEconomyCalculator.DuplicateGiftTransactionException ->
+                                "This gift was already processed."
+                            else -> err.message?.takeIf { it.isNotBlank() } ?: "Gift send failed. Please try again."
+                        }
+                    }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _snackbar.value = e.message?.takeIf { it.isNotBlank() } ?: "Gift send interrupted. Please try again."
             } finally {
                 _isSendingGift.value = false
+                giftSendInFlight.set(false)
             }
         }
     }
@@ -681,6 +814,28 @@ class SocialEconomyViewModel(
                     _verifiedAgencyPreview.value = null
                     _snackbar.value = it.message ?: "Invalid Agency Code"
                 }
+        }
+    }
+
+    fun clearVerifiedAgencyPreview() {
+        _verifiedAgencyPreview.value = null
+    }
+
+    fun joinAgencyConfirmed(
+        me: UserProfile,
+        agency: AgentProfile,
+        myOwnAgency: AgentProfile?,
+        settings: AppSettings,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            repo.joinAgencyConfirmed(me, agency, myOwnAgency, settings)
+                .onSuccess {
+                    _verifiedAgencyPreview.value = null
+                    _snackbar.value = "Congratulations! Welcome to ${agency.agencyName}"
+                    onSuccess()
+                }
+                .onFailure { _snackbar.value = it.message ?: "Unable to join agency" }
         }
     }
 

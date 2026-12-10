@@ -53,7 +53,7 @@ fun MyCollectionScreen(
 ) {
     BackHandler(onBack = onBack)
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = All, 1 = Frames, 2 = Entries, 3 = History
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=All, 1=Frames, 2=Entries, 3=Name & Chat, 4=Badges & VIP, 5=Room & FX, 6=History
     val nowMs = System.currentTimeMillis()
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy", Locale.US) }
 
@@ -63,6 +63,15 @@ fun MyCollectionScreen(
                 it.resolvedType() in setOf(VirtualItemType.PROFILE_FRAME, VirtualItemType.ID_FRAME, VirtualItemType.LIVE_FRAME)
             }
             2 -> myCollection.filter { it.resolvedType() == VirtualItemType.ENTRY_ANIMATION }
+            3 -> myCollection.filter {
+                it.resolvedType() in setOf(VirtualItemType.NAME_DECORATION, VirtualItemType.CHAT_BUBBLE)
+            }
+            4 -> myCollection.filter {
+                it.resolvedType() in setOf(VirtualItemType.BADGE, VirtualItemType.VIP_DECORATION)
+            }
+            5 -> myCollection.filter {
+                it.resolvedType() in setOf(VirtualItemType.ROOM_DECORATION, VirtualItemType.EFFECT, VirtualItemType.GIFT, VirtualItemType.BAG)
+            }
             else -> myCollection
         }
     }
@@ -126,11 +135,21 @@ fun MyCollectionScreen(
                                 idFrameId = profile.equippedIdFrameId,
                                 idFrameUrl = profile.equippedIdFrameUrl
                             )
+                            val activeSlots = listOfNotNull(
+                                profile.equippedEntryEffectId?.takeIf { it.isNotBlank() }?.let { "Entry: $it" },
+                                profile.equippedNameDecorationId?.takeIf { it.isNotBlank() }?.let { "Name: $it" },
+                                profile.equippedBadgeId?.takeIf { it.isNotBlank() }?.let { "Badge: $it" },
+                                profile.equippedChatBubbleId?.takeIf { it.isNotBlank() }?.let { "Bubble: $it" },
+                                profile.equippedRoomDecorationId?.takeIf { it.isNotBlank() }?.let { "Room: $it" },
+                                profile.equippedSpecialEffectId?.takeIf { it.isNotBlank() }?.let { "FX: $it" },
+                                profile.equippedVipDecorationId?.takeIf { it.isNotBlank() }?.let { "VIP: $it" }
+                            )
                             Text(
-                                text = "Entry: ${profile.equippedEntryEffectId?.takeIf { it.isNotBlank() } ?: "Standard"} • Live Frame: ${profile.equippedLiveFrameId?.takeIf { it.isNotBlank() } ?: "Default"}",
+                                text = if (activeSlots.isEmpty()) "No active decorations equipped yet"
+                                else activeSlots.joinToString(" • "),
                                 color = Color(0xFFB3A9D1),
                                 fontSize = 11.sp,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -138,15 +157,19 @@ fun MyCollectionScreen(
                 }
             }
 
-            TabRow(
+            ScrollableTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = Color(0xFF151026),
-                contentColor = Color(0xFFFFD700)
+                contentColor = Color(0xFFFFD700),
+                edgePadding = 12.dp
             ) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("All (${myCollection.size})", fontSize = 11.sp) })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Frames", fontSize = 11.sp) })
                 Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Entries", fontSize = 11.sp) })
-                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("History", fontSize = 11.sp) })
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Name & Chat", fontSize = 11.sp) })
+                Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("Badges & VIP", fontSize = 11.sp) })
+                Tab(selected = selectedTab == 5, onClick = { selectedTab = 5 }, text = { Text("Room & FX", fontSize = 11.sp) })
+                Tab(selected = selectedTab == 6, onClick = { selectedTab = 6 }, text = { Text("History", fontSize = 11.sp) })
             }
 
             if (filteredItems.isEmpty()) {
@@ -238,7 +261,7 @@ fun MyCollectionScreen(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    if (selectedTab == 3) {
+                                    if (selectedTab == 6) {
                                         Text(
                                             text = "Ref: ${item.assignmentId} • ${item.source.replace('_', ' ').uppercase()} • ${item.coinsPaid} Coins",
                                             color = Color(0xFF9E95B8),
@@ -247,8 +270,9 @@ fun MyCollectionScreen(
                                     }
                                 }
 
-                                if (selectedTab != 3) {
-                                    if (usable) {
+                                val equipEligible = VirtualStoreEngine.canUserEquipItem(item, profile?.vipTier ?: 0, nowMs).isSuccess
+                                if (selectedTab != 6) {
+                                    if (usable && equipEligible) {
                                         if (item.equipped) {
                                             OutlinedButton(
                                                 onClick = { onToggleEquip(item, false) },
@@ -273,7 +297,11 @@ fun MyCollectionScreen(
                                     } else {
                                         Surface(shape = RoundedCornerShape(10.dp), color = Color(0x22F87171)) {
                                             Text(
-                                                text = if (item.revoked) "Revoked" else "Expired",
+                                                text = when {
+                                                    item.revoked -> "Revoked"
+                                                    !usable -> "Expired"
+                                                    else -> "VIP ${item.minVipTier}+"
+                                                },
                                                 color = Color(0xFFF87171),
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,

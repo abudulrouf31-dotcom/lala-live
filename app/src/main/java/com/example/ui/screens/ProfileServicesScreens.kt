@@ -19,57 +19,116 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import com.example.core.AppPreferences
+import com.example.core.i18n.AppLanguage
+import com.example.core.i18n.LalaLocalization
+import com.example.core.i18n.LocalAppLanguage
+import com.example.core.i18n.LocalLalaStrings
 import com.example.data.*
+import com.example.data.ranking.RankedEntry
+import com.example.data.ranking.RankingAlgorithmEngine
+import com.example.data.ranking.RankingCategory
+import com.example.notifications.NotificationPreferencesStore
 import com.example.ui.components.*
+import com.example.ui.theme.LalaThemePreset
 import com.example.ui.theme.LocalLalaBrand
+import com.example.ui.theme.lalaScreenCanvasBrush
+import kotlinx.coroutines.launch
 
-// --- HOST INCOME RANKING (MODULE 08) ---
+// --- RANKING (FOR YOU, HOST, GIFT, WEALTH, AGENCY, COUNTRY) ---
 
 @Composable
 fun RankingScreen(
     rooms: List<LiveRoom>,
     onBack: () -> Unit,
     policy: com.example.data.policy.PlatformPolicyConfig = com.example.data.policy.PlatformPolicyConfig(),
+    giftTransactions: List<GiftTransaction> = emptyList(),
+    publicProfiles: List<PublicProfile> = emptyList(),
     onClaimYesterdayReward: ((boardType: String, rankPosition: Int, rewardGems: Long) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
-    val brand = LocalLalaBrand.current
-    var mainTab by remember { mutableStateOf("Charm") } // Charm, Wealth, Game, Agency, Agent, Active
-    var periodTab by remember { mutableStateOf("Daily (Weekday)") } // Hourly, Daily (Weekday), Daily (Weekend), Weekly, Monthly
-    var selectedCountry by remember { mutableStateOf("Popular") }
+    val gold = Color(0xFFFFCA4B)
+    val obsidian = Color(0xFF090712)
+    val luxuryCard = Color(0xFF151024)
+    val royalPurple = Color(0xFF6B18F0)
+
+    var selectedCategory by remember { mutableStateOf(RankingCategory.FOR_YOU) }
+    var periodTab by remember { mutableStateOf("Daily") } // Daily, Weekly, Monthly
+    var selectedCountry by remember { mutableStateOf("ALL") }
     var showRules by remember { mutableStateOf(false) }
 
     val lb = policy.leaderboardPolicy
-    val rankedHosts = remember(rooms, selectedCountry) {
-        rooms.filter { selectedCountry == "Popular" || it.hostCountry.equals(selectedCountry, ignoreCase = true) }
-            .sortedByDescending { it.pointsEarned + it.viewerCount * 10 }
+
+    // Auto-refresh tick so "For You" and live rankings stay fresh when party seats/gifts update
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(20_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    // Crash-safe, deduplicated calculation via RankingAlgorithmEngine (eliminates LazyColumn duplicate-key crash)
+    val rankedEntries: List<RankedEntry> = remember(
+        selectedCategory,
+        periodTab,
+        selectedCountry,
+        giftTransactions,
+        rooms,
+        publicProfiles,
+        nowMs
+    ) {
+        runCatching {
+            RankingAlgorithmEngine.computeRanking(
+                category = selectedCategory,
+                periodTab = periodTab,
+                selectedCountry = selectedCountry,
+                giftTransactions = giftTransactions,
+                rooms = rooms,
+                publicProfiles = publicProfiles,
+                nowMs = nowMs
+            )
+        }.getOrElse { emptyList() }
     }
 
     val top1PrizeLabel = when (periodTab) {
-        "Hourly" -> "Honorary Title + ${lb.hourlyTop1BoostScore} Hot Boost"
-        "Daily (Weekend)" -> "Top 1: ${lb.dailyWeekendTop1Gems} Gems (Weekend Pool $${lb.dailyWeekendPoolUsd.toInt()})"
-        "Weekly" -> "Top 1 Charm: ${lb.weeklyCharmTop1Gems} Gems + Live Frame"
-        "Monthly" -> "Top Agency Pool: ${lb.monthlyTopAgencyBonusGems} Gems"
-        else -> "Top 1: ${lb.dailyWeekdayTop1Gems} Gems (Weekday Pool $${lb.dailyWeekdayPoolUsd.toInt()})"
+        "Weekly" -> "Top 1: ${lb.weeklyCharmTop1Gems} Gems + Exclusive 3D Gold Frame"
+        "Monthly" -> "Top Monthly Pool: ${lb.monthlyTopAgencyBonusGems} Gems + Royal Title"
+        else -> "Top 1 Daily: ${lb.dailyWeekdayTop1Gems} Gems (Pool $${lb.dailyWeekdayPoolUsd.toInt()})"
     }
 
     Scaffold(
+        containerColor = obsidian,
         topBar = {
             LalaTopBar(
-                title = "LALA LIVE Leaderboards",
+                title = "Ranking",
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { showRules = true }) {
-                        Icon(Icons.Default.HelpOutline, contentDescription = "Ranking Rules")
+                    IconButton(onClick = { showRules = true }, modifier = Modifier.testTag("ranking_rules_btn")) {
+                        Icon(Icons.Default.HelpOutline, contentDescription = "Ranking Rules", tint = gold)
                     }
                 }
             )
@@ -78,102 +137,331 @@ fun RankingScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .testTag("ranking_screen_list"),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            // 1. Primary Category Tabs (For You | Host | Gift | Wealth | Agency | Country)
+            item(key = "ranking_category_tabs") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("Charm", "Wealth", "Game", "Agency", "Agent", "Active")) { tab ->
-                        FilterChip(selected = mainTab == tab, onClick = { mainTab = tab }, label = { Text(tab) })
-                    }
-                }
-            }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(listOf("Hourly", "Daily (Weekday)", "Daily (Weekend)", "Weekly", "Monthly")) { p ->
-                        FilterChip(selected = periodTab == p, onClick = { periodTab = p }, label = { Text(p) })
-                    }
-                }
-            }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(LalaCatalogs.countries.take(8)) { c ->
-                        FilterChip(
-                            selected = selectedCountry == c,
-                            onClick = { selectedCountry = c },
-                            label = { Text("${countryFlag(c)} $c") }
-                        )
-                    }
-                }
-            }
-            item {
-                LalaCard(containerColor = brand.goldContainer.copy(alpha = 0.72f)) {
-                    Text(
-                        text = "$mainTab • $periodTab Reward Pool (Policy v${policy.version})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = brand.gold
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "$top1PrizeLabel\nQualification Gate: >= ${lb.minLiveMinutesToQualify} min live broadcast.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (lb.manualYesterdayClaimEnabled && onClaimYesterdayReward != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                val reward = if (periodTab.contains("Weekend")) lb.dailyWeekendTop1Gems / 10 else lb.dailyWeekdayTop1Gems / 10
-                                onClaimYesterdayReward("${mainTab.lowercase()}_${periodTab.lowercase()}", 1, reward.coerceAtLeast(1000L))
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("claim_yesterday_leaderboard_btn")
+                    items(RankingCategory.entries, key = { it.name }) { cat ->
+                        val active = selectedCategory == cat
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = Color.Transparent,
+                            border = BorderStroke(
+                                width = if (active) 1.2.dp else 1.dp,
+                                color = if (active) gold else Color.White.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (active) Brush.horizontalGradient(listOf(gold, Color(0xFFE09F1F)))
+                                    else Brush.horizontalGradient(listOf(luxuryCard, Color(0xFF1E1633)))
+                                )
+                                .clickable { selectedCategory = cat }
+                                .testTag("ranking_tab_${cat.name.lowercase()}")
                         ) {
-                            Icon(Icons.Default.Diamond, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Claim Yesterday's Leaderboard Diamonds")
+                            Text(
+                                text = cat.label,
+                                color = if (active) Color(0xFF1A1002) else Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (active) FontWeight.Black else FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
                         }
                     }
                 }
             }
-            // Top 3 Podium
-            item {
-                val top3 = rankedHosts.take(3)
-                LalaCard {
-                    Text("Top 3 Podium • $mainTab ($periodTab)", style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        PodiumSlot(rank = 2, room = top3.getOrNull(1), accent = Color(0xFFC0C7D6))
-                        PodiumSlot(rank = 1, room = top3.getOrNull(0), accent = brand.gold, tall = true)
-                        PodiumSlot(rank = 3, room = top3.getOrNull(2), accent = Color(0xFFCD8B52))
+
+            // 2. Period Pills (Daily | Weekly | Monthly) + Country Filter Row
+            item(key = "ranking_period_and_country") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("Daily", "Weekly", "Monthly").forEach { p ->
+                            val active = periodTab == p
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (active) royalPurple.copy(alpha = 0.35f) else luxuryCard,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (active) gold else Color.White.copy(alpha = 0.10f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { periodTab = p }
+                                    .testTag("ranking_period_${p.lowercase()}")
+                            ) {
+                                Text(
+                                    text = p,
+                                    color = if (active) gold else Color(0xFFCBD5E1),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(
+                            items = listOf(CountryCatalog.ALL_COUNTRIES) + CountryCatalog.allCountries.take(14),
+                            key = { "rank_country_${it.isoCode}" }
+                        ) { c ->
+                            val active = selectedCountry.equals(c.isoCode, ignoreCase = true)
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (active) gold.copy(alpha = 0.22f) else luxuryCard,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (active) gold else Color.White.copy(alpha = 0.12f)
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { selectedCountry = c.isoCode }
+                            ) {
+                                Text(
+                                    text = "${c.flag} ${if (c.isoCode == "ALL") "All" else c.name}",
+                                    color = if (active) gold else Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            if (rankedHosts.isEmpty()) {
-                item {
+            // 3. Animated Top 1 / Top 2 / Top 3 Champion Podium with Smooth Tab Transition
+            item(key = "ranking_podium_card") {
+                AnimatedContent(
+                    targetState = Triple(selectedCategory, periodTab, rankedEntries.take(3)),
+                    transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(180)) },
+                    label = "ranking_podium_transition"
+                ) { (cat, period, top3) ->
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.2.dp, gold.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFF28124D), Color(0xFF170F2B), Color(0xFF110C1D))
+                                )
+                            )
+                            .testTag("ranking_top3_podium")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "Top 3 • ${cat.label} Ranking",
+                                        color = gold,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 15.5.sp
+                                    )
+                                    Text(
+                                        text = when (cat) {
+                                            RankingCategory.FOR_YOU -> "Gifts + Party Activity + Seated Board"
+                                            RankingCategory.HOST -> "Verified Host Gift Earnings Only"
+                                            else -> "$period Verified Ledger"
+                                        },
+                                        color = Color(0xFFD2C8E8),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = gold.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.8.dp, gold.copy(alpha = 0.5f))
+                                ) {
+                                    Text(
+                                        text = period.uppercase(),
+                                        color = gold,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.Bottom
+                            ) {
+                                AnimatedPodiumSlot(rank = 2, entry = top3.getOrNull(1), accent = Color(0xFFD1D5DB))
+                                AnimatedPodiumSlot(rank = 1, entry = top3.getOrNull(0), accent = gold, tall = true)
+                                AnimatedPodiumSlot(rank = 3, entry = top3.getOrNull(2), accent = Color(0xFFD98A54))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Policy Prize Banner & Optional Claim Button
+            item(key = "ranking_prize_banner") {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = luxuryCard,
+                    border = BorderStroke(1.dp, gold.copy(alpha = 0.38f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "👑 ${selectedCategory.label} • $periodTab Rewards (v${policy.version})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = gold
+                        )
+                        Text(
+                            text = top1PrizeLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFE2E8F0)
+                        )
+                        if (lb.manualYesterdayClaimEnabled && onClaimYesterdayReward != null) {
+                            Button(
+                                onClick = {
+                                    val reward = (lb.dailyWeekdayTop1Gems / 10).coerceAtLeast(1000L)
+                                    onClaimYesterdayReward("${selectedCategory.name.lowercase()}_${periodTab.lowercase()}", 1, reward)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = gold, contentColor = Color(0xFF141008)),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("claim_yesterday_leaderboard_btn")
+                            ) {
+                                Icon(Icons.Default.Diamond, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Claim Yesterday's Ranking Diamonds", fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Ranked Leaderboard Rows (100% unique composite keys — crash-proof)
+            if (rankedEntries.isEmpty()) {
+                item(key = "ranking_empty") {
                     LalaEmptyState(
-                        title = "Cycle Rankings Updating",
-                        subtitle = "Verified host sessions appear on the leaderboard in real time as creators broadcast."
+                        title = "Live Ranking Ready",
+                        subtitle = when (selectedCategory) {
+                            RankingCategory.HOST -> "Verified host gift earnings for $periodTab appear here automatically."
+                            RankingCategory.FOR_YOU -> "Creators with active party seats & received gifts appear here in real time."
+                            else -> "Verified $periodTab ranking records appear here automatically."
+                        }
                     )
                 }
             } else {
-                items(rankedHosts.mapIndexed { i, r -> i to r }) { (idx, room) ->
-                    LalaCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("#${idx + 1}", style = MaterialTheme.typography.titleMedium, color = brand.gold, modifier = Modifier.width(34.dp))
-                            LalaAvatarBadge(name = room.hostName, size = 40.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${room.hostName} ${countryFlag(room.hostCountry)}", style = MaterialTheme.typography.titleSmall)
-                                Text("ID: ${room.hostLalaId} • ${room.category}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                items(
+                    items = rankedEntries.mapIndexed { index, row -> index to row },
+                    key = { (idx, r) -> "${selectedCategory.name}_${periodTab}_${idx}_${r.uid}" }
+                ) { (idx, row) ->
+                    val rankColor = when (idx) {
+                        0 -> gold
+                        1 -> Color(0xFFD1D5DB)
+                        2 -> Color(0xFFD98A54)
+                        else -> Color(0xFF94A3B8)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = luxuryCard,
+                        border = BorderStroke(
+                            width = if (idx < 3) 1.2.dp else 0.8.dp,
+                            color = if (idx < 3) rankColor.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ranking_row_${idx + 1}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(34.dp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(rankColor.copy(alpha = if (idx < 3) 0.18f else 0.08f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "#${idx + 1}",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = rankColor
+                                )
                             }
-                            Text("${room.pointsEarned} pts", style = MaterialTheme.typography.labelLarge, color = brand.gold)
+                            Spacer(Modifier.width(10.dp))
+                            LalaAvatarBadge(
+                                name = row.name,
+                                avatarUri = row.avatarUri,
+                                size = 42.dp,
+                                highlightGold = idx == 0
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = row.name,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Text(CountryCatalog.flagFor(row.countryCodeOrName), fontSize = 12.sp)
+                                    if (row.activeParty) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0x33D946EF)
+                                        ) {
+                                            Text(
+                                                "PARTY",
+                                                color = Color(0xFFF0ABFC),
+                                                fontSize = 8.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "ID: ${row.lalaId} • ${row.subtitle}",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = formatRankingScore(row.score),
+                                    color = gold,
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 14.sp
+                                )
+                                Text(
+                                    text = row.scoreUnit,
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 10.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -184,37 +472,135 @@ fun RankingScreen(
     if (showRules) {
         AlertDialog(
             onDismissRequest = { showRules = false },
-            title = { Text("LALA LIVE Leaderboard Rules & Rewards") },
+            containerColor = luxuryCard,
+            title = { Text("LALA LIVE Ranking Rules", color = gold, fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "1. Participation Gate: Broadcast >= ${lb.minLiveMinutesToQualify} minutes in public Live/Party rooms.\n" +
-                        "2. Daily Weekday (Mon–Fri): $${lb.dailyWeekdayPoolUsd.toInt()} total pool (Top 1: ${lb.dailyWeekdayTop1Gems} Gems).\n" +
-                        "3. Daily Weekend Boost (Sat–Sun): $${lb.dailyWeekendPoolUsd.toInt()} total pool (Top 1: ${lb.dailyWeekendTop1Gems} Gems).\n" +
-                        "4. Weekly Charm Top 1 earns up to ${lb.weeklyCharmTop1Gems} Gems + Exclusive Live Frame.\n" +
-                        "5. Tap 'Claim Yesterday's Leaderboard Diamonds' to collect daily ranking rewards."
+                    "1. Host Ranking tracks strictly verified host gift earnings and withdrawal points — no unrelated user activity is included.\n" +
+                        "2. For You Ranking prioritizes higher received gift activity, active party room sessions, and users seated on the host's party board.\n" +
+                        "3. Gift & Wealth Rankings aggregate verified non-refunded transactions across Daily, Weekly, and Monthly cycles.\n" +
+                        "4. Top 1 Champions unlock royal frames, badges, and Gem rewards.",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
                 )
             },
-            confirmButton = { Button(onClick = { showRules = false }) { Text("Understood") } }
+            confirmButton = {
+                Button(
+                    onClick = { showRules = false },
+                    colors = ButtonDefaults.buttonColors(containerColor = gold, contentColor = Color(0xFF141008))
+                ) { Text("Got It", fontWeight = FontWeight.Bold) }
+            }
         )
     }
 }
 
+private fun formatRankingScore(score: Long): String = when {
+    score >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", score / 1_000_000.0)
+    score >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", score / 1_000.0)
+    else -> score.toString()
+}
+
 @Composable
-private fun PodiumSlot(rank: Int, room: LiveRoom?, accent: Color, tall: Boolean = false) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(96.dp)) {
-        LalaAvatarBadge(name = room?.hostName ?: "#$rank", size = if (tall) 58.dp else 46.dp, highlightGold = rank == 1)
-        Spacer(Modifier.height(6.dp))
-        Text(room?.hostName ?: "Open Spot", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+private fun AnimatedPodiumSlot(
+    rank: Int,
+    entry: RankedEntry?,
+    accent: Color,
+    tall: Boolean = false
+) {
+    val infinite = rememberInfiniteTransition(label = "podium_slot_$rank")
+    val crownFloat by infinite.animateFloat(
+        initialValue = -3f,
+        targetValue = 3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "crown_float_$rank"
+    )
+    val glowPulse by infinite.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "podium_glow_$rank"
+    )
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.width(if (tall) 110.dp else 96.dp)
+    ) {
+        if (rank == 1) {
+            Text(
+                text = "👑",
+                fontSize = 22.sp,
+                modifier = Modifier.graphicsLayer { translationY = crownFloat }
+            )
+        } else {
+            Text(
+                text = if (rank == 2) "🥈" else "🥉",
+                fontSize = 16.sp
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .border(
+                    width = if (rank == 1) 2.2.dp else 1.5.dp,
+                    color = accent.copy(alpha = if (rank == 1) glowPulse else 0.85f),
+                    shape = CircleShape
+                )
+                .padding(2.dp)
+        ) {
+            LalaAvatarBadge(
+                name = entry?.name ?: "#$rank",
+                avatarUri = entry?.avatarUri,
+                size = if (tall) 58.dp else 46.dp,
+                highlightGold = rank == 1
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = entry?.name ?: "Open Spot",
+            color = Color.White,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = if (entry != null) "${formatRankingScore(entry.score)} ${entry.scoreUnit}" else "—",
+            color = accent,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
         Surface(
-            shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp),
-            color = accent.copy(alpha = 0.25f),
+            shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, accent.copy(alpha = 0.65f)),
             modifier = Modifier
                 .padding(top = 6.dp)
                 .fillMaxWidth()
-                .height(if (tall) 64.dp else 46.dp)
+                .height(if (tall) 64.dp else if (rank == 2) 50.dp else 42.dp)
+                .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(accent.copy(alpha = 0.34f), accent.copy(alpha = 0.10f))
+                    )
+                )
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text("#$rank", style = MaterialTheme.typography.titleMedium, color = accent, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "TOP $rank",
+                    fontSize = if (tall) 14.sp else 12.sp,
+                    color = accent,
+                    fontWeight = FontWeight.Black
+                )
             }
         }
     }
@@ -316,6 +702,7 @@ fun RewardCenterScreen(
 fun StoreScreen(
     effectiveCoins: Long,
     inventory: List<InventoryItem>,
+    liveStoreItems: List<com.example.data.virtualstore.VirtualItem> = emptyList(),
     onAcquireItem: (StoreCatalogItem) -> Unit,
     onOpenBag: () -> Unit,
     onBack: () -> Unit
@@ -325,6 +712,32 @@ fun StoreScreen(
     var category by remember { mutableStateOf("Popular") }
     var detailItem by remember { mutableStateOf<StoreCatalogItem?>(null) }
     val ownedIds = remember(inventory) { inventory.map { it.storeItemId }.toSet() }
+    val resolvedCatalog = remember(liveStoreItems) {
+        if (liveStoreItems.isNotEmpty()) {
+            liveStoreItems.filter { it.published && !it.archived }.map { v ->
+                val cheapest = v.durationOptions.filter { it.active }.minByOrNull { it.priceCoins }
+                val mappedCategory = when (v.itemType) {
+                    "profile_frame", "id_frame", "effect" -> "Profile"
+                    "entry_animation", "bag" -> "Ride"
+                    "unique_id" -> "Rare ID"
+                    "badge" -> "Honor"
+                    else -> "Popular"
+                }
+                StoreCatalogItem(
+                    id = v.itemId,
+                    name = v.name,
+                    category = mappedCategory,
+                    rarity = if (v.limitedEdition) "SSR" else if (v.featured) "SR" else "COMMON",
+                    priceCoins = (cheapest?.priceCoins ?: 0L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    durationLabel = cheapest?.label ?: "Permanent",
+                    badgeTag = v.resolvedType().label,
+                    description = v.description.ifBlank { v.resolvedType().label }
+                )
+            }
+        } else {
+            LalaCatalogs.storeItems
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -361,7 +774,8 @@ fun StoreScreen(
                     }
                 }
             }
-            items(LalaCatalogs.storeItems.filter { it.category == category }) { item ->
+            val displayed = resolvedCatalog.filter { it.category == category }.ifEmpty { resolvedCatalog }
+            items(displayed) { item ->
                 val owned = ownedIds.contains(item.id)
                 LalaCard(onClick = { detailItem = item }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -497,29 +911,208 @@ fun InviteBonusScreen(
     }
 }
 
-// --- MEDAL WALL ---
+// --- AUTO-UNLOCKING LEVEL MEDALS & LEVEL PROGRESS QUICK DIALOG ---
+
+data class LevelMedalDefinition(
+    val id: String,
+    val name: String,
+    val emoji: String,
+    val isCharm: Boolean,
+    val requiredLevel: Int,
+    val description: String
+)
+
+val LalaMilestoneLevelMedals: List<LevelMedalDefinition> = listOf(
+    LevelMedalDefinition("lvl_w10", "Level Up", "🎖️", false, 10, "Auto-unlocks at Wealth Lv.10"),
+    LevelMedalDefinition("lvl_w30", "Rising Star", "🌟", false, 30, "Auto-unlocks at Wealth Lv.30"),
+    LevelMedalDefinition("lvl_w50", "Golden Legend", "🏅", false, 50, "Auto-unlocks at Wealth Lv.50"),
+    LevelMedalDefinition("lvl_w100", "Supreme Crown", "👑", false, 100, "Auto-unlocks at Wealth Lv.100"),
+    LevelMedalDefinition("lvl_c10", "Charm Star", "💎", true, 10, "Auto-unlocks at Charm Lv.10"),
+    LevelMedalDefinition("lvl_c30", "Charm Icon", "✨", true, 30, "Auto-unlocks at Charm Lv.30"),
+    LevelMedalDefinition("lvl_c50", "Charm Royalty", "🦋", true, 50, "Auto-unlocks at Charm Lv.50")
+)
+
+fun autoUnlockedLevelMedals(wealthLevel: Int, charmLevel: Int): List<LevelMedalDefinition> {
+    return LalaMilestoneLevelMedals.filter { medal ->
+        if (medal.isCharm) charmLevel >= medal.requiredLevel else wealthLevel >= medal.requiredLevel
+    }
+}
+
+@Composable
+fun LevelProgressQuickDialog(
+    isWealth: Boolean,
+    currentLevel: Int,
+    currentExp: Long,
+    thresholds: List<Long>,
+    onOpenFullDetails: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val progress = remember(isWealth, currentLevel, currentExp, thresholds) {
+        val calc = if (isWealth) {
+            com.example.data.level.LevelProgressionEngine.calculateWealthProgress(currentExp, thresholds)
+        } else {
+            com.example.data.level.LevelProgressionEngine.calculateCharmProgress(currentExp, thresholds)
+        }
+        calc
+    }
+    val effectiveLevel = maxOf(currentLevel.coerceAtLeast(1), progress.level)
+    val percent = if (currentExp <= 0L && effectiveLevel <= 1) {
+        0
+    } else if (progress.isMaxLevel) {
+        100
+    } else {
+        (progress.progressFraction * 100f).toInt().coerceIn(0, 100)
+    }
+    val accentStart = if (isWealth) Color(0xFFF59E0B) else Color(0xFFEC4899)
+    val accentEnd = if (isWealth) Color(0xFFFDE047) else Color(0xFFA855F7)
+    val label = if (isWealth) "Wealth Level" else "Charm Level"
+    val unit = if (isWealth) "Coins sent" else "Diamonds earned"
+    val brand = LocalLalaBrand.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = brand.cardSurface,
+        shape = RoundedCornerShape(22.dp),
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(if (isWealth) "💎" else "⭐", fontSize = 22.sp)
+                Column {
+                    Text(
+                        text = "$label • Lv.$effectiveLevel",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = brand.inkPrimary
+                    )
+                    Text(
+                        text = if (progress.isMaxLevel) "Max Level Reached" else "Progress to Lv.${effectiveLevel + 1}",
+                        fontSize = 12.sp,
+                        color = brand.inkMuted
+                    )
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Lv.$effectiveLevel",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accentStart
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accentStart.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "$percent%",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Black,
+                            color = accentStart,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 3.dp)
+                                .testTag("level_progress_percent_badge")
+                        )
+                    }
+                    Text(
+                        text = if (progress.isMaxLevel) "MAX" else "Lv.${effectiveLevel + 1}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = brand.inkMuted
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(brand.subtleSurface)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth((percent / 100f).coerceIn(0.02f, 1f))
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Brush.horizontalGradient(listOf(accentStart, accentEnd)))
+                    )
+                }
+
+                Text(
+                    text = if (progress.isMaxLevel || progress.nextLevelThreshold == null) {
+                        "100% Complete — Total $unit: $currentExp"
+                    } else {
+                        val nextThreshold = progress.nextLevelThreshold
+                        val remaining = (nextThreshold - currentExp).coerceAtLeast(0L)
+                        "Completed $percent% ($currentExp / $nextThreshold). Need $remaining more $unit to reach 100%."
+                    },
+                    fontSize = 12.5.sp,
+                    color = brand.inkSecondary,
+                    lineHeight = 18.sp
+                )
+            }
+        },
+        confirmButton = {
+            if (onOpenFullDetails != null) {
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onOpenFullDetails()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentStart),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("My Level Details", fontWeight = FontWeight.Bold)
+                }
+            } else {
+                Button(
+                    onClick = onDismiss,
+                    colors = ButtonDefaults.buttonColors(containerColor = accentStart),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("OK", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            if (onOpenFullDetails != null) {
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        }
+    )
+}
 
 @Composable
 fun MedalWallScreen(
-    myHostRoomsCount: Int,
-    myPostsCount: Int,
-    hasAgent: Boolean,
+    myHostRoomsCount: Int = 0,
+    myPostsCount: Int = 0,
+    hasAgent: Boolean = false,
+    wealthLevel: Int = 1,
+    charmLevel: Int = 1,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    @Suppress("UNUSED_EXPRESSION")
+    myHostRoomsCount; myPostsCount; hasAgent
+
     val brand = LocalLalaBrand.current
     var showRules by remember { mutableStateOf(false) }
 
-    val unlockedIds = buildSet {
-        if (myHostRoomsCount > 0) add("med_pioneer")
-        if (myPostsCount > 0) add("med_social")
-        if (hasAgent) add("med_agency_lead")
+    val unlockedIds = remember(wealthLevel, charmLevel) {
+        autoUnlockedLevelMedals(wealthLevel, charmLevel).map { it.id }.toSet()
     }
 
     Scaffold(
         topBar = {
             LalaTopBar(
-                title = "Medal Wall",
+                title = "Level Medals",
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = { showRules = true }) {
@@ -534,43 +1127,64 @@ fun MedalWallScreen(
                 .fillMaxSize()
                 .padding(padding),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
                 LalaCard(containerColor = brand.goldContainer.copy(alpha = 0.6f)) {
-                    Text("Obtained Medals: ${unlockedIds.size} / ${LalaCatalogs.medals.size}", style = MaterialTheme.typography.titleLarge)
-                    Text("Medal Tier Level 1–4 upgrades automatically as you broadcast, post, and grow your community.", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "Unlocked Level Medals: ${unlockedIds.size} / ${LalaMilestoneLevelMedals.size}",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Wealth Lv.$wealthLevel • Charm Lv.$charmLevel — Medals unlock automatically as your level rises.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
-            items(LalaCatalogs.medals) { medal ->
+            items(LalaMilestoneLevelMedals, key = { it.id }) { medal ->
                 val earned = unlockedIds.contains(medal.id)
+                val userCurrent = if (medal.isCharm) charmLevel else wealthLevel
+                val pct = ((userCurrent.toFloat() / medal.requiredLevel.toFloat()) * 100f).toInt().coerceIn(0, 100)
                 LalaCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
                                 .clip(CircleShape)
-                                .background(if (earned) brand.goldContainer else MaterialTheme.colorScheme.surface),
+                                .background(
+                                    if (earned) brand.goldContainer else MaterialTheme.colorScheme.surfaceVariant
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                Icons.Default.MilitaryTech,
-                                contentDescription = null,
-                                tint = if (earned) brand.gold else MaterialTheme.colorScheme.onSurfaceVariant
+                            Text(
+                                text = medal.emoji,
+                                fontSize = 22.sp,
+                                color = if (earned) Color.Unspecified else Color.Gray
                             )
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${medal.name} • Lv.${medal.levelRequired}", style = MaterialTheme.typography.titleSmall)
-                            Text(medal.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = "${medal.name} • ${if (medal.isCharm) "Charm" else "Wealth"} Lv.${medal.requiredLevel}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = medal.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (earned) brand.emerald.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface
+                            color = if (earned) brand.emerald.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Text(
-                                text = if (earned) "Earned" else "Locked",
+                                text = if (earned) "Unlocked" else "$pct%",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
                                 color = if (earned) brand.emerald else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
@@ -584,367 +1198,14 @@ fun MedalWallScreen(
     if (showRules) {
         AlertDialog(
             onDismissRequest = { showRules = false },
-            title = { Text("Medal Description") },
-            text = { Text("Achievement Medals unlock permanently from verified milestones. Event Medals unlock during seasonal creator competitions (Level 1 to Level 4).") },
+            title = { Text("Level Medals") },
+            text = { Text("Level Medals automatically unlock when your Wealth Level or Charm Level reaches each milestone (Lv.10, Lv.30, Lv.50, Lv.100).") },
             confirmButton = { Button(onClick = { showRules = false }) { Text("Close") } }
         )
     }
 }
 
-// --- WALLET (COINS & POINTS LEDGER + WITHDRAWAL) ---
-
-@Composable
-fun WalletScreen(
-    initialTab: String, // "Coins" or "Points"
-    effectiveCoins: Long,
-    effectivePoints: Long,
-    pendingDiamonds: Long = 0L,
-    myLalaId: String = "",
-    isCeoOrCoinAdmin: Boolean = false,
-    isCoinSeller: Boolean = false,
-    officialCoinSellers: List<CoinSeller> = emptyList(),
-    lookupUser: UserProfile? = null,
-    transactions: List<WalletTransaction>,
-    withdrawals: List<WithdrawalRequest>,
-    onLookupUserById: (String) -> Unit = {},
-    onTopUpOrTransferCoins: (target: UserProfile, amount: Long, note: String) -> Unit = { _, _, _ -> },
-    onContactCoinSeller: (CoinSeller) -> Unit = {},
-    onCopiedMessage: (String) -> Unit = {},
-    onSubmitWithdrawal: (Long, String, String) -> Unit,
-    onOpenCoinsTrading: () -> Unit,
-    onOpenDiamondWallet: () -> Unit = {},
-    onBack: () -> Unit
-) {
-    BackHandler(onBack = onBack)
-    val brand = LocalLalaBrand.current
-    val clipboard = LocalClipboardManager.current
-    var tab by remember { mutableStateOf(if (initialTab.equals("Points", ignoreCase = true)) "Points" else "Coins") }
-    var showWithdrawDialog by remember { mutableStateOf(false) }
-    var targetIdQuery by remember { mutableStateOf("") }
-    var transferCoinsText by remember { mutableStateOf("") }
-    var transferNote by remember { mutableStateOf("") }
-
-    Scaffold(topBar = { LalaTopBar(title = "My Wallet", onBack = onBack) }) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = tab == "Coins", onClick = { tab = "Coins" }, label = { Text("Coins ($effectiveCoins)") })
-                    FilterChip(selected = tab == "Points", onClick = { tab = "Points" }, label = { Text("Diamonds ($effectivePoints)") })
-                }
-            }
-            item {
-                LalaCard(containerColor = if (tab == "Coins") brand.goldContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)) {
-                    Text(if (tab == "Coins") "Available Coins" else "Available Withdrawal Diamonds", style = MaterialTheme.typography.labelLarge)
-                    Text(
-                        text = if (tab == "Coins") "$effectiveCoins" else "$effectivePoints",
-                        style = MaterialTheme.typography.displayLarge
-                    )
-                    if (tab != "Coins" && pendingDiamonds > 0L) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Pending Withdrawal: $pendingDiamonds 💎",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = brand.amber
-                        )
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (tab == "Coins") {
-                            Button(onClick = onOpenCoinsTrading, modifier = Modifier.weight(1f)) { Text("Exchange Diamonds") }
-                            OutlinedButton(onClick = onOpenDiamondWallet, modifier = Modifier.weight(1f)) { Text("Diamond Wallet") }
-                        } else {
-                            Button(onClick = { showWithdrawDialog = true }, modifier = Modifier.weight(1f)) { Text("Withdraw") }
-                            OutlinedButton(onClick = onOpenDiamondWallet, modifier = Modifier.weight(1f)) { Text("Host Diamonds") }
-                        }
-                    }
-                }
-            }
-
-            // Coins Tab: Copy My Lala ID + Top-Up / Send Coins onto Any User ID + Official Verified Coin Sellers
-            if (tab == "Coins") {
-                if (myLalaId.isNotBlank()) {
-                    item {
-                        LalaCard {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "My Lala ID (Share for Coin Top-Up)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "ID: $myLalaId",
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = brand.gold
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        clipboard.setText(AnnotatedString(myLalaId))
-                                        onCopiedMessage("Lala ID $myLalaId copied for coin top-up!")
-                                    },
-                                    modifier = Modifier.testTag("wallet_copy_lala_id_btn")
-                                ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy Lala ID", modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Copy ID")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Top-Up / Send Coins onto ANY User ID Card
-                item {
-                    val actionTitle = when {
-                        isCeoOrCoinAdmin -> "Add Coins onto Any User ID (CEO Unlimited)"
-                        isCoinSeller -> "Recharge Coins onto User ID (Seller Stock)"
-                        else -> "Send / Top-Up Coins onto User ID"
-                    }
-                    val actionButtonText = when {
-                        isCeoOrCoinAdmin -> "Credit Coins to ID"
-                        isCoinSeller -> "Recharge User ID"
-                        else -> "Send Coins to ID"
-                    }
-                    LalaCard {
-                        Text(actionTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Enter any Lala ID or UID to verify the profile first, then apply coins securely.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = targetIdQuery,
-                                onValueChange = { targetIdQuery = it },
-                                label = { Text("Target User ID / Lala ID") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f).testTag("wallet_lookup_id_input")
-                            )
-                            Button(
-                                onClick = {
-                                    if (targetIdQuery.isNotBlank()) onLookupUserById(targetIdQuery.trim())
-                                },
-                                modifier = Modifier.testTag("wallet_lookup_id_btn")
-                            ) {
-                                Icon(Icons.Default.Search, contentDescription = "Find User ID", modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Find")
-                            }
-                        }
-
-                        if (lookupUser != null) {
-                            Spacer(Modifier.height(10.dp))
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, brand.gold.copy(alpha = 0.65f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    LalaAvatarBadge(
-                                        name = lookupUser.displayName,
-                                        avatarUri = lookupUser.avatarUri,
-                                        size = 44.dp,
-                                        highlightGold = lookupUser.vipTier > 0 || lookupUser.coinSellerBadge
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(lookupUser.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            text = "ID: ${lookupUser.lalaId} • Balance: ${lookupUser.coinsBalance} 🪙",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Icon(Icons.Default.Verified, contentDescription = "Verified User", tint = brand.emerald)
-                                }
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(listOf(1000L, 5000L, 10000L, 50000L, 100000L)) { preset ->
-                                    FilterChip(
-                                        selected = transferCoinsText == preset.toString(),
-                                        onClick = { transferCoinsText = preset.toString() },
-                                        label = { Text("${preset / 1000}K 🪙") }
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = transferCoinsText,
-                                onValueChange = { transferCoinsText = it.filter(Char::isDigit) },
-                                label = { Text("Coins Amount") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.fillMaxWidth().testTag("wallet_transfer_amount_input")
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = transferNote,
-                                onValueChange = { transferNote = it },
-                                label = { Text("Note / Reference (optional)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Spacer(Modifier.height(10.dp))
-                            val parsedCoins = transferCoinsText.toLongOrNull() ?: 0L
-                            Button(
-                                onClick = {
-                                    if (parsedCoins > 0L) {
-                                        onTopUpOrTransferCoins(lookupUser, parsedCoins, transferNote.trim())
-                                        transferCoinsText = ""
-                                        transferNote = ""
-                                    }
-                                },
-                                enabled = parsedCoins > 0L,
-                                modifier = Modifier.fillMaxWidth().testTag("wallet_execute_coin_id_btn")
-                            ) {
-                                Text("$actionButtonText (${if (parsedCoins > 0L) "$parsedCoins 🪙" else "Enter Amount"})")
-                            }
-                        }
-                    }
-                }
-
-                // Official Verified Coin Sellers Directory
-                val activeSellers = officialCoinSellers.filter { it.active }
-                if (activeSellers.isNotEmpty()) {
-                    item {
-                        Text("Official Verified Coin Sellers", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                    items(activeSellers.take(8), key = { it.sellerUid }) { seller ->
-                        LalaCard {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                LalaAvatarBadge(
-                                    name = seller.displayName,
-                                    avatarUri = null,
-                                    size = 44.dp,
-                                    highlightGold = true
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(seller.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                        VerifiedOfficialTag("SELLER")
-                                    }
-                                    Text(
-                                        text = "ID: ${seller.lalaId} • Code: ${seller.sellerCode}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Button(
-                                    onClick = { onContactCoinSeller(seller) },
-                                    modifier = Modifier.testTag("wallet_buy_seller_${seller.lalaId}")
-                                ) {
-                                    Text("Buy Coins", fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (tab == "Points" && withdrawals.isNotEmpty()) {
-                item { Text("Withdrawal Requests", style = MaterialTheme.typography.titleMedium) }
-                items(withdrawals, key = { it.id }) { wd ->
-                    LalaCard {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Column {
-                                Text("${wd.amountPoints} 💎 • ${wd.payoutMethod}", style = MaterialTheme.typography.titleSmall)
-                                Text("${wd.accountHint} • ${formatTimestamp(wd.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(wd.status.uppercase(), style = MaterialTheme.typography.labelMedium, color = brand.gold)
-                        }
-                    }
-                }
-            }
-
-            item { Text("Transaction Ledger", style = MaterialTheme.typography.titleMedium) }
-            val filteredTx = transactions.filter {
-                val isCoinAccount = it.accountType.contains("Coin", ignoreCase = true)
-                if (tab == "Coins") isCoinAccount else !isCoinAccount
-            }
-            if (filteredTx.isEmpty()) {
-                item {
-                    LalaEmptyState(
-                        title = "No $tab transactions yet",
-                        subtitle = "Recharge coins, send or receive gifts, or exchange diamonds to see real-time Firestore ledger records."
-                    )
-                }
-            } else {
-                items(filteredTx, key = { it.id }) { tx ->
-                    LalaCard {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(tx.title, style = MaterialTheme.typography.titleSmall)
-                                Text("${tx.accountType} • ${formatTimestamp(tx.createdAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(
-                                text = "${if (tx.direction == "gain") "+" else "-"}${tx.amount}",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = if (tx.direction == "gain") brand.emerald else brand.rose
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showWithdrawDialog) {
-        var amountStr by remember { mutableStateOf("") }
-        var method by remember { mutableStateOf("Bank Transfer") }
-        var accountHint by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showWithdrawDialog = false },
-            title = { Text("Request Diamond Withdrawal") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Available: $effectivePoints 💎", style = MaterialTheme.typography.labelMedium)
-                    OutlinedTextField(value = amountStr, onValueChange = { amountStr = it.filter(Char::isDigit) }, label = { Text("Diamonds Amount") }, singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Bank Transfer", "JazzCash", "USDT").forEach { m ->
-                            FilterChip(selected = method == m, onClick = { method = m }, label = { Text(m) })
-                        }
-                    }
-                    OutlinedTextField(value = accountHint, onValueChange = { accountHint = it }, label = { Text("Payout Account / Last 4 Digits") }, singleLine = true)
-                }
-            },
-            dismissButton = { TextButton(onClick = { showWithdrawDialog = false }) { Text("Cancel") } },
-            confirmButton = {
-                Button(onClick = {
-                    val amt = amountStr.toLongOrNull() ?: 0L
-                    onSubmitWithdrawal(amt, method, accountHint)
-                    showWithdrawDialog = false
-                }) { Text("Submit") }
-            }
-        )
-    }
-}
+// WalletScreen has been modularized into WalletRedesignedScreen.kt (4-section Coins & Diamonds, Official Sellers, Card Payment, Details & History).
 
 // --- VIP PLANS, BAG, WATCH HISTORY, SETTINGS ---
 
@@ -1029,28 +1290,37 @@ fun WatchHistoryScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
-    Scaffold(topBar = { LalaTopBar(title = "Watch History", onBack = onBack) }) { padding ->
-        if (history.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
-                LalaEmptyState(title = "No Watch History", subtitle = "Live streams and voice parties you join will appear here.")
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(history, key = { it.id }) { item ->
-                    LalaCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            LalaAvatarBadge(name = item.hostName, size = 42.dp)
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(item.hostName, style = MaterialTheme.typography.titleSmall)
-                                Text("${item.category} • ${formatTimestamp(item.watchedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            IconButton(onClick = { onDeleteItem(item.id) }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove from watch history")
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lalaScreenCanvasBrush())
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = { LalaTopBar(title = "Watch History", onBack = onBack) }
+        ) { padding ->
+            if (history.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    LalaEmptyState(title = "No Watch History", subtitle = "Live streams and voice parties you join will appear here.")
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(history, key = { it.id }) { item ->
+                        LalaCard {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                LalaAvatarBadge(name = item.hostName, size = 42.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.hostName, style = MaterialTheme.typography.titleSmall)
+                                    Text("${item.category} • ${formatTimestamp(item.watchedAt)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                IconButton(onClick = { onDeleteItem(item.id) }) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Remove from watch history")
+                                }
                             }
                         }
                     }
@@ -1068,6 +1338,7 @@ fun SettingsScreen(
     legalConsentSaving: Boolean,
     onAcceptLegalConsent: (String, (Result<Unit>) -> Unit) -> Unit,
     onDarkModeChange: (Boolean) -> Unit,
+    onThemePresetChange: (String) -> Unit = {},
     onLanguageChange: (String) -> Unit,
     onWatchHistoryToggle: (Boolean) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
@@ -1077,9 +1348,17 @@ fun SettingsScreen(
     onBack: () -> Unit,
     legalPolicy: LegalPolicyConfig = DefaultLegalPolicies.create(),
     onOpenHelpAndSupport: () -> Unit = {},
-    openSupportTicketsCount: Int = 0
+    openSupportTicketsCount: Int = 0,
+    canOpenAdminPanel: Boolean = false,
+    isCeo: Boolean = false,
+    onOpenAdminPanel: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val strings = LocalLalaStrings.current
+    val activeLanguage = LocalAppLanguage.current
+    var notifPrefs by remember(context) { mutableStateOf(NotificationPreferencesStore.load(context)) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showBlacklistDialog by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
@@ -1096,157 +1375,384 @@ fun SettingsScreen(
         return
     }
 
-    Scaffold(topBar = { LalaTopBar(title = "Settings", onBack = onBack) }) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item {
-                LalaCard {
-                    Text("Account & Security", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(6.dp))
-                    Text("Signed in: ${profile?.email ?: "Google Account"}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Lala ID: ${profile?.lalaId ?: "--"} • Policy: v${profile?.policyVersion ?: CURRENT_POLICY_VERSION}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            item {
-                LalaCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                    SettingsSwitchRow("Dark Mode", "Midnight violet luxury theme", preferences.darkMode, onDarkModeChange)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingsSwitchRow("New Message Notifications", "Official & direct chat alerts", preferences.messageNotifications, onNotificationsToggle)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingsSwitchRow("Playback Auto-Preview", "Auto-preview live stage rooms", preferences.autoPlayVideo, onAutoPlayToggle)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    SettingsSwitchRow("Privacy: Save Watch History", "Record rooms you visit", preferences.watchHistoryEnabled, onWatchHistoryToggle)
-                }
-            }
-            item {
-                LalaCard(contentPadding = PaddingValues(vertical = 4.dp)) {
-                    ListItem(
-                        headlineContent = { Text("Language Settings") },
-                        supportingContent = { Text(preferences.language) },
-                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                        modifier = Modifier.clickable { showLanguageDialog = true }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ListItem(
-                        headlineContent = { Text("Blacklist") },
-                        supportingContent = { Text("${blockedUsers.size} blocked accounts") },
-                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                        modifier = Modifier.clickable { showBlacklistDialog = true }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ListItem(
-                        headlineContent = { Text("Network Diagnostics") },
-                        supportingContent = { Text("Check Firebase Firestore & AI Logic status") },
-                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                        modifier = Modifier.clickable { showDiagnostics = true }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ListItem(
-                        headlineContent = { Text("Help & Support") },
-                        supportingContent = {
-                            val ticketHint = if (openSupportTicketsCount > 0) {
-                                "$openSupportTicketsCount active chat(s) • FAQs, Report a Problem & Live Chat"
-                            } else {
-                                "FAQs, Report a Problem & 24/7 Live Chat Support"
+    val brand = LocalLalaBrand.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lalaScreenCanvasBrush())
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = { LalaTopBar(title = strings.settings, onBack = onBack) }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    LalaCard {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(brand.accentPillBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = brand.accentPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
                             }
-                            Text(ticketHint)
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Default.SupportAgent,
-                                contentDescription = "Help and Support",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                        modifier = Modifier
-                            .clickable { onOpenHelpAndSupport() }
-                            .testTag("settings_help_and_support_row")
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ListItem(
-                        headlineContent = { Text(legalPolicy.termsTitle.ifBlank { "Terms of Service" }) },
-                        supportingContent = {
-                            Text("Live v${legalPolicy.policyVersion} • Updated ${legalPolicy.lastUpdatedLabel}")
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Default.Gavel,
-                                contentDescription = "Terms of Service",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                        modifier = Modifier
-                            .clickable { fullPolicySection = LegalPolicySection.TERMS_OF_SERVICE }
-                            .testTag("settings_terms_of_service_row")
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ListItem(
-                        headlineContent = { Text(legalPolicy.privacyTitle.ifBlank { "Privacy Policy" }) },
-                        supportingContent = {
-                            Text("Data Controller: ${legalPolicy.companyName} • Live synced")
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Default.PrivacyTip,
-                                contentDescription = "Privacy Policy",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                        modifier = Modifier
-                            .clickable { fullPolicySection = LegalPolicySection.PRIVACY_POLICY }
-                            .testTag("settings_privacy_policy_row")
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ListItem(
-                        headlineContent = { Text("Legal Agreement & 18+ Consent") },
-                        supportingContent = {
-                            val acceptedLabel = profile?.policyAcceptedAt?.let { formatTimestamp(it) } ?: "Pending sync"
-                            val acceptedVer = profile?.policyVersion ?: CURRENT_POLICY_VERSION
-                            val liveVer = legalPolicy.policyVersion.ifBlank { CURRENT_POLICY_VERSION }
-                            val statusText = if (acceptedVer != liveVer) {
-                                "Updated to v$liveVer (Accepted v$acceptedVer • Tap to review)"
-                            } else {
-                                "v$acceptedVer • Saved in Firebase ($acceptedLabel)"
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = "Account & Security",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = brand.accentPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = profile?.email ?: "Google Account",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = brand.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Lala ID: ${profile?.lalaId ?: "--"} • Policy v${profile?.policyVersion ?: CURRENT_POLICY_VERSION}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = brand.inkMuted
+                                )
                             }
-                            Text(statusText)
-                        },
-                        leadingContent = {
-                            Icon(
-                                imageVector = Icons.Default.VerifiedUser,
-                                contentDescription = "Legal agreement status",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        },
-                        trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null) },
-                        modifier = Modifier
-                            .clickable {
-                                legalError = null
-                                showLegalDialog = true
-                            }
-                            .testTag("settings_legal_agreement_row")
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    ListItem(
-                        headlineContent = { Text("About Lala Live") },
-                        supportingContent = { Text("Version 1.0.0 • Cloud Live Ecosystem") }
-                    )
+                        }
+                    }
                 }
-            }
-            item {
-                Button(
-                    onClick = onSignOut,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("settings_sign_out_button")
-                ) {
-                    Icon(Icons.Default.Logout, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Sign Out")
+                if (canOpenAdminPanel) {
+                    item(key = "settings_master_admin_panel") {
+                        Surface(
+                            onClick = onOpenAdminPanel,
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color(0xFF191130),
+                            border = BorderStroke(1.2.dp, Color(0xFFFACC15).copy(alpha = 0.7f)),
+                            shadowElevation = 3.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("settings_open_admin_panel_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xFFFACC15).copy(alpha = 0.18f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AdminPanelSettings,
+                                        contentDescription = "Master App Control Panel",
+                                        tint = Color(0xFFFACC15),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isCeo) "Master App Control Panel" else "Admin Control Panel",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0xFFFACC15)
+                                        ) {
+                                            Text(
+                                                text = if (isCeo) "CEO" else "ADMIN",
+                                                color = Color(0xFF1A102B),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Black,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Full App + Web Sync • Users, Coins, Coin Sellers, Live Rooms, Withdrawals, Staff, Games, Store & Economy",
+                                        color = Color(0xFFD6CFF0),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = "Open Control Panel",
+                                    tint = Color(0xFFFACC15)
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    LalaCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                        Text(
+                            text = "Pro Theme Studio",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = brand.accentPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                        SettingsSwitchRow(
+                            title = "Pro Dark Mode",
+                            subtitle = if (preferences.darkMode) "Obsidian Slate & Champagne Gold active" else "Warm Alabaster Light active",
+                            checked = preferences.darkMode,
+                            onCheckedChange = onDarkModeChange
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                            Text(
+                                text = "Signature Palette",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = brand.inkPrimary
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Switch the accent identity across every tab, sheet & system screen",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = brand.inkMuted
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            val activePreset = LalaThemePreset.fromKey(preferences.themePreset)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(LalaThemePreset.entries) { preset ->
+                                    val selected = preset == activePreset
+                                    Surface(
+                                        onClick = { onThemePresetChange(preset.key) },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (selected) {
+                                            preset.primaryDark.copy(alpha = if (brand.isDark) 0.24f else 0.12f)
+                                        } else {
+                                            brand.subtleSurface
+                                        },
+                                        border = BorderStroke(
+                                            width = if (selected) 1.8.dp else 1.dp,
+                                            color = if (selected) preset.goldAccent else brand.cardBorder
+                                        ),
+                                        modifier = Modifier.testTag("settings_theme_${preset.key}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(preset.heroStartDark, preset.heroEndDark, preset.goldAccent)
+                                                        )
+                                                    )
+                                                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                                    color = brand.inkPrimary
+                                                )
+                                                Text(
+                                                    text = preset.subtitle,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = brand.inkMuted
+                                                )
+                                            }
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "Selected theme",
+                                                    tint = preset.goldAccent,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = brand.cardBorder)
+                        SettingsSwitchRow("Playback Auto-Preview", "Auto-preview live stage rooms", preferences.autoPlayVideo, onAutoPlayToggle)
+                        HorizontalDivider(color = brand.cardBorder)
+                        SettingsSwitchRow("Privacy: Save Watch History", "Record rooms you visit", preferences.watchHistoryEnabled, onWatchHistoryToggle)
+                    }
+                }
+                item {
+                    LalaCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                        Text(
+                            text = strings.notifications,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = brand.accentPrimary,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                        SettingsSwitchRow(
+                            title = strings.liveAlerts,
+                            subtitle = "Alert when followed hosts start live or party rooms",
+                            checked = notifPrefs.liveAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                notifPrefs = notifPrefs.copy(liveAlertsEnabled = enabled)
+                                NotificationPreferencesStore.save(context, notifPrefs)
+                            }
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        SettingsSwitchRow(
+                            title = strings.messageAlerts,
+                            subtitle = "Direct chat, voice note & official alerts",
+                            checked = notifPrefs.messageAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                notifPrefs = notifPrefs.copy(messageAlertsEnabled = enabled)
+                                NotificationPreferencesStore.save(context, notifPrefs)
+                                onNotificationsToggle(enabled)
+                            }
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        SettingsSwitchRow(
+                            title = strings.callAlerts,
+                            subtitle = "Full-screen audio/video incoming call alerts",
+                            checked = notifPrefs.callAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                notifPrefs = notifPrefs.copy(callAlertsEnabled = enabled)
+                                NotificationPreferencesStore.save(context, notifPrefs)
+                            }
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        SettingsSwitchRow(
+                            title = strings.giftAlerts,
+                            subtitle = "Live, Party & Moments gift alerts",
+                            checked = notifPrefs.giftAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                notifPrefs = notifPrefs.copy(giftAlertsEnabled = enabled)
+                                NotificationPreferencesStore.save(context, notifPrefs)
+                            }
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        SettingsSwitchRow(
+                            title = "System & Security Alerts",
+                            subtitle = "Verification, withdrawals & agency notices",
+                            checked = notifPrefs.systemAlertsEnabled,
+                            onCheckedChange = { enabled ->
+                                notifPrefs = notifPrefs.copy(systemAlertsEnabled = enabled)
+                                NotificationPreferencesStore.save(context, notifPrefs)
+                            }
+                        )
+                    }
+                }
+                item {
+                    LalaCard(contentPadding = PaddingValues(vertical = 6.dp)) {
+                        ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            headlineContent = { Text(strings.languageSettings, style = MaterialTheme.typography.titleSmall) },
+                            supportingContent = {
+                                val dirTag = if (activeLanguage.isRtl) " • RTL" else ""
+                                Text("${activeLanguage.nativeName} (${activeLanguage.englishName})$dirTag", style = MaterialTheme.typography.bodySmall)
+                            },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Default.Translate,
+                                    contentDescription = strings.languageSettings,
+                                    tint = brand.accentPrimary
+                                )
+                            },
+                            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null, tint = brand.inkMuted) },
+                            modifier = Modifier
+                                .clickable { showLanguageDialog = true }
+                                .testTag("settings_language_row")
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            headlineContent = { Text("Blacklist", style = MaterialTheme.typography.titleSmall) },
+                            supportingContent = { Text("${blockedUsers.size} blocked accounts", style = MaterialTheme.typography.bodySmall) },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Default.Block,
+                                    contentDescription = "Blacklist",
+                                    tint = brand.inkSecondary
+                                )
+                            },
+                            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null, tint = brand.inkMuted) },
+                            modifier = Modifier.clickable { showBlacklistDialog = true }
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            headlineContent = { Text("Help & Support", style = MaterialTheme.typography.titleSmall) },
+                            supportingContent = {
+                                val ticketHint = if (openSupportTicketsCount > 0) {
+                                    "$openSupportTicketsCount active chat(s) • FAQs, Report a Problem & Live Chat"
+                                } else {
+                                    "FAQs, Report a Problem & 24/7 Live Chat Support"
+                                }
+                                Text(ticketHint, style = MaterialTheme.typography.bodySmall)
+                            },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Default.SupportAgent,
+                                    contentDescription = "Help and Support",
+                                    tint = brand.accentPrimary
+                                )
+                            },
+                            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null, tint = brand.inkMuted) },
+                            modifier = Modifier
+                                .clickable { onOpenHelpAndSupport() }
+                                .testTag("settings_help_and_support_row")
+                        )
+                        HorizontalDivider(color = brand.cardBorder)
+                        ListItem(
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            headlineContent = { Text("About Lala Live", style = MaterialTheme.typography.titleSmall) },
+                            supportingContent = { Text("Version 1.0.0 • LALA LIVE Pro Ecosystem", style = MaterialTheme.typography.bodySmall) },
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Default.Verified,
+                                    contentDescription = "About Lala Live",
+                                    tint = brand.gold
+                                )
+                            }
+                        )
+                    }
+                }
+                item {
+                    Button(
+                        onClick = onSignOut,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("settings_sign_out_button")
+                    ) {
+                        Icon(Icons.Default.Logout, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Sign Out", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -1255,22 +1761,52 @@ fun SettingsScreen(
     if (showLanguageDialog) {
         AlertDialog(
             onDismissRequest = { showLanguageDialog = false },
-            title = { Text("Select Language") },
+            title = { Text("${strings.selectLanguage} (12)") },
             text = {
-                Column {
-                    LalaCatalogs.languages.filter { it != "All" }.forEach { lang ->
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 400.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    items(AppLanguage.entries) { lang ->
+                        val selected = lang == activeLanguage
                         ListItem(
-                            headlineContent = { Text(lang) },
-                            trailingContent = { if (lang == preferences.language) Icon(Icons.Default.Check, contentDescription = null) },
-                            modifier = Modifier.clickable {
-                                onLanguageChange(lang)
-                                showLanguageDialog = false
-                            }
+                            headlineContent = {
+                                Text(
+                                    text = lang.nativeName,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = if (lang.isRtl) "${lang.englishName} • RTL Layout" else lang.englishName,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            },
+                            trailingContent = {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Selected language",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .clickable {
+                                    scope.launch { LalaLocalization.setLanguage(context, lang) }
+                                    onLanguageChange(lang.englishName)
+                                    showLanguageDialog = false
+                                }
+                                .testTag("language_option_${lang.code}")
                         )
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showLanguageDialog = false }) { Text("Close") } }
+            confirmButton = {
+                TextButton(onClick = { showLanguageDialog = false }) {
+                    Text(strings.close)
+                }
+            }
         )
     }
 
@@ -1361,33 +1897,42 @@ fun ProfileFeatureInfoScreen(
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
-    Scaffold(topBar = { LalaTopBar(title = title, onBack = onBack) }) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                LalaCard {
-                    Text(title, style = MaterialTheme.typography.headlineMedium)
-                    Spacer(Modifier.height(6.dp))
-                    Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (profile != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Text("Account: ${profile.displayName} (${profile.lalaId}) • Wealth Lv.${profile.wealthLevel} • Charm Lv.${profile.charmLevel}", style = MaterialTheme.typography.labelMedium)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lalaScreenCanvasBrush())
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = { LalaTopBar(title = title, onBack = onBack) }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                item {
+                    LalaCard {
+                        Text(title, style = MaterialTheme.typography.headlineMedium)
+                        Spacer(Modifier.height(6.dp))
+                        Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (profile != null) {
+                            Spacer(Modifier.height(10.dp))
+                            Text("Account: ${profile.displayName} (${profile.lalaId}) • Wealth Lv.${profile.wealthLevel} • Charm Lv.${profile.charmLevel}", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
-            }
-            items(highlights) { (head, desc) ->
-                LalaCard {
-                    Text(head, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(4.dp))
-                    Text(desc, style = MaterialTheme.typography.bodySmall)
+                items(highlights) { (head, desc) ->
+                    LalaCard {
+                        Text(head, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(4.dp))
+                        Text(desc, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-            }
-            if (ctaLabel != null && onCta != null) {
-                item {
-                    LalaGradientButton(text = ctaLabel, onClick = onCta, modifier = Modifier.fillMaxWidth())
+                if (ctaLabel != null && onCta != null) {
+                    item {
+                        LalaGradientButton(text = ctaLabel, onClick = onCta, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         }

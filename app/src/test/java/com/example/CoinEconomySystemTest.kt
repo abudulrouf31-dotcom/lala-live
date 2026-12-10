@@ -92,9 +92,9 @@ class CoinEconomySystemTest {
         assertEquals(35_000_000L, giftSplit.receiverRewardDiamonds)
         // Platform share = 30% = 15,000,000 coins
         assertEquals(15_000_000L, giftSplit.platformShareCoins)
-        // Agency gets separate 16% = 8,000,000
+        // Agency gets separate 16% of 70% Host Receiving Amount (35,000,000 * 16% = 5,600,000)
         assertEquals(16, giftSplit.agencyCommissionRate)
-        assertEquals(8_000_000L, giftSplit.agencyCommissionPoints)
+        assertEquals(5_600_000L, giftSplit.agencyCommissionPoints)
 
         // 64-bit settlement engine parity check
         val settlement = CeoAdminEconomyEngine.computeGiftDiamondSettlementLong(
@@ -113,7 +113,7 @@ class CoinEconomySystemTest {
         assertEquals(35_000_000L, settlement.diamondsAwarded)
         assertEquals(135_000_000L, settlement.receiverWithdrawalDiamondsAfter)
         assertEquals(135_000_000L, settlement.receiverRewardPointsAfter)
-        assertEquals(8_000_000L, settlement.agencyCommissionCoins)
+        assertEquals(5_600_000L, settlement.agencyCommissionCoins)
     }
 
     @Test

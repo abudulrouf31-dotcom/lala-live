@@ -30,6 +30,7 @@ import com.example.ui.components.LalaAvatarBadge
 import com.example.ui.components.LalaCard
 import com.example.ui.components.VerifiedOfficialTag
 import com.example.ui.theme.LocalLalaBrand
+import kotlinx.coroutines.delay
 
 private val PortalObsidianBg = Color(0xFF0A0A0D)
 private val PortalObsidianSurface = Color(0xFF13131A)
@@ -302,21 +303,43 @@ fun HostPortalScreen(
 fun CoinSellerPortalScreen(
     seller: CoinSeller?,
     officialSellers: List<CoinSeller>,
+    coinPackages: List<com.example.data.config.CoinPackageConfig> = com.example.data.config.CentralConfigDefaults.defaultCoinPackages,
     lookupUser: UserProfile?,
+    isLookingUpUser: Boolean = false,
+    lookupNotFoundQuery: String? = null,
     recharges: List<CoinRecharge>,
     lastTransferReceipt: String? = null,
     onDismissReceipt: () -> Unit = {},
     onLookupUser: (String) -> Unit,
+    onAutoLookupUser: (String) -> Unit = onLookupUser,
+    onClearLookupUser: () -> Unit = {},
     onRechargeUser: (UserProfile, Long, String, String) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
+    val livePackages = remember(coinPackages) {
+        coinPackages.filter { it.active }.sortedBy { it.sortOrder }.map { it.toOfficialPackage() }
+            .ifEmpty { EnterpriseCatalogs.officialCoinPackages }
+    }
     var uidQuery by remember { mutableStateOf("") }
     var customAmount by remember { mutableStateOf("") }
-    var selectedPkg by remember { mutableStateOf<OfficialCoinPackage?>(EnterpriseCatalogs.officialCoinPackages.first()) }
+    var selectedPkg by remember(livePackages) { mutableStateOf<OfficialCoinPackage?>(livePackages.firstOrNull()) }
     var note by remember { mutableStateOf("") }
     var confirmRechargeAmount by remember { mutableStateOf<Pair<Long, String>?>(null) }
+
+    LaunchedEffect(uidQuery) {
+        val trimmed = uidQuery.trim()
+        if (trimmed.isEmpty()) {
+            onClearLookupUser()
+            return@LaunchedEffect
+        }
+        val digits = CeoAdminEconomyEngine.normalizeQuery(trimmed).digitsOnly
+        if (digits.length >= 3 || trimmed.length >= 3) {
+            delay(220L)
+            onAutoLookupUser(trimmed)
+        }
+    }
 
     Scaffold(
         containerColor = PortalObsidianBg,
@@ -343,34 +366,113 @@ fun CoinSellerPortalScreen(
         ) {
             if (seller != null) {
                 item {
-                    PortalGoldCard(highlightBorder = true) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Column {
-                                Text("OFFICIAL COIN SELLER", style = MaterialTheme.typography.labelSmall, color = PortalLuxuryGold, fontWeight = FontWeight.Bold)
-                                Text(seller.displayName, style = MaterialTheme.typography.titleLarge, color = PortalInkPrimary, fontWeight = FontWeight.ExtraBold)
+                    val formattedBal = remember(seller.coinBalance) {
+                        java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(seller.coinBalance)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.4.dp, PortalLuxuryGold),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF171124), Color(0xFF2B1E0B), Color(0xFF422C09))
+                                )
+                            )
+                    ) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(
+                                                Brush.linearGradient(listOf(Color(0xFFFFE57F), Color(0xFFD97706)))
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Verified,
+                                            contentDescription = "Official Coin Seller",
+                                            tint = Color(0xFF1A1002),
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            "OFFICIAL COIN SELLER",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = PortalLuxuryGold,
+                                            fontWeight = FontWeight.Black,
+                                            letterSpacing = 1.sp
+                                        )
+                                        Text(
+                                            seller.displayName,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = PortalInkPrimary,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                                PortalPill(seller.sellerCode, PortalLuxuryGold)
                             }
-                            PortalPill(seller.sellerCode, PortalLuxuryGold)
+
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = Color(0x660A0810),
+                                border = BorderStroke(1.dp, PortalGoldBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                    Text(
+                                        "AVAILABLE SELLER INVENTORY",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PortalChampagneGold,
+                                        letterSpacing = 0.8.sp
+                                    )
+                                    Text(
+                                        "$formattedBal Coins",
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = PortalLuxuryGold,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PortalMiniStat("Total Sold", formatPortalCompact(seller.totalCoinsSold), PortalEmerald, Modifier.weight(1f))
+                                PortalMiniStat("Orders", "${seller.totalOrders}", PortalChampagneGold, Modifier.weight(0.8f))
+                                PortalMiniStat("Comm (${seller.commissionRate}%)", formatPortalCompact(seller.totalCommission), PortalCyan, Modifier.weight(1f))
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Selling Limits: UNLIMITED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = PortalInkSecondary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                PortalPill(
+                                    text = if (seller.active) "● ACTIVE" else "● DISABLED",
+                                    accent = if (seller.active) PortalEmerald else PortalCrimson
+                                )
+                            }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Available Inventory: ${seller.coinBalance} Coins",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = PortalLuxuryGold,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PortalMiniStat("Total Sold", "${seller.totalCoinsSold}", PortalEmerald, Modifier.weight(1f))
-                            PortalMiniStat("Orders", "${seller.totalOrders}", PortalChampagneGold, Modifier.weight(0.8f))
-                            PortalMiniStat("Comm (${seller.commissionRate}%)", "${seller.totalCommission}", PortalCyan, Modifier.weight(1f))
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "Selling Limits: UNLIMITED • Status: ${if (seller.active) "ACTIVE" else "DISABLED"}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PortalEmerald,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
 
@@ -382,8 +484,30 @@ fun CoinSellerPortalScreen(
                             OutlinedTextField(
                                 value = uidQuery,
                                 onValueChange = { uidQuery = it },
-                                placeholder = { Text("Enter Lala ID, UID, or Username", color = PortalInkSecondary) },
+                                placeholder = { Text("Enter Lala ID (e.g. 20052849) or Name", color = PortalInkSecondary) },
                                 singleLine = true,
+                                trailingIcon = {
+                                    when {
+                                        isLookingUpUser -> CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = PortalLuxuryGold
+                                        )
+                                        uidQuery.isNotEmpty() -> IconButton(
+                                            onClick = {
+                                                uidQuery = ""
+                                                onClearLookupUser()
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "Clear ID",
+                                                tint = PortalInkSecondary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                },
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = PortalLuxuryGold,
                                     unfocusedBorderColor = PortalGoldBorder,
@@ -395,10 +519,25 @@ fun CoinSellerPortalScreen(
                                 modifier = Modifier.weight(1f).testTag("seller_uid_search")
                             )
                             Button(
-                                onClick = { onLookupUser(uidQuery) },
+                                onClick = { if (uidQuery.isNotBlank()) onLookupUser(uidQuery.trim()) },
                                 colors = ButtonDefaults.buttonColors(containerColor = PortalLuxuryGold, contentColor = PortalInkOnGold),
                                 modifier = Modifier.height(54.dp).testTag("seller_find_user_btn")
                             ) { Text("Find", fontWeight = FontWeight.Bold) }
+                        }
+                        if (isLookingUpUser) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "Searching user name for ID...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PortalChampagneGold
+                            )
+                        } else if (lookupUser == null && !lookupNotFoundQuery.isNullOrBlank() && uidQuery.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "No user found for \"$lookupNotFoundQuery\".",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PortalCrimson
+                            )
                         }
                         if (lookupUser != null) {
                             val isSelf = lookupUser.userId == seller.sellerUid
@@ -438,7 +577,7 @@ fun CoinSellerPortalScreen(
                     PortalGoldCard {
                         Text("2. Select Official Package or Custom Coins", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = PortalLuxuryGold)
                         Spacer(Modifier.height(8.dp))
-                        EnterpriseCatalogs.officialCoinPackages.chunked(2).forEach { pair ->
+                        livePackages.chunked(2).forEach { pair ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { pkg ->
                                     val chosen = selectedPkg?.id == pkg.id && customAmount.isBlank()

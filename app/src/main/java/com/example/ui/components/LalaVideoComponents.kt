@@ -283,49 +283,22 @@ fun LalaVideoThumbnailCard(
 }
 
 /**
- * Full-screen native video player dialog supporting Firebase Cloud Storage HTTPS MP4/WebM streams
- * and local content:// URIs with Play/Pause, Mute/Unmute, Seek bar, Buffering spinner, and Retry.
+ * Full-screen Media3 ExoPlayer dialog supporting Cloudflare R2 / S3 / Custom HTTPS CDN,
+ * Firebase Cloud Storage URLs, and local content:// URIs with 150MB LRU disk caching,
+ * autoplay, tap play/pause, mute/unmute, automatic CDN mirror failover, and Retry.
  */
 @Composable
 fun LalaFullScreenVideoDialog(
     videoUrl: String,
     title: String = "Video",
+    fallbackUrls: List<String> = emptyList(),
     onDismiss: () -> Unit
 ) {
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var isPrepared by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isMuted by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var currentPosMs by remember { mutableIntStateOf(0) }
-    var totalDurationMs by remember { mutableIntStateOf(0) }
-    var sliderDragging by remember { mutableStateOf(false) }
-    var sliderProgress by remember { mutableFloatStateOf(0f) }
-    var retryNonce by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(isPrepared, isPlaying, sliderDragging) {
-        while (isActive && isPrepared) {
-            val vv = videoViewRef
-            if (vv != null && !sliderDragging) {
-                val pos = runCatching { vv.currentPosition }.getOrDefault(currentPosMs)
-                val dur = runCatching { vv.duration }.getOrDefault(totalDurationMs)
-                currentPosMs = pos.coerceAtLeast(0)
-                if (dur > 0) {
-                    totalDurationMs = dur
-                    sliderProgress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-                }
-            }
-            delay(250L)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-            mediaPlayerRef = null
-            videoViewRef = null
-        }
+    val candidateUrls = remember(videoUrl, fallbackUrls) {
+        (listOf(videoUrl) + fallbackUrls)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
     }
 
     Dialog(
@@ -339,114 +312,21 @@ fun LalaFullScreenVideoDialog(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Native VideoView with proper lifecycle & error handling
-            androidx.compose.runtime.key(videoUrl, retryNonce) {
-                AndroidView(
-                    factory = { ctx ->
-                        VideoView(ctx).apply {
-                            videoViewRef = this
-                            setOnPreparedListener { mp ->
-                                mediaPlayerRef = mp
-                                mp.isLooping = true
-                                val vol = if (isMuted) 0f else 1f
-                                runCatching { mp.setVolume(vol, vol) }
-                                totalDurationMs = mp.duration.coerceAtLeast(0)
-                                isPrepared = true
-                                errorMsg = null
-                                start()
-                                isPlaying = true
-                            }
-                            setOnCompletionListener {
-                                isPlaying = false
-                            }
-                            setOnErrorListener { _, what, extra ->
-                                Log.e("LalaVideoPlayer", "Playback error what=$what extra=$extra url=$videoUrl")
-                                isPrepared = false
-                                isPlaying = false
-                                errorMsg = "Unable to play this video right now. Check your internet connection and tap Retry."
-                                true
-                            }
-                            runCatching {
-                                setVideoURI(Uri.parse(videoUrl))
-                            }.onFailure { err ->
-                                errorMsg = err.message ?: "Invalid video source"
-                            }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable {
-                            val vv = videoViewRef ?: return@clickable
-                            if (!isPrepared) return@clickable
-                            if (vv.isPlaying) {
-                                vv.pause()
-                                isPlaying = false
-                            } else {
-                                vv.start()
-                                isPlaying = true
-                            }
-                        }
-                )
-            }
-
-            // Loading / Buffering indicator
-            if (!isPrepared && errorMsg == null) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(color = LalaLuxuryColors.GoldBright)
-                    Text(
-                        text = "Loading video...",
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-
-            // Error state with Retry button
-            if (errorMsg != null) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        Icons.Default.ErrorOutline,
-                        contentDescription = null,
-                        tint = Color(0xFFFF6B8B),
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Text(
-                        text = errorMsg.orEmpty(),
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    TextButton(
-                        onClick = {
-                            errorMsg = null
-                            isPrepared = false
-                            retryNonce += 1
-                        }
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, tint = LalaLuxuryColors.GoldBright)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Retry", color = LalaLuxuryColors.GoldBright, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
+            Media3VideoPlayer(
+                videoUrls = candidateUrls,
+                autoPlay = true,
+                loop = true,
+                initialMuted = false,
+                showControls = true,
+                modifier = Modifier.fillMaxSize()
+            )
 
             // Top bar: title + Close button
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color(0xBB000000), Color.Transparent)))
+                    .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -469,114 +349,6 @@ fun LalaFullScreenVideoDialog(
                         .testTag("video_player_close_btn")
                 ) {
                     Icon(Icons.Default.Close, contentDescription = "Close video", tint = Color.White)
-                }
-            }
-
-            // Center play indicator when paused
-            if (isPrepared && !isPlaying && errorMsg == null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.65f))
-                        .border(1.5.dp, LalaLuxuryColors.GoldBright, CircleShape)
-                        .clickable {
-                            videoViewRef?.start()
-                            isPlaying = true
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Default.PlayArrow,
-                        contentDescription = "Resume video",
-                        tint = Color.White,
-                        modifier = Modifier.size(38.dp)
-                    )
-                }
-            }
-
-            // Bottom playback control bar
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                if (totalDurationMs > 0) {
-                    Slider(
-                        value = sliderProgress,
-                        onValueChange = { frac ->
-                            sliderDragging = true
-                            sliderProgress = frac
-                        },
-                        onValueChangeFinished = {
-                            val targetMs = (sliderProgress * totalDurationMs).toInt()
-                            runCatching { videoViewRef?.seekTo(targetMs) }
-                            currentPosMs = targetMs
-                            sliderDragging = false
-                        },
-                        colors = SliderDefaults.colors(
-                            thumbColor = LalaLuxuryColors.GoldBright,
-                            activeTrackColor = LalaLuxuryColors.GoldBright,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = {
-                                val vv = videoViewRef ?: return@IconButton
-                                if (!isPrepared) return@IconButton
-                                if (vv.isPlaying) {
-                                    vv.pause()
-                                    isPlaying = false
-                                } else {
-                                    vv.start()
-                                    isPlaying = true
-                                }
-                            },
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("video_player_play_pause_btn")
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = Color.White
-                            )
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = "${formatVideoDurationMs(currentPosMs.toLong()).ifBlank { "0:00" }} / ${formatVideoDurationMs(totalDurationMs.toLong()).ifBlank { "0:00" }}",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    IconButton(
-                        onClick = {
-                            isMuted = !isMuted
-                            val vol = if (isMuted) 0f else 1f
-                            runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("video_player_mute_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = if (isMuted) "Unmute" else "Mute",
-                            tint = if (isMuted) Color(0xFFFF6B8B) else Color.White
-                        )
-                    }
                 }
             }
         }

@@ -5,6 +5,10 @@ const {
   buildCallPushPayload,
   buildGiftPushPayload,
   buildHostLivePushPayload,
+  buildFollowerPushPayload,
+  buildSeatInvitePushPayload,
+  buildVipPushPayload,
+  buildAdminAnnouncementPushPayload,
   buildSystemPushPayload,
   buildFcmMulticastMessage,
   chunkTokens,
@@ -71,10 +75,58 @@ test("buildGiftPushPayload, buildHostLivePushPayload, and buildSystemPushPayload
 
   const sys = buildSystemPushPayload({
     notifId: "n_88",
-    notif: { title: "CEO Announcement", body: "Bonus event live!", verifiedOfficial: true },
+    notif: { title: "CEO Announcement", body: "Bonus event live!", verifiedOfficial: true, category: "admin_announcement" },
   });
   assert.equal(sys.channelId, "lala_system");
   assert.equal(sys.eventId, "sys_n_88");
+  assert.equal(sys.priority, "high");
+});
+
+test("Phase 9 follower, audio room invite, VIP, and admin announcement push builders", () => {
+  const fol = buildFollowerPushPayload({
+    edgeId: "fol_1",
+    follow: { followerUid: "u_f1", followerName: "Hana" },
+    nowMillis: 1700000000000,
+  });
+  assert.equal(fol.type, "new_follower");
+  assert.equal(fol.channelId, "lala_followers");
+  assert.match(fol.body, /Hana started following you/);
+
+  const inv = buildSeatInvitePushPayload({
+    roomId: "room_audio_9",
+    inviteId: "inv_77",
+    invite: { hostUid: "h1", hostName: "Omar", roomTitle: "Midnight Beats", seatNumber: 4 },
+    nowMillis: 1700000000000,
+  });
+  assert.equal(inv.type, "audio_room_invite");
+  assert.equal(inv.channelId, "lala_room_invites");
+  assert.equal(inv.priority, "high");
+  assert.match(inv.body, /Seat #4/);
+
+  const vip = buildVipPushPayload({
+    userId: "u_vip1",
+    membership: { tier: 5, tierName: "VIP 5 Royal" },
+    nowMillis: 1700000000000,
+  });
+  assert.equal(vip.type, "vip_notification");
+  assert.equal(vip.channelId, "lala_vip");
+  assert.equal(vip.deepRoute, "vip");
+
+  const ann = buildAdminAnnouncementPushPayload({
+    annId: "ann_2026",
+    announcement: { title: "Festival Gala", body: "Double diamonds tonight!" },
+    nowMillis: 1700000000000,
+  });
+  assert.equal(ann.channelId, "lala_system");
+  assert.equal(ann.deepRoute, "announcements");
+  assert.equal(ann.priority, "high");
+
+  const mappedVip = buildSystemPushPayload({
+    notifId: "vip_99",
+    notif: { category: "vip_notification", title: "VIP 3 Activated", body: "Enjoy VIP 3!" },
+  });
+  assert.equal(mappedVip.type, "vip_notification");
+  assert.equal(mappedVip.channelId, "lala_vip");
 });
 
 test("chunkTokens deduplicates tokens and splits into batches of max 500", () => {

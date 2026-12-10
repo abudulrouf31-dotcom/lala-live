@@ -4,35 +4,83 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.outlined.FilterAlt
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import com.example.data.*
+import com.example.R
+import com.example.data.AppSettings
+import com.example.data.CountryCatalog
+import com.example.data.LiveRoom
+import com.example.data.PromoBanner
+import com.example.data.PublicProfile
+import com.example.data.SquarePost
 import com.example.data.live.LiveRoomLifecycleEngine
-import com.example.ui.components.*
-import com.example.ui.theme.LalaLiveTheme
+import com.example.ui.components.LalaAsyncImage
+import com.example.ui.components.UniversalDiscoverySearchScreen
+import com.example.ui.theme.LocalLalaBrand
+import com.example.ui.theme.lalaScreenCanvasBrush
+import java.util.Locale
 
+/**
+ * LALA LIVE Explore / Live Discovery Screen:
+ * - Bold larger selected tab (Follow | Explore | Nearby | Beauty) with crisp purple underline + Search & Gold Trophy
+ * - Filter strip: Popular | Selected Country Pill FIRST right after Popular | All 8 Regional Flag Cluster pills | Filter funnel
+ * - Strict regional/country host filtering so selecting any flag cluster or country shows ONLY hosts from those regions
+ * - 2-column crisp live grid + Multi-poster CEO banner carousel mid-grid + Floating purple LIVE pill FAB
+ */
 @Composable
 fun ExploreScreen(
     currentUid: String = "",
@@ -53,960 +101,951 @@ fun ExploreScreen(
     onOpenGiftCenter: () -> Unit = {},
     onGoLive: () -> Unit
 ) {
-    var selectedTopTab by remember { mutableIntStateOf(1) } // 0 Following, 1 Explore, 2 For You
-    var selectedCountry by remember { mutableStateOf("Popular") }
-    var showCountryExpanded by remember { mutableStateOf(false) }
+    @Suppress("UNUSED_EXPRESSION")
+    appSettings; onBannerImpression; bannerAudienceContext; onOpenRewards; onOpenGiftCenter
+
+    var selectedTopTab by remember { mutableIntStateOf(1) } // 0 Follow, 1 Explore, 2 Nearby, 3 Beauty
+    var regionFilter by remember { mutableStateOf<DiscoveryRegionFilter>(DiscoveryRegionFilter.All) }
+    var showCountryPicker by remember { mutableStateOf(false) }
     var showSearchOverlay by remember { mutableStateOf(false) }
 
     var nowTick by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(15_000L)
+            kotlinx.coroutines.delay(10_000L)
             nowTick = System.currentTimeMillis()
         }
     }
 
     val profileByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
 
-    // Strict VIDEO-only discovery: excludes Audio Party rooms, ended rooms, and stale ghost rooms (>45s without heartbeat)
-    val activeRooms = remember(rooms, selectedTopTab, selectedCountry, followingUids, currentUid, nowTick) {
+    val allLiveVideoRooms = remember(rooms, nowTick) {
         LiveRoomLifecycleEngine.filterActiveVideoRooms(rooms, nowTick)
+    }
+
+    val liveRoomByHostUid = remember(rooms, nowTick) {
+        rooms
+            .filter { LiveRoomLifecycleEngine.isRoomActiveAndFresh(it, nowTick) }
+            .associateBy { it.hostUid }
+    }
+
+    val activeOnlineUsers = remember(publicProfiles, liveRoomByHostUid, nowTick) {
+        val byUid = linkedMapOf<String, PublicProfile>()
+        // 1. Live hosts are strictly active right now
+        liveRoomByHostUid.values.forEach { r ->
+            val known = profileByUid[r.hostUid]
+            byUid[r.hostUid] = known?.copy(online = true) ?: PublicProfile(
+                userId = r.hostUid,
+                lalaId = r.hostLalaId,
+                displayName = r.hostName.ifBlank { "Host" },
+                avatarUri = r.coverUri,
+                countryName = r.hostCountry,
+                online = true
+            )
+        }
+        // 2. Freshly online users across the app
+        publicProfiles.forEach { p ->
+            if (!byUid.containsKey(p.userId) &&
+                com.example.data.chat.ChatDeliveryStateMachine.isEffectivelyOnline(p, nowTick)
+            ) {
+                byUid[p.userId] = p
+            }
+        }
+        byUid.values.sortedWith(
+            compareByDescending<PublicProfile> { liveRoomByHostUid.containsKey(it.userId) }
+                .thenByDescending { it.vipTier }
+                .thenByDescending { it.wealthLevel }
+        ).take(24)
+    }
+
+    val followedLiveCount = remember(allLiveVideoRooms, followingUids) {
+        allLiveVideoRooms.count { it.hostUid in followingUids }
+    }
+
+    val activeRooms = remember(allLiveVideoRooms, selectedTopTab, regionFilter, followingUids, currentUid) {
+        allLiveVideoRooms
             .filter { room ->
                 val isMine = room.hostUid == currentUid
-                val countryOk = isMine || selectedCountry == "Popular" ||
-                    room.hostCountry.equals(selectedCountry, ignoreCase = true)
+                val regionOk = regionFilter is DiscoveryRegionFilter.All || regionFilter.matchesRoom(room)
                 val tabOk = when (selectedTopTab) {
                     0 -> isMine || room.hostUid in followingUids
                     else -> true
                 }
-                countryOk && tabOk
+                regionOk && tabOk
             }
             .sortedWith(
                 compareByDescending<LiveRoom> { it.hostUid == currentUid }
                     .thenByDescending { it.featured }
                     .thenByDescending { it.boosted }
+                    .thenByDescending { it.pointsEarned }
                     .thenByDescending { it.viewerCount }
             )
     }
 
-    val defaultExploreBanners = remember {
-        listOf(
-            PoppoDefaultBannerSlide(
-                id = "ex_1",
-                title = "Welcome to LaLa Live",
-                dateRange = "Join • Chat • Make Friends Worldwide",
-                rewardLine = "Double Rewards & Royal Host Bonuses!",
-                badgeEmoji = "👑",
-                gradientColors = listOf(Color(0xFF470DB3), Color(0xFF9E1DF7), Color(0xFFE024CC)),
-                actionTarget = "rewards"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "ex_2",
-                title = "Hourly TOP 10 Hosts",
-                dateRange = "Live Leaderboard Updated Every Min",
-                rewardLine = "Climb Ranks & Win Royal Badges",
-                badgeEmoji = "🏆",
-                gradientColors = listOf(Color(0xFF5D13E8), Color(0xFFC21DFF), Color(0xFFF59E0B)),
-                actionTarget = "ranking"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "ex_3",
-                title = "PK Arena Showdown",
-                dateRange = "Daily Host Duels Live Now",
-                rewardLine = "Send Gifts to Power Up Your Host!",
-                badgeEmoji = "⚔️",
-                gradientColors = listOf(Color(0xFFD91BFF), Color(0xFFFF2E93)),
-                actionTarget = "gifts"
-            ),
-            PoppoDefaultBannerSlide(
-                id = "ex_4",
-                title = "New Star Creator Bonus",
-                dateRange = "Go Live & Earn 70% Gift Points",
-                rewardLine = "Join an Official Agency Today",
-                badgeEmoji = "🌟",
-                gradientColors = listOf(Color(0xFF3E0B9E), Color(0xFF7B22F5)),
-                actionTarget = "rewards"
-            )
-        )
-    }
-
-    val topFourWithRank = remember(activeRooms) {
-        activeRooms.take(4).mapIndexed { index, room -> (index + 1) to room }.chunked(2)
-    }
-    val remainingPairs = remember(activeRooms) { activeRooms.drop(4).chunked(2) }
-
-    LalaLiveTheme(darkTheme = false) {
-        if (showSearchOverlay) {
-            UniversalDiscoverySearchScreen(
-                currentUid = currentUid,
-                publicProfiles = publicProfiles,
-                posts = posts,
-                rooms = rooms,
-                followingUids = followingUids,
-                onToggleFollow = onToggleFollow,
-                onStartChat = { target ->
-                    showSearchOverlay = false
-                    onStartChatWithProfile(target)
-                },
-                onOpenRoom = { room ->
-                    showSearchOverlay = false
-                    onOpenRoom(room)
-                },
-                onBack = { showSearchOverlay = false }
-            )
-            return@LalaLiveTheme
+    val explorePromoBanners = remember(promoBanners) {
+        promoBanners.filter { b ->
+            b.active && b.published && (
+                b.placement in setOf("all", "explore_top", "live_banner", "event", "event_center") ||
+                    b.placements.any { it in setOf("all", "explore_top", "live_banner", "event", "event_center") }
+                )
         }
+    }
 
+    val topPairs = remember(activeRooms) { activeRooms.take(4).chunked(2) }
+    val bottomPairs = remember(activeRooms) { activeRooms.drop(4).chunked(2) }
+
+    val brand = LocalLalaBrand.current
+    val accent = MaterialTheme.colorScheme.primary
+    val activeHighlight = if (brand.isDark) brand.gold else accent
+
+    if (showSearchOverlay) {
+        UniversalDiscoverySearchScreen(
+            currentUid = currentUid,
+            publicProfiles = publicProfiles,
+            posts = posts,
+            rooms = rooms,
+            followingUids = followingUids,
+            onToggleFollow = onToggleFollow,
+            onStartChat = { target ->
+                showSearchOverlay = false
+                onStartChatWithProfile(target)
+            },
+            onOpenRoom = { room ->
+                showSearchOverlay = false
+                onOpenRoom(room)
+            },
+            onBack = { showSearchOverlay = false }
+        )
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lalaScreenCanvasBrush())
+    ) {
+        // Refined Pro ambient top sheen
         Box(
             modifier = Modifier
+                .fillMaxWidth()
+                .height(172.dp)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to brand.headerMid.copy(alpha = if (brand.isDark) 0.34f else 0.11f),
+                        0.58f to brand.headerEnd.copy(alpha = if (brand.isDark) 0.12f else 0.04f),
+                        1.0f to Color.Transparent
+                    )
+                )
+        )
+
+        LazyColumn(
+            modifier = Modifier
                 .fillMaxSize()
-                .background(LalaLuxuryColors.LavenderPageBrush)
+                .statusBarsPadding()
+                .testTag("explore_live_list"),
+            contentPadding = PaddingValues(bottom = 96.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(11.dp)
-            ) {
-                // 1. Royal Purple → Electric Magenta Wave Header + Glossy Sub-Tabs
-                item {
-                    LalaRoyalWaveHeader(bottomCornerRadius = 26.dp) {
+                // 1. Header: Follow | Explore | Nearby | Beauty + Search & Gold Trophy
+                item(key = "explore_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
                         ) {
-                            LalaCrownedLogoMark(compact = false)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            val tabs = listOf("Follow", "Explore", "Nearby", "Beauty")
+                            tabs.forEachIndexed { idx, label ->
+                                val selected = selectedTopTab == idx
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedTopTab = idx }
+                                        .padding(vertical = 2.dp)
+                                        .testTag("explore_tab_${label.lowercase()}")
+                                ) {
+                                    Box {
+                                        Text(
+                                            text = label,
+                                            style = if (selected) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleMedium,
+                                            color = if (selected) brand.inkPrimary else brand.inkMuted,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                        if (idx == 0 && followedLiveCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .offset(x = 12.dp, y = (-6).dp)
+                                                    .size(16.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFFFF5A26)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = if (followedLiveCount > 9) "9+" else "$followedLiveCount",
+                                                    color = Color.White,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(if (selected) 24.dp else 0.dp)
+                                            .height(3.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.horizontalGradient(
+                                                    listOf(accent, brand.gold)
+                                                )
+                                            )
+                                    )
+                                }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = { showSearchOverlay = true },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("explore_search_btn")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(brand.cardSurface)
+                                    .border(1.dp, brand.cardBorder, CircleShape),
+                                contentAlignment = Alignment.Center
                             ) {
-                                LalaGlassCircleIconButton(
-                                    icon = Icons.Default.Search,
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
                                     contentDescription = "Search",
-                                    onClick = { showSearchOverlay = true },
-                                    modifier = Modifier.testTag("explore_search_btn")
-                                )
-                                LalaGoldTrophyButton(
-                                    onClick = onOpenRanking,
-                                    modifier = Modifier.testTag("explore_rank_btn")
+                                    tint = brand.inkPrimary,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
 
-                        // Glossy Sub-Tab Pill Bar: Live (Quick Go Live) | Following | Explore | For You
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
-                                .padding(bottom = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            // Radiant Live action pill on left
-                            Box(
-                                modifier = Modifier
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(Color(0xFFFF369B), Color(0xFFD91BFF))
-                                        )
-                                    )
-                                    .border(1.dp, Color(0xCCFFE9A8), RoundedCornerShape(999.dp))
-                                    .clickable(onClick = onGoLive)
-                                    .padding(horizontal = 12.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Videocam,
-                                        contentDescription = "Go Live",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Live",
-                                        color = Color.White,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
+                        Spacer(modifier = Modifier.width(4.dp))
 
-                            val tabs = listOf(
-                                Triple(0, "Following", Icons.Default.Celebration),
-                                Triple(1, "Explore", Icons.Default.Explore),
-                                Triple(2, "For You", Icons.Default.LocalFireDepartment)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(Color(0xFFF9E2A2), brand.gold))
+                                )
+                                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape)
+                                .clickable(onClick = onOpenRanking)
+                                .testTag("explore_rank_btn"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.EmojiEvents,
+                                contentDescription = "Ranking",
+                                tint = Color(0xFF4A2E00),
+                                modifier = Modifier.size(19.dp)
                             )
-                            tabs.forEach { (idx, label, icon) ->
-                                val selected = selectedTopTab == idx
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(
-                                            if (selected) {
-                                                Brush.horizontalGradient(
-                                                    listOf(Color(0xFF7B19F0), Color(0xFFB81BF7))
-                                                )
-                                            } else {
-                                                Brush.horizontalGradient(
-                                                    listOf(Color(0x4A18053B), Color(0x4A18053B))
-                                                )
-                                            }
-                                        )
-                                        .border(
-                                            width = if (selected) 1.1.dp else 0.7.dp,
-                                            color = if (selected) LalaLuxuryColors.GoldBright else Color.White.copy(alpha = 0.22f),
-                                            shape = RoundedCornerShape(999.dp)
-                                        )
-                                        .clickable { selectedTopTab = idx }
-                                        .testTag("explore_tab_${label.lowercase().replace(" ", "_")}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                            modifier = Modifier.padding(horizontal = 4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = null,
-                                                tint = if (selected) LalaLuxuryColors.GoldBright else Color.White.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Text(
-                                                text = label,
-                                                color = Color.White,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        if (selected) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .padding(top = 1.dp)
-                                                    .width(24.dp)
-                                                    .height(2.dp)
-                                                    .clip(CircleShape)
-                                                    .background(LalaLuxuryColors.GoldChampion)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
 
-                // 2. Country / Region Filter Chips Row + Chevron Circle
-                item {
-                    val countryList = if (showCountryExpanded) {
-                        LalaCatalogs.countries
-                    } else {
-                        listOf("Popular", "Pakistan", "India", "Nepal", "Philippines", "United States")
-                    }
+                // 2. Country / Flag Filter Strip: Popular | Selected Country FIRST | All 8 Flag Clusters | Filter Funnel
+                item(key = "explore_flag_bar") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(end = 10.dp),
+                            .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(horizontal = 14.dp),
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(countryList) { country ->
-                                val selected = selectedCountry == country
-                                val flag = LalaCatalogs.countryFlags[country]
-                                val chipLabel = if (country == "Popular") "All" else country
-                                Box(
+                            // Popular Pill
+                            val isPopular = regionFilter is DiscoveryRegionFilter.All
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isPopular) brand.accentPillBg else brand.cardSurface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isPopular) activeHighlight.copy(alpha = 0.65f) else brand.cardBorder
+                                ),
+                                modifier = Modifier
+                                    .clickable { regionFilter = DiscoveryRegionFilter.All }
+                                    .testTag("explore_filter_popular")
+                            ) {
+                                Text(
+                                    text = "Popular",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isPopular) activeHighlight else brand.inkSecondary,
+                                    fontWeight = if (isPopular) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 7.dp)
+                                )
+                            }
+
+                            // Selected Single Country Pill placed FIRST right after Popular
+                            val singleCountry = (regionFilter as? DiscoveryRegionFilter.SingleCountry)?.country
+                            if (singleCountry != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = brand.accentPillBg,
+                                    border = BorderStroke(1.dp, activeHighlight.copy(alpha = 0.65f)),
                                     modifier = Modifier
-                                        .height(34.dp)
-                                        .shadow(
-                                            elevation = if (selected) 5.dp else 1.5.dp,
-                                            shape = RoundedCornerShape(999.dp),
-                                            ambientColor = LalaLuxuryColors.RoyalPurple
-                                        )
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(
-                                            if (selected) {
-                                                Brush.horizontalGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                            } else {
-                                                Brush.horizontalGradient(listOf(Color.White, Color(0xFFFAF5FF)))
-                                            }
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (selected) Color(0xCCFFE78F) else LalaLuxuryColors.LavenderBorder,
-                                            shape = RoundedCornerShape(999.dp)
-                                        )
-                                        .clickable { selectedCountry = country }
-                                        .padding(horizontal = 13.dp),
-                                    contentAlignment = Alignment.Center
+                                        .clickable { showCountryPicker = true }
+                                        .testTag("explore_selected_country_pill")
                                 ) {
                                     Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        if (country == "Popular") {
-                                            Icon(
-                                                Icons.Default.Public,
-                                                contentDescription = null,
-                                                tint = if (selected) Color.White else LalaLuxuryColors.RoyalPurple,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        } else if (flag != null) {
-                                            Text(flag, fontSize = 13.sp)
-                                        }
+                                        Text(text = singleCountry.flag, fontSize = 15.sp)
                                         Text(
-                                            text = chipLabel,
-                                            color = if (selected) Color.White else LalaLuxuryColors.InkPrimary,
-                                            fontSize = 12.sp,
-                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold
+                                            text = singleCountry.name,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = activeHighlight,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "Change country",
+                                            tint = activeHighlight,
+                                            modifier = Modifier.size(16.dp)
                                         )
                                     }
                                 }
                             }
-                        }
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.White,
-                            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                            shadowElevation = 2.dp,
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clickable { showCountryExpanded = !showCountryExpanded }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    if (showCountryExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "More countries",
-                                    tint = LalaLuxuryColors.RoyalPurple,
-                                    modifier = Modifier.size(20.dp)
+
+                            // All 8 Regional Flag Cluster Pills
+                            DiscoveryRegionCatalog.clusters.forEach { cluster ->
+                                val isSelected = regionFilter is DiscoveryRegionFilter.Cluster &&
+                                    (regionFilter as DiscoveryRegionFilter.Cluster).cluster.id == cluster.id
+                                RegionFlagClusterChip(
+                                    cluster = cluster,
+                                    selected = isSelected,
+                                    onClick = {
+                                        regionFilter = if (isSelected) DiscoveryRegionFilter.All
+                                        else DiscoveryRegionFilter.Cluster(cluster)
+                                    }
                                 )
                             }
                         }
-                    }
-                }
 
-                // 3. Compact Royal Honor & Activity Center Cards (Preserves all existing features & testTags)
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
+                        IconButton(
+                            onClick = { showCountryPicker = true },
                             modifier = Modifier
-                                .weight(1f)
-                                .height(54.dp)
-                                .shadow(4.dp, RoundedCornerShape(16.dp), ambientColor = LalaLuxuryColors.GoldRich)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color(0xFF4C0FB8), Color(0xFF8C1FF2), Color(0xFFFFB82E))
-                                    )
-                                )
-                                .border(1.dp, Color(0x88FFE699), RoundedCornerShape(16.dp))
-                                .clickable(onClick = onOpenRanking)
-                                .padding(horizontal = 14.dp)
-                                .testTag("explore_honor_card")
+                                .size(38.dp)
+                                .testTag("explore_country_filter_btn")
                         ) {
-                            Column(modifier = Modifier.align(Alignment.CenterStart)) {
-                                Text(
-                                    text = "Honor Rank",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                                Text(
-                                    text = "Top Creators",
-                                    color = LalaLuxuryColors.GoldBright,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                            LalaCrownArtwork(
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .size(30.dp)
-                            )
-                        }
-
-                        Box(modifier = Modifier.weight(1f)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp)
-                                    .shadow(4.dp, RoundedCornerShape(16.dp), ambientColor = LalaLuxuryColors.NeonMagenta)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            listOf(Color(0xFF7B19F0), Color(0xFFD91BFF), Color(0xFFFF2E93))
-                                        )
-                                    )
-                                    .border(1.dp, Color(0x88F5B3FF), RoundedCornerShape(16.dp))
-                                    .clickable(onClick = onOpenRewards)
-                                    .padding(horizontal = 14.dp)
-                                    .testTag("explore_activity_card")
-                            ) {
-                                Column(modifier = Modifier.align(Alignment.CenterStart)) {
-                                    Text(
-                                        text = "Activity Center",
-                                        color = Color.White,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = "Rewards & Events",
-                                        color = Color(0xFFFFE4F4),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Icon(
-                                    Icons.Default.CardGiftcard,
-                                    contentDescription = null,
-                                    tint = LalaLuxuryColors.GoldBright,
-                                    modifier = Modifier
-                                        .align(Alignment.CenterEnd)
-                                        .size(26.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 3.dp, y = (-4).dp)
-                                    .size(19.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFFFF2B56))
-                                    .border(1.2.dp, Color.White, CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("4", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                    }
-                }
-
-                // 4. "Top 4 Live Hosts" Royal Section Header
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    Brush.horizontalGradient(listOf(Color(0xFF5312D8), Color(0xFF9E1DF7)))
-                                )
-                                .border(1.dp, Color(0xAAFFE694), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            LalaCrownArtwork(modifier = Modifier.size(18.dp))
-                            Text(
-                                text = "Top 4 Live Hosts",
-                                color = Color.White,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    Brush.horizontalGradient(listOf(Color(0xFFD91BFF), Color(0xFFFF2E93)))
-                                )
-                                .clickable(onClick = onOpenRanking)
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "More",
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
                             Icon(
-                                Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(15.dp)
+                                imageVector = Icons.Outlined.FilterAlt,
+                                contentDescription = "Filter by country",
+                                tint = if (regionFilter !is DiscoveryRegionFilter.All) activeHighlight else brand.inkSecondary,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 }
 
-                // 5. Live Host Grid + Promo Banner + Hot Live Section
-                if (activeRooms.isEmpty()) {
-                    item {
-                        PoppoPromoBannerCarousel(
-                            banners = promoBanners,
-                            placement = "explore_top",
-                            defaultSlides = defaultExploreBanners,
-                            audienceContext = bannerAudienceContext,
-                            onBannerImpression = onBannerImpression,
-                            onRemoteBannerClick = { b -> onBannerClick(b) },
-                            onDefaultSlideClick = { target ->
-                                when (target) {
-                                    "rewards" -> onOpenRewards()
-                                    "gifts" -> onOpenGiftCenter()
-                                    else -> onOpenRanking()
-                                }
-                            },
-                            modifier = Modifier.padding(horizontal = 14.dp)
+                // 2.5. Real-Time Active Now Users & Live Hosts Strip
+                if (activeOnlineUsers.isNotEmpty()) {
+                    item(key = "explore_active_users_strip") {
+                        DiscoveryActiveUsersStrip(
+                            users = activeOnlineUsers,
+                            liveRoomByHostUid = liveRoomByHostUid,
+                            liveCount = allLiveVideoRooms.size,
+                            onOpenRoom = onOpenRoom,
+                            onSelectUser = onStartChatWithProfile
                         )
                     }
-                    item {
+                }
+
+                // 3. Top 4 Live Cards + Mid-Grid Multi-Poster CEO Banner Carousel
+                if (activeRooms.isEmpty()) {
+                    item(key = "explore_mid_banner_empty") {
+                        CeoMultiPosterBannerCarousel(
+                            banners = explorePromoBanners,
+                            fallbackDrawableRes = R.drawable.img_banner_pk_championship,
+                            fallbackTitle = "PK Championship",
+                            fallbackBadge = "Live Event",
+                            fallbackBgColor = brand.headerStart,
+                            onBannerClick = onBannerClick,
+                            onFallbackClick = onOpenRanking,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                    item(key = "explore_empty_state") {
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = Color.White,
-                            border = BorderStroke(1.dp, LalaLuxuryColors.LavenderBorder),
-                            shadowElevation = 3.dp,
+                            color = brand.cardSurface,
+                            border = BorderStroke(1.dp, brand.cardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
+                                .padding(horizontal = 14.dp, vertical = 14.dp)
                         ) {
                             Column(
-                                modifier = Modifier.padding(26.dp),
+                                modifier = Modifier.padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(56.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(LalaLuxuryColors.MagentaVioletGradient)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.Videocam,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
+                                Icon(
+                                    imageVector = Icons.Rounded.Videocam,
+                                    contentDescription = null,
+                                    tint = activeHighlight,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                                Text(
+                                    text = when {
+                                        selectedTopTab == 0 -> "No followed hosts are live right now"
+                                        regionFilter !is DiscoveryRegionFilter.All && allLiveVideoRooms.isNotEmpty() ->
+                                            "${allLiveVideoRooms.size} live broadcast(s) active in other regions"
+                                        regionFilter !is DiscoveryRegionFilter.All -> "No live broadcasts in this region right now"
+                                        else -> "No live broadcasts active yet"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = brand.inkPrimary
+                                )
+                                Text(
+                                    text = "Start your own HD live stream or switch back to Popular.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = brand.inkMuted
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (regionFilter !is DiscoveryRegionFilter.All || selectedTopTab == 0) {
+                                        Button(
+                                            onClick = {
+                                                selectedTopTab = 1
+                                                regionFilter = DiscoveryRegionFilter.All
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = brand.accentPillBg)
+                                        ) {
+                                            Text("Show All Live", color = brand.accentPillText, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Button(
+                                        onClick = onGoLive,
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = accent)
+                                    ) {
+                                        Text("Go Live Now", color = Color.White, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                                Text(
-                                    text = "No live hosts in ${if (selectedCountry == "Popular") "All Regions" else selectedCountry} right now",
-                                    color = LalaLuxuryColors.InkPrimary,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Tap LIVE below to start your broadcast and shine on the top stage!",
-                                    color = LalaLuxuryColors.InkSecondary,
-                                    fontSize = 12.sp
-                                )
                             }
                         }
                     }
                 } else {
-                    items(topFourWithRank) { rankedPair ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            rankedPair.forEach { (rankNum, room) ->
-                                val hostProfile = profileByUid[room.hostUid]
-                                ExploreLiveRoomCard(
-                                    room = room,
-                                    rankNumber = rankNum,
-                                    isMyLiveRoom = room.hostUid == currentUid,
-                                    isFollowing = room.hostUid in followingUids,
-                                    hostProfile = hostProfile,
-                                    onFollowClick = hostProfile?.let { hp -> { onToggleFollow(hp) } },
-                                    onClick = { onOpenRoom(room) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (rankedPair.size == 1) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-
-                    // Royal Promo Banner Carousel
-                    item {
-                        PoppoPromoBannerCarousel(
-                            banners = promoBanners,
-                            placement = "explore_top",
-                            defaultSlides = defaultExploreBanners,
-                            audienceContext = bannerAudienceContext,
-                            onBannerImpression = onBannerImpression,
-                            onRemoteBannerClick = { b -> onBannerClick(b) },
-                            onDefaultSlideClick = { target ->
-                                when (target) {
-                                    "rewards" -> onOpenRewards()
-                                    "gifts" -> onOpenGiftCenter()
-                                    else -> onOpenRanking()
-                                }
-                            },
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                    itemsIndexed(
+                        items = topPairs,
+                        key = { _, pair -> "live_top_${pair.joinToString("_") { it.id }}" }
+                    ) { rowIdx, pair ->
+                        LiveRoomGridRow(
+                            pair = pair,
+                            rowIndex = rowIdx,
+                            profileByUid = profileByUid,
+                            onOpenRoom = onOpenRoom
                         )
                     }
 
-                    // Hot Live Section Header + Remaining Rooms
-                    if (remainingPairs.isNotEmpty()) {
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Sensors,
-                                        contentDescription = null,
-                                        tint = LalaLuxuryColors.NeonMagenta,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Hot Live",
-                                        color = LalaLuxuryColors.InkPrimary,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable(onClick = onOpenRanking)
-                                ) {
-                                    Text(
-                                        text = "More",
-                                        color = LalaLuxuryColors.RoyalPurple,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                        contentDescription = null,
-                                        tint = LalaLuxuryColors.RoyalPurple,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
+                    // 4. Mid-Grid Multi-Poster CEO Banner Carousel
+                    item(key = "explore_mid_banner") {
+                        CeoMultiPosterBannerCarousel(
+                            banners = explorePromoBanners,
+                            fallbackDrawableRes = R.drawable.img_banner_pk_championship,
+                            fallbackTitle = "PK Championship",
+                            fallbackBadge = "Live Event",
+                            fallbackBgColor = Color(0xFF10193A),
+                            onBannerClick = onBannerClick,
+                            onFallbackClick = onOpenRanking,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
 
-                        items(remainingPairs) { pair ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                pair.forEach { room ->
-                                    val hostProfile = profileByUid[room.hostUid]
-                                    ExploreLiveRoomCard(
-                                        room = room,
-                                        rankNumber = null,
-                                        isMyLiveRoom = room.hostUid == currentUid,
-                                        isFollowing = room.hostUid in followingUids,
-                                        hostProfile = hostProfile,
-                                        onFollowClick = hostProfile?.let { hp -> { onToggleFollow(hp) } },
-                                        onClick = { onOpenRoom(room) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                if (pair.size == 1) {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                            }
-                        }
+                    // 5. Remaining Live Cards
+                    itemsIndexed(
+                        items = bottomPairs,
+                        key = { _, pair -> "live_bottom_${pair.joinToString("_") { it.id }}" }
+                    ) { rowIdx, pair ->
+                        LiveRoomGridRow(
+                            pair = pair,
+                            rowIndex = rowIdx + 2,
+                            profileByUid = profileByUid,
+                            onOpenRoom = onOpenRoom
+                        )
                     }
                 }
             }
 
-            // Floating Glowing Neon-Magenta LIVE Pill FAB
-            LalaRoyalGradientPillButton(
-                text = "LIVE",
-                leadingIcon = Icons.Default.Videocam,
-                gradient = listOf(Color(0xFFFF2E93), Color(0xFFD91BFF)),
-                borderColor = Color(0xCCFFE9A3),
-                height = 44.dp,
-                onClick = onGoLive,
+            // 6. Floating Bottom-Right Pro "LIVE" Pill FAB
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, brand.gold.copy(alpha = 0.55f)),
+                shadowElevation = 8.dp,
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 14.dp, bottom = 14.dp)
+                    .padding(end = 16.dp, bottom = 18.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(listOf(brand.headerMid, accent))
+                    )
+                    .clickable(onClick = onGoLive)
                     .testTag("explore_go_live_fab")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = "Go Live",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "LIVE",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+            }
+
+            if (showCountryPicker) {
+                DiscoveryCountryPickerSheet(
+                    currentFilter = regionFilter,
+                    onSelectFilter = { chosen -> regionFilter = chosen },
+                    onDismiss = { showCountryPicker = false }
+                )
+            }
+        }
+}
+
+@Composable
+private fun LiveRoomGridRow(
+    pair: List<LiveRoom>,
+    rowIndex: Int,
+    profileByUid: Map<String, PublicProfile>,
+    onOpenRoom: (LiveRoom) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        pair.forEachIndexed { colIdx, room ->
+            LiveBroadcastCard(
+                room = room,
+                hostProfile = profileByUid[room.hostUid],
+                cardIndex = rowIndex * 2 + colIdx,
+                onClick = { onOpenRoom(room) },
+                modifier = Modifier.weight(1f)
             )
+        }
+        if (pair.size == 1) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun ExploreLiveRoomCard(
+private fun LiveBroadcastCard(
     room: LiveRoom,
-    rankNumber: Int? = null,
-    isMyLiveRoom: Boolean = false,
-    isFollowing: Boolean = false,
     hostProfile: PublicProfile?,
-    onFollowClick: (() -> Unit)? = null,
+    cardIndex: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val coverUri = room.coverUri?.takeIf { it.isNotBlank() }
         ?: hostProfile?.coverUri?.takeIf { it.isNotBlank() }
         ?: hostProfile?.avatarUri?.takeIf { it.isNotBlank() }
-    val resolvedCover = remember(coverUri) { resolveLalaImageModel(coverUri) }
-    val flag = LalaCatalogs.countryFlags[room.hostCountry] ?: LalaCatalogs.countryFlags[hostProfile?.countryCode ?: ""] ?: "🌐"
-    val fallbackPalette = remember(room.hostUid) {
-        val palettes = listOf(
-            listOf(Color(0xFF4C0FB8), Color(0xFFD91BFF)),
-            listOf(Color(0xFFB81BF7), Color(0xFFFF2E93)),
-            listOf(Color(0xFF3E0B9E), Color(0xFF8B2CF5)),
-            listOf(Color(0xFF6B14EC), Color(0xFFF59E0B))
-        )
-        palettes[(room.hostUid.hashCode() and 0x7fffffff) % palettes.size]
-    }
+    val flag = CountryCatalog.flagFor(
+        room.hostCountry.ifBlank { hostProfile?.countryCode.orEmpty() }
+    )
+    val heatCount = formatLiveHeatCount(room.pointsEarned.toLong().coerceAtLeast(room.viewerCount.toLong()))
 
-    val rankAccent = when (rankNumber) {
-        1 -> listOf(Color(0xFFFFE58A), Color(0xFFF59E0B))
-        2 -> listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8))
-        3 -> listOf(Color(0xFFFDBA74), Color(0xFFC2642A))
-        4 -> listOf(Color(0xFFC084FC), Color(0xFF7C3AED))
+    val borderBrush = when {
+        room.featured || cardIndex == 3 -> Brush.linearGradient(listOf(Color(0xFFFFD86F), Color(0xFF2EB872), Color(0xFFFFB703)))
+        room.boosted || cardIndex % 3 == 2 -> Brush.linearGradient(listOf(Color(0xFF4F8BFF), Color(0xFF2563EB)))
+        cardIndex == 0 -> Brush.linearGradient(listOf(Color(0xFFB3C7F7), Color(0xFF9EA8C8)))
         else -> null
     }
 
     Box(
         modifier = modifier
-            .aspectRatio(0.92f)
-            .shadow(6.dp, RoundedCornerShape(18.dp), ambientColor = Color(0xFF8B2CF5))
-            .clip(RoundedCornerShape(18.dp))
-            .background(Brush.linearGradient(fallbackPalette))
-            .border(
-                width = 1.4.dp,
-                brush = Brush.linearGradient(
-                    if (isMyLiveRoom || rankNumber == 1) {
-                        listOf(Color(0xFFFFE58A), Color(0xFFD91BFF), Color(0xFFFFE58A))
-                    } else {
-                        listOf(Color(0x99C084FC), Color(0x66FFFFFF), Color(0x99E024FF))
-                    }
-                ),
-                shape = RoundedCornerShape(18.dp)
+            .aspectRatio(0.96f)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF1F2233))
+            .then(
+                if (borderBrush != null) Modifier.border(1.8.dp, borderBrush, RoundedCornerShape(12.dp))
+                else Modifier
             )
             .clickable(onClick = onClick)
-            .testTag("explore_room_card_${room.id}")
+            .testTag("live_room_card_${room.id}")
     ) {
-        if (resolvedCover != null) {
-            AsyncImage(
-                model = resolvedCover,
-                contentDescription = room.hostName,
+        if (!coverUri.isNullOrBlank()) {
+            LalaAsyncImage(
+                model = coverUri,
+                contentDescription = room.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
             Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(58.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.22f))
-                    .border(1.5.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF5D13E8), Color(0xFFB721FF), Color(0xFFFF4D94))
+                        )
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    room.hostName.take(1).uppercase(),
-                    color = Color.White,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    text = room.hostName.take(2).uppercase(),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Black
                 )
             }
         }
 
-        // Bottom atmospheric royal-dark scrim for razor-sharp label legibility
+        // Top-Left: Golden Host Purple Pill
+        if (room.featured || room.boosted || room.viewerCount >= 1) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(listOf(Color(0xFF8B3CF8), Color(0xFFC026D3)))
+                    )
+                    .padding(horizontal = 7.dp, vertical = 2.5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = Color(0xFFFFEB85),
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = "Golden Host",
+                        color = Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Top-Right: PK badge OR HD Live Gold Pill
+        if (room.pkActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(
+                        Brush.horizontalGradient(listOf(Color(0xFFEC4899), Color(0xFF3B82F6)))
+                    )
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "PK",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    fontStyle = FontStyle.Italic
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xCCDC2626))
+                    .padding(horizontal = 7.dp, vertical = 2.5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFEF08A))
+                    )
+                    Text(
+                        text = "LIVE",
+                        color = Color.White,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.4.sp
+                    )
+                }
+            }
+        }
+
+        // Bottom Scrim + Title + Flag + Active Viewers / Heat Count
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.48f)
                 .background(
-                    Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC160535)))
-                )
-        )
-
-        // Top-left glowing LIVE pill
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(7.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(
-                    Brush.horizontalGradient(
-                        if (isMyLiveRoom) listOf(Color(0xFFFF2E63), Color(0xFFFF6B3D))
-                        else listOf(Color(0xFF931CF7), Color(0xFFFF2E93))
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.45f to Color(0x66000000),
+                        1.0f to Color(0xCC000000)
                     )
                 )
-                .border(0.7.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                .padding(horizontal = 7.dp, vertical = 2.5.dp)
+                .padding(horizontal = 8.dp, vertical = 7.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = room.title.ifBlank { room.hostName },
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(text = flag, fontSize = 13.5.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.LocalFireDepartment,
+                            contentDescription = "Active viewers",
+                            tint = Color(0xFFFFE5B4),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (room.viewerCount > 0) "${room.viewerCount}" else heatCount,
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DiscoveryActiveUsersStrip(
+    users: List<PublicProfile>,
+    liveRoomByHostUid: Map<String, LiveRoom>,
+    liveCount: Int,
+    onOpenRoom: (LiveRoom) -> Unit,
+    onSelectUser: (PublicProfile) -> Unit
+) {
+    val brand = LocalLalaBrand.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .testTag("discovery_active_users_strip"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF4ADE80))
+                        .background(Color(0xFF10B981))
                 )
                 Text(
-                    text = if (isMyLiveRoom) "YOUR LIVE" else "LIVE",
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.4.sp
-                )
-            }
-        }
-
-        // Top-right dark glass eye-count viewer pill
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(7.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(Color(0x9912042B))
-                .border(0.7.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
-                .padding(horizontal = 7.dp, vertical = 2.5.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(
-                    Icons.Default.Visibility,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(11.dp)
-                )
-                Text(
-                    text = formatCompactCount(room.viewerCount.coerceAtLeast(1)),
-                    color = Color.White,
-                    fontSize = 10.sp,
+                    text = "Active Now",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = brand.inkPrimary,
                     fontWeight = FontWeight.Bold
                 )
             }
-        }
-
-        // Bottom info: PK pill + Rank Badge + Host Name + Flag + Follow Pill
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (room.pkActive) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Brush.horizontalGradient(LalaLuxuryColors.GoldGradient))
-                        .padding(horizontal = 7.dp, vertical = 1.5.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (liveCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0x26EF4444),
+                        border = BorderStroke(0.7.dp, Color(0x66EF4444))
+                    ) {
+                        Text(
+                            text = "$liveCount Live",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFEF4444),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0x2210B981),
+                    border = BorderStroke(0.7.dp, Color(0x5510B981))
                 ) {
                     Text(
-                        text = "⚔️ PK LiveHouse",
-                        color = Color(0xFF341059),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        text = "${users.size} Active",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF10B981),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
             }
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            users.forEach { user ->
+                val liveRoom = liveRoomByHostUid[user.userId]
+                val isLiveNow = liveRoom != null
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier
+                        .width(58.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            if (liveRoom != null) onOpenRoom(liveRoom) else onSelectUser(user)
+                        }
+                        .testTag("active_user_item_${user.userId}")
                 ) {
-                    if (rankNumber != null && rankAccent != null) {
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(22.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Brush.verticalGradient(rankAccent))
-                                .border(0.8.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(6.dp)),
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (isLiveNow) 2.dp else 1.5.dp,
+                                    brush = if (isLiveNow) {
+                                        Brush.linearGradient(listOf(Color(0xFFEC4899), Color(0xFF8B5CF6)))
+                                    } else {
+                                        Brush.linearGradient(listOf(Color(0xFF10B981), Color(0xFF34D399)))
+                                    },
+                                    shape = CircleShape
+                                )
+                                .padding(2.5.dp)
+                                .clip(CircleShape)
+                                .background(brand.subtleSurface),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = "$rankNumber",
-                                color = if (rankNumber <= 2) Color(0xFF331400) else Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Black
+                            if (!user.avatarUri.isNullOrBlank()) {
+                                LalaAsyncImage(
+                                    model = user.avatarUri,
+                                    contentDescription = user.displayName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = user.displayName.take(1).uppercase().ifBlank { "U" },
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = brand.inkPrimary
+                                )
+                            }
+                        }
+
+                        if (isLiveNow) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xFFEF4444))
+                                    .border(1.dp, Color.White, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 5.dp, vertical = 0.5.dp)
+                            ) {
+                                Text(
+                                    text = "LIVE",
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF10B981))
+                                    .border(1.5.dp, brand.cardSurface, CircleShape)
                             )
                         }
                     }
+
                     Text(
-                        text = room.hostName,
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
+                        text = user.displayName.ifBlank { "User" },
+                        fontSize = 10.5.sp,
+                        fontWeight = if (isLiveNow) FontWeight.Bold else FontWeight.Medium,
+                        color = brand.inkPrimary,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Text(text = flag, fontSize = 11.sp)
-                }
-
-                Spacer(Modifier.width(4.dp))
-
-                if (!isMyLiveRoom && onFollowClick != null) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (isFollowing) {
-                                    Brush.horizontalGradient(listOf(Color(0x9934146B), Color(0x9934146B)))
-                                } else {
-                                    Brush.horizontalGradient(listOf(Color(0xFF7B19F0), Color(0xFFD91BFF)))
-                                }
-                            )
-                            .border(0.8.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                            .clickable(onClick = onFollowClick)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = if (isFollowing) "✓" else "Follow",
-                            color = Color.White,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                } else {
-                    LiveEqualizerBars(tint = LalaLuxuryColors.GoldBright)
                 }
             }
         }
+    }
+}
+
+private fun formatLiveHeatCount(value: Long): String {
+    val safe = value.coerceAtLeast(1L)
+    return when {
+        safe >= 1_000_000L -> String.format(Locale.US, "%.1fM", safe / 1_000_000.0)
+        safe >= 1_000L -> String.format(Locale.US, "%.1fk", safe / 1_000.0)
+        else -> "$safe"
     }
 }

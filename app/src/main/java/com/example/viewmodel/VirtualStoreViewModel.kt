@@ -265,11 +265,17 @@ class VirtualStoreViewModel(application: Application) : AndroidViewModel(applica
         viewModelScope.launch {
             _busy.value = true
             val res = repo.purchaseVirtualItem(buyer, itemId, optionId)
-            _busy.value = false
             res.onSuccess { purchased ->
-                _toast.value = "Purchased ${purchased.itemName} (${purchased.durationLabel})! Added to My Collection."
-                onSuccess(purchased)
+                val equipRes = repo.setItemEquipped(purchased, true, _myCollection.value + purchased)
+                _busy.value = false
+                if (equipRes.isSuccess) {
+                    _toast.value = "Purchased & applied ${purchased.itemName} (${purchased.durationLabel}) to your profile!"
+                } else {
+                    _toast.value = "Purchased ${purchased.itemName} (${purchased.durationLabel})! Tap Apply in My Collection."
+                }
+                onSuccess(purchased.copy(equipped = equipRes.isSuccess))
             }.onFailure { err ->
+                _busy.value = false
                 _toast.value = err.message ?: "Purchase failed"
             }
         }

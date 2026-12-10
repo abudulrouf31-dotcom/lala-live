@@ -63,7 +63,10 @@ object PlatformPolicyEngine {
         val exchangeRatePerUsd: Double,
         val grossLocalAmount: Double,
         val feePercent: Double,
+        val minFeeUsd: Double,
+        val feeUsd: Double,
         val taxPercent: Double,
+        val taxUsd: Double,
         val feeLocalAmount: Double,
         val taxLocalAmount: Double,
         val netLocalPayout: Double,
@@ -366,6 +369,7 @@ object PlatformPolicyEngine {
     ): Result<WithdrawalCalculationQuote> {
         val wp = config.withdrawalPolicy
         val method = wp.paymentMethods.firstOrNull { it.methodId == paymentMethodId && it.enabled }
+            ?: WithdrawalPolicyConfig.defaultPaymentMethods().firstOrNull { it.methodId == paymentMethodId }
             ?: return Result.failure(IllegalArgumentException("Selected payment method is unavailable."))
         if (gemsAmount <= 0L) {
             return Result.failure(IllegalArgumentException("Enter a positive Gem/Point amount."))
@@ -395,11 +399,15 @@ object PlatformPolicyEngine {
         val fxRate = wp.currencyRatesPerUsd[targetCurrency] ?: 1.0
         val grossLocal = grossUsd * fxRate
         val feePct = method.feePercent.coerceIn(0.0, 30.0)
+        val minFeeUsd = method.minFeeUsd.coerceIn(0.0, 50.0)
         val taxPct = method.taxPercent.coerceIn(0.0, 30.0)
-        val feeLocal = grossLocal * (feePct / 100.0)
-        val taxLocal = grossLocal * (taxPct / 100.0)
-        val netLocal = (grossLocal - feeLocal - taxLocal).coerceAtLeast(0.0)
-        val netUsd = if (fxRate > 0.0) netLocal / fxRate else 0.0
+        val pctFeeUsd = grossUsd * (feePct / 100.0)
+        val feeUsd = maxOf(pctFeeUsd, minFeeUsd).coerceAtMost(grossUsd)
+        val taxUsd = (grossUsd * (taxPct / 100.0)).coerceAtMost((grossUsd - feeUsd).coerceAtLeast(0.0))
+        val netUsd = (grossUsd - feeUsd - taxUsd).coerceAtLeast(0.0)
+        val feeLocal = feeUsd * fxRate
+        val taxLocal = taxUsd * fxRate
+        val netLocal = netUsd * fxRate
 
         return Result.success(
             WithdrawalCalculationQuote(
@@ -411,7 +419,10 @@ object PlatformPolicyEngine {
                 exchangeRatePerUsd = fxRate,
                 grossLocalAmount = grossLocal,
                 feePercent = feePct,
+                minFeeUsd = minFeeUsd,
+                feeUsd = feeUsd,
                 taxPercent = taxPct,
+                taxUsd = taxUsd,
                 feeLocalAmount = feeLocal,
                 taxLocalAmount = taxLocal,
                 netLocalPayout = netLocal,

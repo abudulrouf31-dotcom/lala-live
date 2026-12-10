@@ -385,37 +385,90 @@ private fun TopUpRateRow(title: String, rateLabel: String, badge: String, accent
 }
 
 /**
- * Transparent Withdrawal Point Calculator & Multi-Region Payment Selector.
- * Shows the full chain: Eligible Gems -> Earnings -> Withdrawal Points -> Gross USD/Local -> Fee & Tax -> Net Payout.
+ * Country-Filtered Transparent Withdrawal Point Calculator & Multi-Region Payment Selector.
+ * Automatically detects the user's selected country & flag, restricts payout methods to those
+ * supported in that country (e.g., Pakistan: JazzCash / EasyPaisa / Bank; India: UPI / Paytm / Bank;
+ * Bangladesh: bKash / Nagad / Bank), shows local currency conversion & fees, and saves payout account.
  */
 @Composable
 fun PolicyWithdrawalCalculatorCard(
     availableGems: Long,
     policy: PlatformPolicyConfig,
     roleType: String = "host",
+    userCountryCodeOrName: String = "PK",
     onSubmitPolicyWithdrawal: (gemsAmount: Long, paymentMethodId: String, currencyCode: String, accountDetails: String, roleType: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val enabledMethods = remember(policy) {
-        policy.withdrawalPolicy.paymentMethods.filter { it.enabled }
-            .ifEmpty { WithdrawalPolicyConfig.defaultPaymentMethods() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val resolvedCountry = remember(userCountryCodeOrName) {
+        com.example.data.CountryCatalog.findByCodeOrName(userCountryCodeOrName)
+            ?: com.example.data.CountryCatalog.findByCodeOrName("PK")!!
     }
-    var selectedMethodId by remember(enabledMethods) { mutableStateOf(enabledMethods.first().methodId) }
-    val selectedMethod = enabledMethods.firstOrNull { it.methodId == selectedMethodId } ?: enabledMethods.first()
-    var selectedCurrency by remember(selectedMethod.methodId) { mutableStateOf(selectedMethod.currencyCode) }
+
+    val countryMethods = remember(policy, resolvedCountry) {
+        val allEnabled = policy.withdrawalPolicy.paymentMethods.filter { it.enabled }
+            .ifEmpty { WithdrawalPolicyConfig.defaultPaymentMethods() }
+        val matchingPolicy = allEnabled.filter { m ->
+            m.region.equals(resolvedCountry.name, ignoreCase = true) ||
+                m.region.equals(resolvedCountry.isoCode, ignoreCase = true) ||
+                m.currencyCode.equals(resolvedCountry.currencyCode, ignoreCase = true) ||
+                m.region.equals("Global", ignoreCase = true)
+        }
+        val extraLocalFromCatalog = resolvedCountry.defaultPayoutMethods.mapNotNull { label ->
+            val exists = matchingPolicy.any { it.displayName.equals(label, ignoreCase = true) }
+            if (exists) null
+            else PaymentMethodPolicyConfig(
+                methodId = "${resolvedCountry.isoCode.lowercase()}_${label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}",
+                displayName = label,
+                region = resolvedCountry.name,
+                currencyCode = resolvedCountry.currencyCode,
+                feePercent = 2.0,
+                slaLabel = "Instant – 24h",
+                enabled = true
+            )
+        }
+        (matchingPolicy + extraLocalFromCatalog).distinctBy { it.displayName.lowercase() }
+    }
+
+    var selectedMethodId by remember(countryMethods) { mutableStateOf(countryMethods.first().methodId) }
+    val selectedMethod = countryMethods.firstOrNull { it.methodId == selectedMethodId } ?: countryMethods.first()
+    var selectedCurrency by remember(selectedMethod.methodId, resolvedCountry.currencyCode) {
+        mutableStateOf(
+            if (selectedMethod.region.equals("Global", ignoreCase = true)) selectedMethod.currencyCode
+            else resolvedCountry.currencyCode
+        )
+    }
     var gemsText by remember { mutableStateOf("") }
-    var accountDetails by remember { mutableStateOf("") }
+    val prefs = remember(context) {
+        context.applicationContext.getSharedPreferences("lala_saved_payout_accounts", android.content.Context.MODE_PRIVATE)
+    }
+    var accountDetails by remember(selectedMethod.methodId) {
+        mutableStateOf(prefs.getString("acct_${resolvedCountry.isoCode}_${selectedMethod.methodId}", "").orEmpty())
+    }
 
     val parsedGems = gemsText.toLongOrNull() ?: 0L
-    val quoteResult = remember(parsedGems, availableGems, selectedMethodId, selectedCurrency, policy) {
+    val quoteResult = remember(parsedGems, availableGems, selectedMethodId, selectedCurrency, policy, resolvedCountry) {
         if (parsedGems <= 0L) null
-        else PlatformPolicyEngine.computeWithdrawalQuote(
-            gemsAmount = parsedGems,
-            availableGems = availableGems,
-            paymentMethodId = selectedMethodId,
-            currencyOverride = selectedCurrency,
-            config = policy
-        )
+        else {
+            // Ensure local FX rate exists in policy map for user's country currency
+            val augmentedPolicy = if (policy.withdrawalPolicy.currencyRatesPerUsd.containsKey(selectedCurrency)) {
+                policy
+            } else {
+                policy.copy(
+                    withdrawalPolicy = policy.withdrawalPolicy.copy(
+                        currencyRatesPerUsd = policy.withdrawalPolicy.currencyRatesPerUsd + (selectedCurrency to resolvedCountry.defaultUsdRate),
+                        paymentMethods = (policy.withdrawalPolicy.paymentMethods + selectedMethod).distinctBy { it.methodId }
+                    )
+                )
+            }
+            PlatformPolicyEngine.computeWithdrawalQuote(
+                gemsAmount = parsedGems,
+                availableGems = availableGems,
+                paymentMethodId = selectedMethodId,
+                currencyOverride = selectedCurrency,
+                config = augmentedPolicy
+            )
+        }
     }
 
     Surface(
@@ -438,33 +491,55 @@ fun PolicyWithdrawalCalculatorCard(
                 }
             }
 
+            // Auto-detected User Country & Flag Banner (strictly follows user's selected profile country)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = ExObsidian,
+                border = BorderStroke(1.dp, ExGold.copy(alpha = 0.35f)),
+                modifier = Modifier.fillMaxWidth().testTag("withdrawal_country_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(resolvedCountry.flag, fontSize = 20.sp)
+                        Column {
+                            Text(
+                                "${resolvedCountry.name} (${resolvedCountry.isoCode}) • ${resolvedCountry.currencyCode}",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "Showing payout methods authorized for ${resolvedCountry.name}",
+                                color = ExMuted,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                    Text("1 USD ≈ ${resolvedCountry.defaultUsdRate} ${resolvedCountry.currencyCode}", color = ExGold, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
             Text(
-                text = "Chain: Eligible Gems → Earnings → Withdrawal Points → Local Payout • Limits: $${"%.0f".format(policy.withdrawalPolicy.minWithdrawalUsd)}–$${"%.0f".format(policy.withdrawalPolicy.maxWithdrawalUsd)}/tx",
+                text = "Chain: Eligible Gems → Withdrawal Points → Local Payout • Limits: $${"%.0f".format(policy.withdrawalPolicy.minWithdrawalUsd)}–$${"%.0f".format(policy.withdrawalPolicy.maxWithdrawalUsd)}/tx",
                 fontSize = 10.5.sp,
                 color = ExMuted
             )
 
-            // Multi-Region Payment Methods
+            // Country-Filtered Payment Methods (blocks unsupported countries automatically)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(enabledMethods, key = { it.methodId }) { method ->
+                items(countryMethods, key = { it.methodId }) { method ->
                     FilterChip(
                         selected = method.methodId == selectedMethodId,
                         onClick = {
                             selectedMethodId = method.methodId
-                            selectedCurrency = method.currencyCode
+                            selectedCurrency = if (method.region.equals("Global", true)) method.currencyCode else resolvedCountry.currencyCode
                         },
-                        label = { Text("${method.displayName} (${method.region})", fontSize = 11.sp) }
-                    )
-                }
-            }
-
-            // Currency Selector
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(policy.withdrawalPolicy.currencyRatesPerUsd.keys.toList()) { code ->
-                    FilterChip(
-                        selected = selectedCurrency == code,
-                        onClick = { selectedCurrency = code },
-                        label = { Text(code, fontSize = 11.sp) }
+                        label = { Text("${method.displayName} (${method.currencyCode})", fontSize = 11.sp) },
+                        modifier = Modifier.testTag("withdraw_method_${method.methodId}")
                     )
                 }
             }
@@ -487,7 +562,7 @@ fun PolicyWithdrawalCalculatorCard(
             OutlinedTextField(
                 value = accountDetails,
                 onValueChange = { accountDetails = it },
-                label = { Text("${selectedMethod.displayName} Account / Wallet / IBAN") },
+                label = { Text("${selectedMethod.displayName} Account / Mobile / IBAN") },
                 singleLine = true,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = ExGold,
@@ -524,9 +599,9 @@ fun PolicyWithdrawalCalculatorCard(
                 onClick = {
                     val q = quoteResult?.getOrNull()
                     if (q != null && accountDetails.trim().length >= 3) {
+                        prefs.edit().putString("acct_${resolvedCountry.isoCode}_${selectedMethod.methodId}", accountDetails.trim()).apply()
                         onSubmitPolicyWithdrawal(q.gemsAmount, selectedMethodId, selectedCurrency, accountDetails.trim(), roleType)
                         gemsText = ""
-                        accountDetails = ""
                     }
                 },
                 enabled = quoteResult?.isSuccess == true && accountDetails.trim().length >= 3,
@@ -535,7 +610,7 @@ fun PolicyWithdrawalCalculatorCard(
             ) {
                 Icon(Icons.Default.AccountBalanceWallet, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
-                Text("Submit Transparent Withdrawal", fontWeight = FontWeight.ExtraBold)
+                Text("Withdraw via ${selectedMethod.displayName}", fontWeight = FontWeight.ExtraBold)
             }
         }
     }

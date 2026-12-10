@@ -37,9 +37,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import android.view.TextureView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.CallSession
+import com.example.live.zego.ZegoSessionUiState
+import com.example.ui.components.ZegoLocalPreviewSurface
+import com.example.ui.components.ZegoRemoteVideoSurface
+import com.example.ui.components.ZegoRtcStatusChip
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -50,11 +55,21 @@ fun IncomingCallOverlay(
     onReject: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    DisposableEffect(call.id) {
+        com.example.calling.CallRingtoneController.startRinging(context, call.id) {
+            onReject()
+        }
+        onDispose {
+            com.example.calling.CallRingtoneController.stopRinging()
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = Color.White,
-        border = BorderStroke(1.dp, Color(0xFFE6EAF5)),
-        shadowElevation = 10.dp,
+        color = Color(0xFF14101D),
+        border = BorderStroke(1.2.dp, Color(0xFFF5C451).copy(alpha = 0.65f)),
+        shadowElevation = 12.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -69,48 +84,54 @@ fun IncomingCallOverlay(
         ) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(Color(0xFF5D6BE6), Color(0xFF9C6ADE)))),
+                    .background(Brush.linearGradient(listOf(Color(0xFFF5C451), Color(0xFFB45309)))),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     if (call.callType == "video") Icons.Default.Videocam else Icons.Default.Call,
                     contentDescription = "Incoming call",
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp)
+                    tint = Color(0xFF141008),
+                    modifier = Modifier.size(22.dp)
                 )
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     "Incoming ${if (call.callType == "video") "Video" else "Audio"} Call",
-                    color = Color(0xFF159A57),
-                    fontSize = 10.5.sp,
+                    color = Color(0xFFF5C451),
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Text(call.callerName, color = Color(0xFF161922), fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
+                Text(call.callerName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
             IconButton(
-                onClick = onReject,
+                onClick = {
+                    com.example.calling.CallRingtoneController.stopRinging()
+                    onReject()
+                },
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFF4435C))
+                    .background(Color(0xFFEF4444))
                     .testTag("reject_call_btn")
             ) {
-                Icon(Icons.Default.CallEnd, contentDescription = "Reject Call", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.CallEnd, contentDescription = "Reject Call", tint = Color.White, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.width(8.dp))
             IconButton(
-                onClick = onAccept,
+                onClick = {
+                    com.example.calling.CallRingtoneController.stopRinging()
+                    onAccept()
+                },
                 modifier = Modifier
-                    .size(42.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF16A34A))
+                    .background(Color(0xFF10B981))
                     .testTag("accept_call_btn")
             ) {
-                Icon(Icons.Default.Call, contentDescription = "Accept Call", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Call, contentDescription = "Accept Call", tint = Color.White, modifier = Modifier.size(22.dp))
             }
         }
     }
@@ -120,7 +141,18 @@ fun IncomingCallOverlay(
 fun ActiveCallScreen(
     call: CallSession,
     myUid: String,
-    onEndCall: (Int) -> Unit
+    onEndCall: (Int) -> Unit,
+    zegoState: ZegoSessionUiState = ZegoSessionUiState(),
+    onJoinZegoCall: (callId: String, isVideo: Boolean, cameraEnabled: Boolean, micMuted: Boolean) -> Unit = { _, _, _, _ -> },
+    onLeaveZegoCall: (callId: String) -> Unit = {},
+    onBindLocalVideo: (TextureView) -> Unit = {},
+    onUnbindLocalVideo: (TextureView) -> Unit = {},
+    onBindRemoteVideo: (String, TextureView) -> Unit = { _, _ -> },
+    onUnbindRemoteVideo: (String, TextureView) -> Unit = { _, _ -> },
+    onSetMicMuted: (Boolean) -> Unit = {},
+    onSetSpeakerRoute: (Boolean) -> Unit = {},
+    onSetCameraEnabled: (Boolean) -> Unit = {},
+    onSwitchCamera: (Boolean) -> Unit = {}
 ) {
     BackHandler { /* require End Call button to prevent accidental hangup */ }
     val context = LocalContext.current
@@ -130,6 +162,7 @@ fun ActiveCallScreen(
 
     var micMuted by remember { mutableStateOf(false) }
     var speakerOn by remember { mutableStateOf(isVideo) }
+    var cameraEnabled by remember { mutableStateOf(isVideo) }
     var useFrontCamera by remember { mutableStateOf(true) }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     var networkLabel by remember { mutableStateOf(readNetworkQuality(context)) }
@@ -150,11 +183,69 @@ fun ActiveCallScreen(
         hasCameraPerm = map[Manifest.permission.CAMERA] ?: hasCameraPerm
     }
 
+    // Ensure ringtone is always stopped when ActiveCallScreen opens, manage AudioManager routing & ZegoCloud cleanup
+    DisposableEffect(call.id) {
+        com.example.calling.CallRingtoneController.stopRinging()
+        val audioManager = runCatching { context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager }.getOrNull()
+        runCatching {
+            audioManager?.mode = android.media.AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            audioManager?.isSpeakerphoneOn = speakerOn
+        }
+        onDispose {
+            onLeaveZegoCall(call.id)
+            runCatching {
+                audioManager?.isMicrophoneMute = false
+                @Suppress("DEPRECATION")
+                audioManager?.isSpeakerphoneOn = false
+                audioManager?.mode = android.media.AudioManager.MODE_NORMAL
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         val needed = mutableListOf<String>()
         if (!hasAudioPerm) needed.add(Manifest.permission.RECORD_AUDIO)
         if (isVideo && !hasCameraPerm) needed.add(Manifest.permission.CAMERA)
         if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray())
+    }
+
+    // Connect 1-on-1 call to ZegoCloud Express RTC room once microphone permission is granted
+    LaunchedEffect(call.id, hasAudioPerm, hasCameraPerm) {
+        if (hasAudioPerm) {
+            onJoinZegoCall(call.id, isVideo, isVideo && cameraEnabled && hasCameraPerm, micMuted)
+            onSetSpeakerRoute(speakerOn)
+        }
+    }
+
+    LaunchedEffect(micMuted, speakerOn) {
+        onSetMicMuted(micMuted)
+        onSetSpeakerRoute(speakerOn)
+        val audioManager = runCatching { context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager }.getOrNull()
+        runCatching {
+            audioManager?.isMicrophoneMute = micMuted
+            @Suppress("DEPRECATION")
+            audioManager?.isSpeakerphoneOn = speakerOn
+        }
+    }
+
+    LaunchedEffect(cameraEnabled, hasCameraPerm) {
+        if (isVideo) {
+            onSetCameraEnabled(cameraEnabled && hasCameraPerm)
+        }
+    }
+
+    LaunchedEffect(useFrontCamera) {
+        if (isVideo) {
+            onSwitchCamera(useFrontCamera)
+        }
+    }
+
+    LaunchedEffect(call.id, call.status) {
+        if (call.status == "ringing" && call.callerUid == myUid) {
+            delay(45_000L)
+            onEndCall(0)
+        }
     }
 
     LaunchedEffect(call.id) {
@@ -173,7 +264,10 @@ fun ActiveCallScreen(
         String.format("%02d:%02d", mins, secs)
     }
 
-    val showingVideoFeed = isVideo && hasCameraPerm
+    val remoteStream = zegoState.primaryRemoteVideoStream
+    val showingLocalVideo = isVideo && hasCameraPerm && cameraEnabled
+    val showingRemoteVideo = isVideo && zegoState.isConfigured && remoteStream != null
+    val showingVideoFeed = showingLocalVideo || showingRemoteVideo
     val callPrimaryInk = if (showingVideoFeed) Color.White else Color(0xFF161922)
     val callSecondaryInk = if (showingVideoFeed) Color.White.copy(alpha = 0.88f) else Color(0xFF5D6BE6)
 
@@ -192,37 +286,74 @@ fun ActiveCallScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Real CameraX video preview when Video Call & permission granted
-        if (showingVideoFeed) {
-            key(useFrontCamera) {
-                AndroidView(
-                    factory = { ctx ->
-                        val previewView = PreviewView(ctx)
-                        val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
-                        cameraProviderFuture.addListener({
-                            runCatching {
-                                val provider = cameraProviderFuture.get()
-                                val preview = Preview.Builder().build().also {
-                                    it.surfaceProvider = previewView.surfaceProvider
+        // Real ZegoCloud Express RTC Video (Remote Full-Screen + Local PiP) with CameraX local preview fallback when unconfigured
+        if (isVideo) {
+            if (zegoState.isConfigured) {
+                if (remoteStream != null) {
+                    ZegoRemoteVideoSurface(
+                        streamId = remoteStream.streamId,
+                        onBindRemoteView = onBindRemoteVideo,
+                        onUnbindRemoteView = onUnbindRemoteVideo,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (showingLocalVideo) {
+                    ZegoLocalPreviewSurface(
+                        onBindView = onBindLocalVideo,
+                        onUnbindView = onUnbindLocalVideo,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else if (showingLocalVideo) {
+                key(useFrontCamera) {
+                    AndroidView(
+                        factory = { ctx ->
+                            val previewView = PreviewView(ctx)
+                            val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                            cameraProviderFuture.addListener({
+                                runCatching {
+                                    val provider = cameraProviderFuture.get()
+                                    val preview = Preview.Builder().build().also {
+                                        it.surfaceProvider = previewView.surfaceProvider
+                                    }
+                                    val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                                    provider.unbindAll()
+                                    provider.bindToLifecycle(lifecycleOwner, selector, preview)
                                 }
-                                val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                                provider.unbindAll()
-                                provider.bindToLifecycle(lifecycleOwner, selector, preview)
-                            }
-                        }, ContextCompat.getMainExecutor(ctx))
-                        previewView
-                    },
-                    modifier = Modifier.fillMaxSize()
+                            }, ContextCompat.getMainExecutor(ctx))
+                            previewView
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (showingVideoFeed) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF1E1B3A).copy(alpha = 0.22f))
                 )
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF1E1B3A).copy(alpha = 0.22f))
-            )
+            // Picture-in-Picture Local Self-View when remote peer video is full-screen
+            if (showingRemoteVideo && showingLocalVideo) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.85f)),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 86.dp, end = 14.dp)
+                        .size(width = 104.dp, height = 148.dp)
+                ) {
+                    ZegoLocalPreviewSurface(
+                        onBindView = onBindLocalVideo,
+                        onUnbindView = onUnbindLocalVideo,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
         }
 
-        // Top Call Info & Network Status
+        // Top Call Info & Network + ZegoCloud RTC Status
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -231,25 +362,31 @@ fun ActiveCallScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = Color.White.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, Color(0xFFE4E8F5)),
-                shadowElevation = 2.dp
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = Color.White.copy(alpha = 0.92f),
+                    border = BorderStroke(1.dp, Color(0xFFE4E8F5)),
+                    shadowElevation = 2.dp
                 ) {
-                    Icon(
-                        Icons.Default.Wifi,
-                        contentDescription = "Connection status",
-                        tint = if (networkLabel.startsWith("Offline")) Color(0xFFF4435C) else Color(0xFF159A57),
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(networkLabel, color = Color(0xFF161922), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Wifi,
+                            contentDescription = "Connection status",
+                            tint = if (networkLabel.startsWith("Offline")) Color(0xFFF4435C) else Color(0xFF159A57),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(networkLabel, color = Color(0xFF161922), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
+                ZegoRtcStatusChip(zegoState = zegoState)
             }
 
             if (!showingVideoFeed) {
@@ -284,8 +421,45 @@ fun ActiveCallScreen(
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
-            if (!hasAudioPerm) {
-                Text("Microphone permission required — tap prompt to enable audio.", color = Color(0xFFD97706), fontSize = 11.5.sp)
+            if (!hasAudioPerm || (isVideo && !hasCameraPerm)) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xCC1E1B3A),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (!hasAudioPerm && isVideo && !hasCameraPerm) {
+                                "Camera & microphone permission needed"
+                            } else if (!hasAudioPerm) {
+                                "Microphone permission needed for audio"
+                            } else {
+                                "Camera permission needed for video"
+                            },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        TextButton(
+                            onClick = {
+                                val missing = buildList {
+                                    if (!hasAudioPerm) add(Manifest.permission.RECORD_AUDIO)
+                                    if (isVideo && !hasCameraPerm) add(Manifest.permission.CAMERA)
+                                }
+                                if (missing.isNotEmpty()) permLauncher.launch(missing.toTypedArray())
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("call_grant_av_perm_btn")
+                        ) {
+                            Text("Allow", color = Color(0xFFFFD54F), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
+                }
             }
         }
 
@@ -303,7 +477,7 @@ fun ActiveCallScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -321,8 +495,14 @@ fun ActiveCallScreen(
                 )
                 if (isVideo) {
                     CallControlCircle(
+                        icon = if (cameraEnabled) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                        label = if (cameraEnabled) "Cam On" else "Cam Off",
+                        active = !cameraEnabled,
+                        onClick = { cameraEnabled = !cameraEnabled }
+                    )
+                    CallControlCircle(
                         icon = Icons.Default.Cameraswitch,
-                        label = "Flip Cam",
+                        label = "Flip",
                         active = false,
                         onClick = { useFrontCamera = !useFrontCamera }
                     )

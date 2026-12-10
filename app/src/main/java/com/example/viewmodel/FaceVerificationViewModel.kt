@@ -25,11 +25,19 @@ import kotlinx.coroutines.launch
 
 sealed interface FaceVerificationUiState {
     data object Idle : FaceVerificationUiState
-    data class Processing(val stepLabel: String) : FaceVerificationUiState
+    data class Processing(
+        val stepLabel: String,
+        val stepIndex: Int = 1,
+        val totalSteps: Int = 5,
+        val startedAtMillis: Long = System.currentTimeMillis()
+    ) : FaceVerificationUiState
+
     data class VerifiedSuccess(
         val matchScore: Double,
         val livenessScore: Double,
-        val summary: String
+        val summary: String,
+        val verificationId: String = "",
+        val verifiedAtMillis: Long = System.currentTimeMillis()
     ) : FaceVerificationUiState
 
     data class DuplicateDetected(
@@ -89,6 +97,7 @@ class FaceVerificationViewModel(application: Application) : AndroidViewModel(app
     private var userRequestsJob: Job? = null
     private var ceoRequestsJob: Job? = null
     private var ceoLogsJob: Job? = null
+    private var verificationJob: Job? = null
     private var userObserverStarted = false
     private var ceoJobsStarted = false
 
@@ -129,6 +138,14 @@ class FaceVerificationViewModel(application: Application) : AndroidViewModel(app
     }
 
     fun resetUiState() {
+        verificationJob?.cancel()
+        verificationJob = null
+        _uiState.value = FaceVerificationUiState.Idle
+    }
+
+    fun cancelVerification() {
+        verificationJob?.cancel()
+        verificationJob = null
         _uiState.value = FaceVerificationUiState.Idle
     }
 
@@ -138,36 +155,67 @@ class FaceVerificationViewModel(application: Application) : AndroidViewModel(app
 
     fun submitLiveVerification(
         profile: UserProfile,
-        profilePhotoUri: Uri?,
-        profilePhotoBitmap: Bitmap,
+        profilePhotoUri: Uri? = null,
+        profilePhotoBitmap: Bitmap? = null,
         liveNeutralBitmap: Bitmap,
         liveChallengeBitmap: Bitmap,
         challenge: LivenessChallenge,
         isReplacementIntent: Boolean,
-        appealReason: String = ""
+        appealReason: String = "",
+        policy: com.example.data.faceverification.FaceVerificationPolicy = com.example.data.faceverification.FaceVerificationPolicy(),
+        roleContext: String = "account"
     ) {
         if (_uiState.value is FaceVerificationUiState.Processing) return
-        viewModelScope.launch {
+        val startedMs = System.currentTimeMillis()
+        verificationJob?.cancel()
+        verificationJob = viewModelScope.launch {
             _uiState.value = FaceVerificationUiState.Processing(
-                "Face Verification Processing — analyzing liveness, identity match & global uniqueness..."
+                stepLabel = "Step 1/5: Checking lighting, focus & active liveness...",
+                stepIndex = 1,
+                totalSteps = 5,
+                startedAtMillis = startedMs
             )
-            val result = repo.submitLiveFaceVerification(
-                profile = profile,
-                profilePhotoUri = profilePhotoUri,
-                profilePhotoBitmap = profilePhotoBitmap,
-                liveNeutralBitmap = liveNeutralBitmap,
-                liveChallengeBitmap = liveChallengeBitmap,
-                challenge = challenge,
-                isReplacementIntent = isReplacementIntent,
-                appealReason = appealReason
-            )
+            val result = try {
+                kotlinx.coroutines.withTimeout(85_000L) {
+                    repo.submitLiveFaceVerification(
+                        profile = profile,
+                        profilePhotoUri = profilePhotoUri,
+                        profilePhotoBitmap = profilePhotoBitmap,
+                        liveNeutralBitmap = liveNeutralBitmap,
+                        liveChallengeBitmap = liveChallengeBitmap,
+                        challenge = challenge,
+                        isReplacementIntent = isReplacementIntent,
+                        appealReason = appealReason,
+                        policy = policy,
+                        roleContext = roleContext,
+                        onProgress = { idx, total, label ->
+                            _uiState.value = FaceVerificationUiState.Processing(
+                                stepLabel = label,
+                                stepIndex = idx,
+                                totalSteps = total,
+                                startedAtMillis = startedMs
+                            )
+                        }
+                    )
+                }
+            } catch (tce: kotlinx.coroutines.TimeoutCancellationException) {
+                Result.failure(
+                    IllegalStateException("Face verification timed out after 85 seconds. Please check your internet connection and tap Retry.")
+                )
+            } catch (ce: CancellationException) {
+                _uiState.value = FaceVerificationUiState.Idle
+                throw ce
+            }
+
             result.onSuccess { outcome ->
                 _uiState.value = when (outcome) {
                     is FaceVerificationRepository.VerificationSubmissionOutcome.VerifiedNow ->
                         FaceVerificationUiState.VerifiedSuccess(
                             matchScore = outcome.matchScore,
                             livenessScore = outcome.livenessScore,
-                            summary = outcome.summary
+                            summary = outcome.summary,
+                            verificationId = outcome.requestId,
+                            verifiedAtMillis = outcome.verifiedAtMillis
                         )
                     is FaceVerificationRepository.VerificationSubmissionOutcome.DuplicateDetected ->
                         FaceVerificationUiState.DuplicateDetected(

@@ -1,14 +1,15 @@
 export type AdminNavKey =
   | "dashboard"
+  | "owner_financial_security"
   | "policy_center"
+  | "levels"
   | "users"
   | "coins"
   | "withdrawals"
   | "hosts_agencies"
-  | "agents_v1_v2"
-  | "commissions"
   | "face_verification"
   | "virtual_store"
+  | "fruit_roller"
   | "banners_broadcast"
   | "permissions_settings"
   | "reports_audit";
@@ -126,6 +127,14 @@ export interface WithdrawalRequestRecord {
   amountPoints: number;
   payoutMethod: string;
   accountHint: string;
+  countryName?: string;
+  currencyCode?: string;
+  grossUsd?: number;
+  feeUsd?: number;
+  feePercent?: number;
+  taxUsd?: number;
+  taxPercent?: number;
+  netUsd?: number;
   status: string;
   reviewedByName?: string;
   reviewNote?: string;
@@ -255,6 +264,11 @@ export interface VirtualItemRecord {
   fileFormat: string;
   rarity: string;
   active: boolean;
+  published?: boolean;
+  archived?: boolean;
+  status?: string;
+  displayOrder: number;
+  minVipTier: number;
   featured: boolean;
   storeVisible: boolean;
   priceCoins: number;
@@ -272,6 +286,7 @@ export interface GiftCatalogRecord {
   receiverRewardPercent: number;
   platformSharePercent: number;
   animationUrl?: string;
+  displayOrder: number;
   active: boolean;
   featured: boolean;
 }
@@ -380,3 +395,206 @@ export interface LiveRoomRecord {
   roomType: string;
   totalGiftCoins: number;
 }
+
+export interface LevelConfigRecord {
+  version: number;
+  curveMultiplier: number;
+  thresholds: number[];
+  wealthThresholds: number[];
+  charmThresholds: number[];
+  vehicleLv31MinLevel: number;
+  vehicleLv54MinLevel: number;
+  levelRewardsEnabled: boolean;
+  changeNote: string;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAtMillis: number;
+}
+
+export interface AgencyBadgeAdminRecord {
+  agencyUid: string;
+  agencyName: string;
+  agencyCode: string;
+  badgeText: string;
+  badgeLevel: number;
+  badgeColorHex: string;
+  status: "pending" | "approved" | "rejected";
+  modificationsThisMonth: number;
+  monthKey: string;
+  minMonthlyIncomeRequired: number;
+  current30dIncome: number;
+  reviewNote: string;
+  reviewedByUid: string;
+  approvedAtMillis: number;
+}
+
+export interface HostInviteAdminRecord {
+  id: string;
+  agencyUid: string;
+  agencyName: string;
+  agencyCode: string;
+  hostUid: string;
+  hostName: string;
+  hostLalaId: string;
+  status: string;
+  note: string;
+  createdAtMillis: number;
+}
+
+export interface HostViolationAdminRecord {
+  id: string;
+  hostUid: string;
+  hostName: string;
+  agencyUid: string;
+  violationType: string;
+  severity: string;
+  reason: string;
+  evidenceUrl: string;
+  penaltyDiamonds: number;
+  banDurationHours: number;
+  permanentBan: boolean;
+  status: string;
+  issuedByName: string;
+  createdAtMillis: number;
+}
+
+export interface FinancialFreezeRecordDoc {
+  id: string;
+  freezeId: string;
+  targetUid: string;
+  targetAppId: string;
+  targetName: string;
+  targetAccountType: string;
+  ownerUid: string;
+  freezeMode: string;
+  amountMode: string;
+  assetType: string;
+  frozenCoinsAmount: number;
+  frozenRechargeCoinsAmount: number;
+  frozenDiamondsAmount: number;
+  frozenWithdrawalDiamondsAmount: number;
+  status: string;
+  reason: string;
+  investigationCategory: string;
+  investigationCaseId: string;
+  relatedTransactionId: string;
+  unfreezeReason: string;
+  unfrozenAtMillis: number;
+  createdAtMillis: number;
+}
+
+export interface FinancialInvestigationCaseDoc {
+  id: string;
+  caseId: string;
+  targetUid: string;
+  targetAppId: string;
+  targetName: string;
+  targetAccountType: string;
+  ownerUid: string;
+  category: string;
+  status: string;
+  restrictionStatus: string;
+  reason: string;
+  internalNotes: string;
+  relatedTransactionId: string;
+  privateEvidenceUrls: string[];
+  humanReviewRequired: boolean;
+  createdAtMillis: number;
+  updatedAtMillis: number;
+}
+
+export interface FinancialRecoveryRecordDoc {
+  id: string;
+  recoveryId: string;
+  ownerUid: string;
+  sourceUid: string;
+  sourceAppId: string;
+  sourceName: string;
+  originalTransactionId: string;
+  assetType: "COINS" | "DIAMONDS";
+  originalAmount: number;
+  recoveredAmount: number;
+  unrecoverableAmount: number;
+  transferredAmount: number;
+  partialRecovery: boolean;
+  status: string;
+  reason: string;
+  idempotencyKey: string;
+  createdAtMillis: number;
+}
+
+export interface FinancialRecoveryPoolDoc {
+  id: string;
+  assetType: "COINS" | "DIAMONDS";
+  availableBalance: number;
+  totalRecovered: number;
+  totalTransferred: number;
+  updatedAtMillis: number;
+}
+
+export interface SuspiciousTransactionAlertDoc {
+  id: string;
+  alertId: string;
+  txId: string;
+  targetUid: string;
+  targetAppId: string;
+  targetName: string;
+  alertType: string;
+  investigationCategory: string;
+  severity: "low" | "medium" | "high";
+  assetType: "COINS" | "DIAMONDS";
+  amount: number;
+  summary: string;
+  reviewStatus: string;
+  humanReviewRequired: boolean;
+  createdAtMillis: number;
+}
+
+export interface OwnerFinancialAuditLogDoc {
+  id: string;
+  actionId: string;
+  ownerUid: string;
+  targetUid: string;
+  targetAppId: string;
+  actionType: string;
+  assetType: string;
+  amount: number;
+  previousStatus: string;
+  newStatus: string;
+  reason: string;
+  relatedTransactionId: string;
+  idempotencyKey: string;
+  createdAtMillis: number;
+}
+
+export interface OwnerResolvedAccountResult {
+  uid: string;
+  appId: string;
+  displayName: string;
+  avatarUri: string;
+  accountType: string;
+  accountStatus: string;
+  matchedBy: string;
+  wallet: {
+    availableCoins: number;
+    tradableCoins: number;
+    sellerInventoryCoins: number;
+    frozenCoins: number;
+    frozenRechargeCoins: number;
+    availableDiamonds: number;
+    pendingWithdrawalDiamonds: number;
+    frozenDiamonds: number;
+    frozenWithdrawalDiamonds: number;
+  };
+  restriction: {
+    financialFreezeActive: boolean;
+    financialFreezeMode: string;
+    coinFreezeActive: boolean;
+    diamondFreezeActive: boolean;
+    completeFinancialFreeze: boolean;
+    financialFreezeReason: string;
+  };
+  recentTransactions: Array<Record<string, unknown>>;
+}
+
+

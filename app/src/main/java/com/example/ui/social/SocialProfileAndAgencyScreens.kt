@@ -15,12 +15,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +44,7 @@ import com.example.data.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.viewmodel.SocialEconomyViewModel
+import kotlinx.coroutines.delay
 
 @Composable
 fun ProfilePhotoCropPreviewDialog(
@@ -131,208 +137,271 @@ fun SocialNetworkHubScreen(
     val context = LocalContext.current
     val publicProfiles by socialVm.publicProfiles.collectAsState()
     val follows by socialVm.follows.collectAsState()
-    val friendRequests by socialVm.friendRequests.collectAsState()
     val friendships by socialVm.friendships.collectAsState()
 
-    var selectedTab by remember { mutableIntStateOf(initialTab) }
+    // Map cleanly to 0 = Friends, 1 = Follow (Following), 2 = Followers
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
     var searchQuery by remember { mutableStateOf("") }
     var inspectProfile by remember { mutableStateOf<PublicProfile?>(null) }
 
-    val followingSet = remember(follows) {
+    val followingSet = remember(follows, myProfile.userId) {
         follows.filter { it.followerUid == myProfile.userId }.map { it.targetUid }.toSet()
     }
-    val followerSet = remember(follows) {
+    val followerSet = remember(follows, myProfile.userId) {
         follows.filter { it.targetUid == myProfile.userId }.map { it.followerUid }.toSet()
     }
-    val friendSet = remember(friendships) {
-        friendships.filter { myProfile.userId in it.userUids }
+    // Mutual Follow Rule: anyone where BOTH follow each other OR explicit friendship exists is automatically in Friends!
+    val mutualFriendSet = remember(friendships, followingSet, followerSet, myProfile.userId) {
+        val explicit = friendships.filter { myProfile.userId in it.userUids }
             .mapNotNull { f -> f.userUids.firstOrNull { it != myProfile.userId } }
             .toSet()
-    }
-    val incomingRequests = remember(friendRequests) {
-        friendRequests.filter { it.toUid == myProfile.userId && it.status == "pending" }
-    }
-    val outgoingPendingUids = remember(friendRequests) {
-        friendRequests.filter { it.fromUid == myProfile.userId && it.status == "pending" }.map { it.toUid }.toSet()
+        explicit + followingSet.intersect(followerSet)
     }
 
-    val tabs = listOf(
-        "Discover",
-        "Friends (${friendSet.size})",
-        "Followers (${followerSet.size})",
-        "Following (${followingSet.size})",
-        "Requests (${incomingRequests.size})"
-    )
+    val profilesByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
 
-    val filteredUsers = remember(publicProfiles, selectedTab, searchQuery, friendSet, followerSet, followingSet) {
+    // Ensure every uid in follows/friends renders even if their publicProfile isn't in the first page yet
+    fun buildListForUids(uids: Set<String>): List<PublicProfile> {
+        return uids.mapNotNull { uid ->
+            if (uid == myProfile.userId) return@mapNotNull null
+            profilesByUid[uid] ?: run {
+                val edge = follows.firstOrNull { it.followerUid == uid || it.targetUid == uid }
+                val fallbackName = when {
+                    edge?.followerUid == uid -> edge.followerName
+                    edge?.targetUid == uid -> edge.targetName
+                    else -> "Lala User"
+                }
+                PublicProfile(userId = uid, displayName = fallbackName.ifBlank { "Lala User" })
+            }
+        }
+    }
+
+    var remoteSearchedUsers by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
+    var isSearchingGlobal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(searchQuery) {
+        val q = searchQuery.trim()
+        if (q.length < 2) {
+            remoteSearchedUsers = emptyList()
+            isSearchingGlobal = false
+            return@LaunchedEffect
+        }
+        isSearchingGlobal = true
+        delay(180L)
+        GlobalUserSearchStore.searchUsersPaginated(
+            context = context,
+            query = q,
+            pageSize = 15
+        ).onSuccess { page ->
+            remoteSearchedUsers = page.users.filter { it.userId != myProfile.userId }
+        }.onFailure {
+            remoteSearchedUsers = emptyList()
+        }
+        isSearchingGlobal = false
+    }
+
+    val filteredUsers = remember(
+        publicProfiles,
+        remoteSearchedUsers,
+        selectedTab,
+        searchQuery,
+        mutualFriendSet,
+        followerSet,
+        followingSet
+    ) {
         val base = when (selectedTab) {
-            1 -> publicProfiles.filter { it.userId in friendSet }
-            2 -> publicProfiles.filter { it.userId in followerSet }
-            3 -> publicProfiles.filter { it.userId in followingSet }
-            else -> publicProfiles.filter { it.userId != myProfile.userId }
+            0 -> buildListForUids(mutualFriendSet)
+            1 -> buildListForUids(followingSet)
+            else -> buildListForUids(followerSet)
         }
-        val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) base else base.filter {
-            it.displayName.lowercase().contains(q) ||
-                it.lalaId.lowercase().contains(q) ||
-                (it.agencyName?.lowercase()?.contains(q) == true)
+        val q = searchQuery.trim()
+        if (q.isBlank()) base
+        else {
+            val combined = (remoteSearchedUsers + base).distinctBy { it.userId }
+            GlobalUserSearchStore.rankPublicProfilesByQuery(combined, q)
         }
     }
 
-    Scaffold(
-        containerColor = MidnightObsidian,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Social Network & Friends", color = OnDarkPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text("${publicProfiles.size} members • Real-time presence", color = OnDarkMuted, fontSize = 12.sp)
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("social_hub_back_btn")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = OnDarkPrimary)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DeepVioletSurface)
-            )
-        }
-    ) { padding ->
+    val tabTitles = listOf("Friends", "Follow", "Followers")
+    val inkPrimary = Color(0xFF161822)
+    val inkMuted = Color(0xFF8C909E)
+    val accentPurple = Color(0xFF8B3CF8)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("social_hub_screen"),
+        color = Color.White
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .statusBarsPadding()
         ) {
-            ScrollableTabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = DeepVioletSurface,
-                contentColor = ChampagneGold,
-                edgePadding = 12.dp
+            // Top Bar matching Refs 2–4: < Back + Friends | Follow | Followers with purple indicator
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                tabs.forEachIndexed { idx, label ->
-                    Tab(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        text = {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("social_hub_back_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = "Back",
+                        tint = inkPrimary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 28.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    tabTitles.forEachIndexed { idx, title ->
+                        val active = selectedTab == idx
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { selectedTab = idx }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("social_tab_${title.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
-                                label,
-                                color = if (selectedTab == idx) ChampagneGold else OnDarkSecondary,
-                                fontWeight = if (selectedTab == idx) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 13.sp
+                                text = title,
+                                color = if (active) inkPrimary else inkMuted,
+                                fontSize = if (active) 19.sp else 16.sp,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(18.dp)
+                                    .height(3.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (active) accentPurple else Color.Transparent)
                             )
                         }
-                    )
+                    }
                 }
             }
 
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search by username, ID, or agency...", color = OnDarkMuted) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ElectricViolet) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = RoyalViolet,
-                    unfocusedBorderColor = VelvetOutlineDark,
-                    focusedTextColor = OnDarkPrimary,
-                    unfocusedTextColor = OnDarkPrimary,
-                    focusedContainerColor = VelvetCardDark,
-                    unfocusedContainerColor = VelvetCardDark
-                ),
+            // Compact Pill Search Bar (by username or Lala ID)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color(0xFFF3F4F7),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
-                    .testTag("social_search_input")
-            )
-
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .height(38.dp)
             ) {
-                if (selectedTab == 4) {
-                    if (incomingRequests.isEmpty()) {
-                        item {
-                            EmptySocialCard("No Pending Friend Requests", "When someone sends you a friend request, it will appear here in real time.")
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = Color(0xFF9EA2B0),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search by name or Lala ID",
+                                color = Color(0xFFA7ABB8),
+                                fontSize = 13.5.sp
+                            )
                         }
-                    } else {
-                        items(incomingRequests, key = { it.id }) { req ->
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = VelvetCardDark,
-                                border = BorderStroke(1.dp, VelvetOutlineDark)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(46.dp)
-                                            .clip(CircleShape)
-                                            .background(RoyalViolet),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(req.fromName.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold)
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(req.fromName, color = OnDarkPrimary, fontWeight = FontWeight.Bold)
-                                        Text("Wants to be your friend", color = OnDarkMuted, fontSize = 12.sp)
-                                    }
-                                    Button(
-                                        onClick = { socialVm.respondFriendRequest(req, true, myProfile.friendsCount) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldLive, contentColor = MidnightObsidian),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("accept_fr_${req.id}")
-                                    ) { Text("Accept", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                                    Spacer(Modifier.width(6.dp))
-                                    OutlinedButton(
-                                        onClick = { socialVm.respondFriendRequest(req, false, myProfile.friendsCount) },
-                                        border = BorderStroke(1.dp, RoseSpark),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                                    ) { Text("Decline", color = RoseSpark, fontSize = 12.sp) }
-                                }
-                            }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = inkPrimary, fontSize = 13.5.sp),
+                            cursorBrush = SolidColor(accentPurple),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("social_search_input")
+                        )
+                    }
+                    if (isSearchingGlobal) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = accentPurple
+                        )
+                    } else if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = inkMuted, modifier = Modifier.size(15.dp))
                         }
                     }
-                } else {
-                    if (filteredUsers.isEmpty()) {
-                        item {
-                            EmptySocialCard(
-                                "No Users Found",
-                                "Invite friends to sign in to Lala Live or broaden your search filter."
-                            )
-                        }
-                    } else {
-                        items(filteredUsers, key = { it.userId }) { user ->
-                            val isFollowing = user.userId in followingSet
-                            val isFriend = user.userId in friendSet
-                            val isPending = user.userId in outgoingPendingUids
-                            val mutualCount = socialVm.mutualFriendsWith(user.userId).size
+                }
+            }
 
-                            PublicUserSocialCard(
-                                user = user,
-                                isFollowing = isFollowing,
-                                isFriend = isFriend,
-                                isPendingRequest = isPending,
-                                mutualCount = mutualCount,
-                                onInspect = { inspectProfile = user },
-                                onToggleFollow = { socialVm.toggleFollow(myProfile, user) },
-                                onAddFriend = { socialVm.sendFriendRequest(myProfile, user) },
-                                onRemoveFriend = {
-                                    friendships.firstOrNull { myProfile.userId in it.userUids && user.userId in it.userUids }
-                                        ?.let { socialVm.removeFriend(it, myProfile.friendsCount) }
-                                },
-                                onChat = { onOpenChatWithUser(user) },
-                                onAudioCall = { onStartAudioCall(user) },
-                                onVideoCall = { onStartVideoCall(user) },
-                                onGift = { onSendGiftToUser(user) }
-                            )
-                        }
+            if (filteredUsers.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = when (selectedTab) {
+                                0 -> "No Mutual Friends Yet"
+                                1 -> "Not Following Anyone Yet"
+                                else -> "No Followers Yet"
+                            },
+                            color = inkPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = when (selectedTab) {
+                                0 -> "When you and another user follow each other, they automatically appear in Friends with ⇄."
+                                1 -> "Follow creators from Live, Party, or Moments to see them here."
+                                else -> "Users who follow you will appear here. Tap + to follow them back and become Friends!"
+                            },
+                            color = inkMuted,
+                            fontSize = 13.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 6.dp)
+                ) {
+                    items(filteredUsers, key = { it.userId }) { user ->
+                        val isFollowing = user.userId in followingSet
+                        val isMutual = user.userId in mutualFriendSet
+                        SocialCleanUserRow(
+                            user = user,
+                            isFollowing = isFollowing,
+                            isMutualFriend = isMutual,
+                            onRowClick = {
+                                socialVm.recordProfileVisit(myProfile, user.userId)
+                                inspectProfile = user
+                            },
+                            onActionClick = {
+                                socialVm.toggleFollow(myProfile, user)
+                            }
+                        )
                     }
                 }
             }
@@ -344,7 +413,7 @@ fun SocialNetworkHubScreen(
             user = target,
             mutualFriends = socialVm.mutualFriendsWith(target.userId),
             isFollowing = target.userId in followingSet,
-            isFriend = target.userId in friendSet,
+            isFriend = target.userId in mutualFriendSet,
             onDismiss = { inspectProfile = null },
             onToggleFollow = { socialVm.toggleFollow(myProfile, target) },
             onChat = {
@@ -382,6 +451,145 @@ fun SocialNetworkHubScreen(
                 onReportUser(target)
             }
         )
+    }
+}
+
+@Composable
+private fun SocialCleanUserRow(
+    user: PublicProfile,
+    isFollowing: Boolean,
+    isMutualFriend: Boolean,
+    onRowClick: () -> Unit,
+    onActionClick: () -> Unit
+) {
+    val inkPrimary = Color(0xFF161822)
+    val inkMuted = Color(0xFF8C909E)
+    val level = user.userLevel.coerceIn(1, 100)
+    val levelColor = when {
+        level >= 45 -> Color(0xFF9333EA)
+        level >= 25 -> Color(0xFFFF9F1C)
+        level >= 10 -> Color(0xFF4CC9D6)
+        else -> Color(0xFF7AD46A)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onRowClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp)
+            .testTag("social_user_row_${user.userId}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box {
+            FramedUserAvatar(
+                avatarUri = user.avatarUri,
+                displayName = user.displayName.ifBlank { "Lala User" },
+                frameId = user.equippedFrameId,
+                frameAssetUrl = user.equippedFrameUrl,
+                frameScale = user.equippedFrameScale,
+                size = 54.dp,
+                userLevel = level,
+                vipTier = user.vipTier
+            )
+            if (user.online) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(13.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF22C55E))
+                        .border(2.dp, Color.White, CircleShape)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = user.displayName.ifBlank { "Lala Creator" },
+                    color = inkPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+
+                // Level Pill matching Refs 2–4
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = levelColor
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(10.dp)
+                        )
+                        Text(
+                            text = "$level",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = user.bio?.takeIf { it.isNotBlank() } ?: "This user hasn't written anything. Encourage them!",
+                color = inkMuted,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(modifier = Modifier.width(10.dp))
+
+        // Right Circle Button matching Refs 2–4:
+        // Mutual Follow -> light gray circle with ⇄ (SwapHoriz)
+        // One-way Following -> light gray circle with ✓ (Check)
+        // Follower not followed back -> lavender circle with + (Add)
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(
+                    if (!isFollowing) Color(0xFFF3E8FF) else Color(0xFFF1F2F6)
+                )
+                .clickable(onClick = onActionClick)
+                .testTag("social_follow_action_${user.userId}"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = when {
+                    isMutualFriend -> Icons.Rounded.SwapHoriz
+                    isFollowing -> Icons.Default.Check
+                    else -> Icons.Default.Add
+                },
+                contentDescription = when {
+                    isMutualFriend -> "Mutual Friends"
+                    isFollowing -> "Following"
+                    else -> "Follow Back"
+                },
+                tint = if (!isFollowing) Color(0xFF8B3CF8) else Color(0xFF9EA2B0),
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 

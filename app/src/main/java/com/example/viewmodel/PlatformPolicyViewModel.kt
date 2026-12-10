@@ -93,13 +93,38 @@ class PlatformPolicyViewModel(
         }
     }
 
+    fun saveBoundWithdrawalAccount(
+        countryName: String,
+        methodId: String,
+        methodName: String,
+        accountAddress: String,
+        holderName: String
+    ) {
+        viewModelScope.launch {
+            repo.saveBoundWithdrawalAccount(
+                uid = uid,
+                countryName = countryName,
+                methodId = methodId,
+                methodName = methodName,
+                accountAddress = accountAddress,
+                holderName = holderName
+            ).onSuccess {
+                _message.tryEmit("Withdrawal account bound: $methodName")
+            }.onFailure { err ->
+                _message.tryEmit(err.message ?: "Failed to bind withdrawal account.")
+            }
+        }
+    }
+
     fun submitPolicyWithdrawal(
         userName: String,
         gemsAmount: Long,
         paymentMethodId: String,
         currencyCode: String,
         accountDetails: String,
-        roleType: String
+        roleType: String,
+        countryCode: String = "",
+        countryName: String = ""
     ) {
         viewModelScope.launch {
             repo.submitPolicyWithdrawal(
@@ -110,10 +135,12 @@ class PlatformPolicyViewModel(
                 currencyCode = currencyCode,
                 accountDetails = accountDetails,
                 roleType = roleType,
-                policy = activePolicy.value
+                policy = activePolicy.value,
+                countryCode = countryCode,
+                countryName = countryName
             ).onSuccess { quote ->
                 _message.tryEmit(
-                    "Withdrawal submitted: ${quote.gemsAmount} Gems → Net ${"%.2f".format(quote.netLocalPayout)} ${quote.currencyCode} via ${quote.methodName}"
+                    "Withdrawal submitted: ${quote.gemsAmount} Gems → Arrived $${"%.2f".format(quote.netUsdPayout)} USD via ${quote.methodName}"
                 )
             }.onFailure { err ->
                 _message.tryEmit(err.message ?: "Withdrawal submission failed.")

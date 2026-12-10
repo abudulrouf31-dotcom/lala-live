@@ -27,8 +27,29 @@ class GoLiveReadinessGateTest {
     )
 
     @Test
-    fun blocksWhenProfileIsNull() {
-        val result = GoLiveReadinessGate.evaluate(profile = null, selectedCoverUri = null)
+    fun allowsNewlyRegisteredUserToGoLiveByDefault() {
+        val freshUser = baseProfile(
+            blueTickVerified = false,
+            faceVerificationStatus = "none",
+            avatarUri = null,
+            coverUri = null
+        )
+        val result = GoLiveReadinessGate.evaluate(profile = freshUser, selectedCoverUri = null)
+        assertTrue(result.canGoLive)
+        assertEquals(0, result.requiredCount)
+        assertTrue(result.missingRequirements.isEmpty())
+        assertNull(result.blockingMessage)
+    }
+
+    @Test
+    fun blocksWhenProfileIsNullAndAdminRequirementsEnabled() {
+        val result = GoLiveReadinessGate.evaluate(
+            profile = null,
+            selectedCoverUri = null,
+            requireFaceVerification = true,
+            requireProfileAndCover = true,
+            requireCoverPhoto = true
+        )
         assertFalse(result.canGoLive)
         assertEquals(0, result.completedCount)
         assertEquals(listOf("Face Verification", "Profile Photo", "Live Cover Photo"), result.missingRequirements)
@@ -43,7 +64,13 @@ class GoLiveReadinessGateTest {
             avatarUri = "https://example.com/avatar.jpg",
             coverUri = "https://example.com/cover.jpg"
         )
-        val result = GoLiveReadinessGate.evaluate(profile, selectedCoverUri = profile.coverUri)
+        val result = GoLiveReadinessGate.evaluate(
+            profile = profile,
+            selectedCoverUri = profile.coverUri,
+            requireFaceVerification = true,
+            requireProfileAndCover = true,
+            requireCoverPhoto = true
+        )
         assertFalse(result.canGoLive)
         assertFalse(result.hasFaceVerification)
         assertTrue(result.hasProfilePhoto)
@@ -60,7 +87,13 @@ class GoLiveReadinessGateTest {
             avatarUri = "   ",
             coverUri = "https://example.com/cover.jpg"
         )
-        val result = GoLiveReadinessGate.evaluate(profile, selectedCoverUri = profile.coverUri)
+        val result = GoLiveReadinessGate.evaluate(
+            profile = profile,
+            selectedCoverUri = profile.coverUri,
+            requireFaceVerification = true,
+            requireProfileAndCover = true,
+            requireCoverPhoto = true
+        )
         assertFalse(result.canGoLive)
         assertTrue(result.hasFaceVerification)
         assertFalse(result.hasProfilePhoto)
@@ -76,7 +109,13 @@ class GoLiveReadinessGateTest {
             avatarUri = "https://example.com/avatar.jpg",
             coverUri = null
         )
-        val result = GoLiveReadinessGate.evaluate(profile, selectedCoverUri = "")
+        val result = GoLiveReadinessGate.evaluate(
+            profile = profile,
+            selectedCoverUri = "",
+            requireFaceVerification = true,
+            requireProfileAndCover = true,
+            requireCoverPhoto = true
+        )
         assertFalse(result.canGoLive)
         assertTrue(result.hasFaceVerification)
         assertTrue(result.hasProfilePhoto)
@@ -94,7 +133,10 @@ class GoLiveReadinessGateTest {
         )
         val result = GoLiveReadinessGate.evaluate(
             profile = profile,
-            selectedCoverUri = "https://example.com/live_cover.jpg"
+            selectedCoverUri = "https://example.com/live_cover.jpg",
+            requireFaceVerification = true,
+            requireProfileAndCover = true,
+            requireCoverPhoto = true
         )
         assertTrue(result.canGoLive)
         assertEquals(3, result.completedCount)

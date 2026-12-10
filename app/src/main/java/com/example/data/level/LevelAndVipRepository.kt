@@ -70,7 +70,17 @@ class LevelAndVipRepository(context: Context) {
                     snap.toObject(LevelConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 } else null
                 if (parsed != null) {
-                    val safe = parsed.copy(thresholds = LevelProgressionEngine.safeThresholds(parsed.thresholds))
+                    val safeWealth = LevelProgressionEngine.safeWealthThresholds(
+                        if (parsed.wealthThresholds.size >= 10) parsed.wealthThresholds else parsed.thresholds
+                    )
+                    val safeCharm = LevelProgressionEngine.safeCharmThresholds(parsed.charmThresholds)
+                    val safe = parsed.copy(
+                        thresholds = safeWealth,
+                        wealthThresholds = safeWealth,
+                        charmThresholds = safeCharm,
+                        vehicleLv31MinLevel = parsed.vehicleLv31MinLevel.coerceIn(1, MAX_CONFIGURABLE_LEVEL),
+                        vehicleLv54MinLevel = parsed.vehicleLv54MinLevel.coerceIn(1, MAX_CONFIGURABLE_LEVEL)
+                    )
                     trySend(safe)
                 } else {
                     trySend(LevelConfig())
@@ -102,19 +112,32 @@ class LevelAndVipRepository(context: Context) {
         draft: LevelConfig,
         changeNote: String
     ): Result<LevelConfig> {
-        val validated = LevelProgressionEngine.validateThresholds(draft.thresholds)
+        val wealthInput = if (draft.wealthThresholds.size >= 10) draft.wealthThresholds else draft.thresholds
+        val validatedWealth = LevelProgressionEngine.validateDynamicThresholds(wealthInput)
             .getOrElse { return Result.failure(it) }
+        val validatedCharm = LevelProgressionEngine.validateDynamicThresholds(
+            if (draft.charmThresholds.size >= 10) draft.charmThresholds else LevelProgressionEngine.defaultCharmThresholds()
+        ).getOrElse { return Result.failure(it) }
+        val lv31 = draft.vehicleLv31MinLevel.coerceIn(1, MAX_CONFIGURABLE_LEVEL)
+        val lv54 = draft.vehicleLv54MinLevel.coerceIn(1, MAX_CONFIGURABLE_LEVEL)
+
         val path = "levelConfigs/current"
         return safeCall(OperationType.WRITE, path) {
             val currentSnap = db.collection("levelConfigs").document("current").get().await()
             val currentVersion = (currentSnap.getLong("version") ?: 0L).toInt()
             val nextVersion = currentVersion + 1
-            val note = changeNote.trim().take(200).ifBlank { "CEO updated Level 1–100 configuration (v$nextVersion)" }
+            val note = changeNote.trim().take(200).ifBlank {
+                "CEO updated Wealth (Lv.${validatedWealth.lastIndex}) & Charm (Lv.${validatedCharm.lastIndex}) config (v$nextVersion)"
+            }
 
             val payload = mapOf(
                 "version" to nextVersion,
                 "curveMultiplier" to draft.curveMultiplier.coerceAtLeast(1L),
-                "thresholds" to validated,
+                "thresholds" to validatedWealth,
+                "wealthThresholds" to validatedWealth,
+                "charmThresholds" to validatedCharm,
+                "vehicleLv31MinLevel" to lv31,
+                "vehicleLv54MinLevel" to lv54,
                 "levelRewardsEnabled" to draft.levelRewardsEnabled,
                 "levelRewardNotes" to draft.levelRewardNotes,
                 "customBadgeUrls" to draft.customBadgeUrls,
@@ -130,7 +153,11 @@ class LevelAndVipRepository(context: Context) {
                 mapOf(
                     "version" to nextVersion,
                     "curveMultiplier" to draft.curveMultiplier.coerceAtLeast(1L),
-                    "thresholds" to validated,
+                    "thresholds" to validatedWealth,
+                    "wealthThresholds" to validatedWealth,
+                    "charmThresholds" to validatedCharm,
+                    "vehicleLv31MinLevel" to lv31,
+                    "vehicleLv54MinLevel" to lv54,
                     "levelRewardsEnabled" to draft.levelRewardsEnabled,
                     "levelRewardNotes" to draft.levelRewardNotes,
                     "customBadgeUrls" to draft.customBadgeUrls,
@@ -147,9 +174,9 @@ class LevelAndVipRepository(context: Context) {
                         "actorUid" to actorUid,
                         "actorName" to actorName.take(60),
                         "actorRole" to "ceo",
-                        "action" to "level_config_publish",
+                        "actionType" to "level_config_publish",
                         "targetId" to "v$nextVersion",
-                        "details" to note,
+                        "summary" to note.take(280),
                         "createdAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -157,7 +184,11 @@ class LevelAndVipRepository(context: Context) {
 
             draft.copy(
                 version = nextVersion,
-                thresholds = validated,
+                thresholds = validatedWealth,
+                wealthThresholds = validatedWealth,
+                charmThresholds = validatedCharm,
+                vehicleLv31MinLevel = lv31,
+                vehicleLv54MinLevel = lv54,
                 updatedByUid = actorUid,
                 updatedByName = actorName,
                 changeNote = note
@@ -174,6 +205,10 @@ class LevelAndVipRepository(context: Context) {
             version = target.version,
             curveMultiplier = target.curveMultiplier,
             thresholds = target.thresholds,
+            wealthThresholds = target.wealthThresholds.ifEmpty { target.thresholds },
+            charmThresholds = target.charmThresholds.ifEmpty { LevelProgressionEngine.defaultCharmThresholds() },
+            vehicleLv31MinLevel = target.vehicleLv31MinLevel,
+            vehicleLv54MinLevel = target.vehicleLv54MinLevel,
             levelRewardsEnabled = target.levelRewardsEnabled,
             levelRewardNotes = target.levelRewardNotes,
             customBadgeUrls = target.customBadgeUrls
@@ -411,6 +446,23 @@ class LevelAndVipRepository(context: Context) {
                 ).await()
             }
 
+            // Persist VIP activation/renewal notification into user's Notification History
+            runCatching {
+                db.collection("users").document(myUid)
+                    .collection("notifications").document("vip_${txId}")
+                    .set(
+                        mapOf(
+                            "userId" to myUid,
+                            "category" to "vip_notification",
+                            "title" to "${resultMembership.tierName} Activated".take(120),
+                            "body" to "Your ${resultMembership.tierName} membership is now active for ${tierConfig.durationDays} days. Enjoy VIP privileges across LALA LIVE!",
+                            "verifiedOfficial" to true,
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+            }
+
             resultMembership
         }
     }
@@ -477,6 +529,25 @@ class LevelAndVipRepository(context: Context) {
                     ),
                     SetOptions.merge()
                 ).await()
+            }
+            runCatching {
+                db.collection("users").document(targetUid)
+                    .collection("notifications").document("vip_${histId}")
+                    .set(
+                        mapOf(
+                            "userId" to targetUid,
+                            "category" to "vip_notification",
+                            "title" to if (clampedTier == 0) "VIP Membership Updated" else "$tierName Granted",
+                            "body" to if (clampedTier == 0) {
+                                "Your VIP membership status was updated by LALA LIVE administration."
+                            } else {
+                                "Congratulations! You received $tierName for $durationDays days from LALA LIVE."
+                            },
+                            "verifiedOfficial" to true,
+                            "read" to false,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
             }
         }
     }

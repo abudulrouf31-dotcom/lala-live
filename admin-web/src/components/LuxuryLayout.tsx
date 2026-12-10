@@ -15,6 +15,8 @@ import {
   FileBarChart2,
   LogOut,
   Menu,
+  Trophy,
+  Dices,
   X,
 } from "lucide-react";
 import type { AdminAuthState } from "../hooks/useAdminAuth";
@@ -30,15 +32,16 @@ interface NavItem {
 
 export const ADMIN_NAV_ITEMS: NavItem[] = [
   { key: "dashboard", label: "CEO Dashboard", group: "Executive", icon: <LayoutDashboard className="h-4 w-4" /> },
+  { key: "owner_financial_security", label: "Owner Financial Security", group: "Executive", icon: <ShieldCheck className="h-4 w-4" /> },
   { key: "policy_center", label: "CEO Policy Center (18)", group: "Executive", icon: <Crown className="h-4 w-4" /> },
+  { key: "levels", label: "Levels (Wealth & Charm)", group: "Economy", icon: <Trophy className="h-4 w-4" /> },
   { key: "users", label: "User ID Search & Roles", group: "Executive", icon: <Users className="h-4 w-4" />, perm: "permUserManagement" },
   { key: "coins", label: "Coins, Sellers & Recharges", group: "Economy", icon: <Coins className="h-4 w-4" />, perm: "permCoinManagement" },
   { key: "withdrawals", label: "Withdrawals & Earnings", group: "Economy", icon: <Wallet className="h-4 w-4" />, perm: "permWithdrawalManagement" },
-  { key: "commissions", label: "Monthly Commissions", group: "Economy", icon: <Percent className="h-4 w-4" />, perm: "permCommissionManagement" },
-  { key: "hosts_agencies", label: "Hosts & Agencies", group: "Operations", icon: <Building2 className="h-4 w-4" />, perm: "permHostAgencyManagement" },
-  { key: "agents_v1_v2", label: "Agent V1 & V2 Control", group: "Operations", icon: <ShieldCheck className="h-4 w-4" />, perm: "permAgentManagement" },
+  { key: "hosts_agencies", label: "Agency Center Control", group: "Operations", icon: <Building2 className="h-4 w-4" />, perm: "permHostAgencyManagement" },
   { key: "face_verification", label: "Face ID & Blue Tick", group: "Trust & Safety", icon: <ScanFace className="h-4 w-4" />, perm: "permFaceVerification" },
   { key: "virtual_store", label: "Gifts, Frames & Store", group: "Content", icon: <Sparkles className="h-4 w-4" />, perm: "permVirtualStoreManagement" },
+  { key: "fruit_roller", label: "Fruit Roller Game", group: "Economy", icon: <Dices className="h-4 w-4" />, perm: "permCoinManagement" },
   { key: "banners_broadcast", label: "Banners, Rooms & Broadcast", group: "Content", icon: <Megaphone className="h-4 w-4" />, perm: "permBannerManagement" },
   { key: "permissions_settings", label: "Admin RBAC & Settings", group: "Governance", icon: <SlidersHorizontal className="h-4 w-4" /> },
   { key: "reports_audit", label: "Reports & Audit History", group: "Governance", icon: <FileBarChart2 className="h-4 w-4" />, perm: "permAuditLogs" },
@@ -58,7 +61,12 @@ export function LuxuryLayout({
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const visibleNav = ADMIN_NAV_ITEMS.filter((item) => {
-    if (item.key === "permissions_settings" || item.key === "policy_center") return auth.isCeo;
+    if (
+      item.key === "owner_financial_security" ||
+      item.key === "permissions_settings" ||
+      item.key === "policy_center" ||
+      item.key === "levels"
+    ) return auth.isCeo;
     return auth.hasPermission(item.perm);
   });
 

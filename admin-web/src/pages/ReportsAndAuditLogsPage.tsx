@@ -1,17 +1,24 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  ArrowUpRight,
   Building2,
+  Calendar,
   CheckCircle2,
+  Coins,
   Copy,
   Download,
   Eye,
   FileBarChart2,
+  Filter,
   Flag,
+  Gift,
   Pause,
+  Percent,
   Play,
   Radio,
   RefreshCw,
+  RotateCcw,
   ScrollText,
   ShieldAlert,
   UserCog,
@@ -44,9 +51,45 @@ import {
   selectCls,
 } from "../components/UiPrimitives";
 
+import {
+  type ActivityTypeKey,
+  type ResolvedActivityType,
+  classifyActivityType,
+  matchesActivityType,
+  matchesDateRange,
+  parseDateRangeBounds,
+  toLocalDateInputValue,
+} from "../lib/auditLogFilters";
+
 type AuditTabKey = "all_live" | "managers" | "agencies" | "reports";
-type TimeWindowKey = "all" | "1h" | "24h" | "7d";
+type TimeWindowKey = "all" | "1h" | "24h" | "7d" | "30d" | "custom";
 type RoleFilterKey = "all" | "ceo" | "manager_admin" | "agency_agent" | "coin_seller";
+
+const ACTIVITY_TYPE_META: Record<
+  Exclude<ActivityTypeKey, "all">,
+  { label: string; badgeCls: string; activePillCls: string }
+> = {
+  recharge: {
+    label: "Recharge",
+    badgeCls: "border-sky-500/35 bg-sky-500/12 text-sky-300",
+    activePillCls: "border-sky-400/70 bg-sky-500/20 text-sky-200",
+  },
+  withdrawal: {
+    label: "Withdrawal",
+    badgeCls: "border-rose-500/35 bg-rose-500/12 text-rose-300",
+    activePillCls: "border-rose-400/70 bg-rose-500/20 text-rose-200",
+  },
+  commission: {
+    label: "Commission",
+    badgeCls: "border-emerald-500/35 bg-emerald-500/12 text-emerald-300",
+    activePillCls: "border-emerald-400/70 bg-emerald-500/20 text-emerald-200",
+  },
+  gift: {
+    label: "Gift",
+    badgeCls: "border-[#F5C451]/45 bg-[#F5C451]/15 text-[#FFE6A3]",
+    activePillCls: "border-[#F5C451]/80 bg-[#F5C451]/22 text-[#FFE6A3]",
+  },
+};
 
 const SOURCE_LABELS: Record<AuditLogSource, string> = {
   admin_audit_logs: "Admin Audit Logs",
@@ -113,7 +156,10 @@ export function ReportsAndAuditLogsPage() {
 
   const [sourceFilter, setSourceFilter] = useState<string>("all");
   const [roleFilter, setRoleFilter] = useState<RoleFilterKey>("all");
+  const [activityType, setActivityType] = useState<ActivityTypeKey>("all");
   const [timeWindow, setTimeWindow] = useState<TimeWindowKey>("all");
+  const [startDate, setStartDate] = useState<string>("");
+  const [endDate, setEndDate] = useState<string>("");
   const [financialOnly, setFinancialOnly] = useState(false);
   const [search, setSearch] = useState("");
   const [selectedLog, setSelectedLog] = useState<UnifiedAuditLogRecord | null>(null);
@@ -195,16 +241,85 @@ export function ReportsAndAuditLogsPage() {
   const openReportsCount = useMemo(() => reports.filter((r) => r.status === "open").length, [reports]);
   const financialCount = useMemo(() => logs.filter((l) => l.financialOperation).length, [logs]);
 
+  const dateBounds = useMemo(() => parseDateRangeBounds(startDate, endDate), [startDate, endDate]);
+
+  const applyTimePreset = (next: TimeWindowKey) => {
+    setTimeWindow(next);
+    if (next === "custom") return;
+    if (next === "all" || next === "1h" || next === "24h") {
+      setStartDate("");
+      setEndDate("");
+      return;
+    }
+    const today = new Date();
+    const start = new Date(today);
+    const daysBack = next === "7d" ? 6 : 29;
+    start.setDate(today.getDate() - daysBack);
+    setStartDate(toLocalDateInputValue(start));
+    setEndDate(toLocalDateInputValue(today));
+  };
+
+  const applyTodayDateRange = () => {
+    const todayStr = toLocalDateInputValue(new Date());
+    setStartDate(todayStr);
+    setEndDate(todayStr);
+    setTimeWindow("custom");
+  };
+
+  const hasActiveFilters =
+    sourceFilter !== "all" ||
+    roleFilter !== "all" ||
+    activityType !== "all" ||
+    timeWindow !== "all" ||
+    startDate !== "" ||
+    endDate !== "" ||
+    financialOnly ||
+    search.trim() !== "";
+
+  const clearAllFilters = () => {
+    setSourceFilter("all");
+    setRoleFilter("all");
+    setActivityType("all");
+    setTimeWindow("all");
+    setStartDate("");
+    setEndDate("");
+    setFinancialOnly(false);
+    setSearch("");
+  };
+
+  // Activity-type counts scoped to the current tab so pills reflect relevant volume immediately
+  const activityCounts = useMemo(() => {
+    const counts: Record<ActivityTypeKey, number> = {
+      all: 0,
+      recharge: 0,
+      withdrawal: 0,
+      commission: 0,
+      gift: 0,
+    };
+    logs.forEach((l) => {
+      if (tab === "managers" && !isManagerModification(l)) return;
+      if (tab === "agencies" && !isAgencyModification(l)) return;
+      counts.all += 1;
+      const classified = classifyActivityType(l);
+      if (classified !== "other") {
+        counts[classified] += 1;
+      }
+    });
+    return counts;
+  }, [logs, tab]);
+
   const filteredLogs = useMemo(() => {
     const now = Date.now();
-    const minTs =
+    const rollingMinTs =
       timeWindow === "1h"
         ? now - 60 * 60 * 1000
         : timeWindow === "24h"
           ? now - 24 * 60 * 60 * 1000
-          : timeWindow === "7d"
+          : timeWindow === "7d" && !startDate && !endDate
             ? now - 7 * 24 * 60 * 60 * 1000
-            : 0;
+            : timeWindow === "30d" && !startDate && !endDate
+              ? now - 30 * 24 * 60 * 60 * 1000
+              : 0;
 
     const q = search.trim().toLowerCase();
 
@@ -213,8 +328,10 @@ export function ReportsAndAuditLogsPage() {
       if (tab === "agencies" && !isAgencyModification(l)) return false;
       if (sourceFilter !== "all" && l.source !== sourceFilter) return false;
       if (!matchesRoleFilter(l, roleFilter)) return false;
+      if (!matchesActivityType(l, activityType)) return false;
       if (financialOnly && !l.financialOperation) return false;
-      if (minTs > 0 && l.createdAtMillis > 0 && l.createdAtMillis < minTs) return false;
+      if (rollingMinTs > 0 && l.createdAtMillis > 0 && l.createdAtMillis < rollingMinTs) return false;
+      if (!matchesDateRange(l.createdAtMillis, dateBounds)) return false;
       if (!q) return true;
       return (
         l.summary.toLowerCase().includes(q) ||
@@ -230,7 +347,7 @@ export function ReportsAndAuditLogsPage() {
         (l.receiptRef || "").toLowerCase().includes(q)
       );
     });
-  }, [logs, tab, sourceFilter, roleFilter, financialOnly, timeWindow, search]);
+  }, [logs, tab, sourceFilter, roleFilter, activityType, financialOnly, timeWindow, startDate, endDate, dateBounds, search]);
 
   const filteredReports = useMemo(
     () => (reportFilter === "all" ? reports : reports.filter((r) => r.status === reportFilter)),
@@ -309,12 +426,13 @@ export function ReportsAndAuditLogsPage() {
           </button>
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const rangeTag = startDate || endDate ? `${startDate || "start"}_to_${endDate || "now"}` : timeWindow;
               exportRowsToCsv(
-                `lala_audit_${tab}_${Date.now()}.csv`,
+                `lala_audit_${tab}_${activityType}_${rangeTag}_${Date.now()}.csv`,
                 filteredLogs as unknown as Array<Record<string, unknown>>
-              )
-            }
+              );
+            }}
             disabled={filteredLogs.length === 0}
             className="gold-btn flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs disabled:opacity-45"
           >
@@ -403,47 +521,182 @@ export function ReportsAndAuditLogsPage() {
               </label>
             }
           >
-            {/* Filter Controls */}
-            <div className="mb-4 grid grid-cols-1 gap-3 md:grid-cols-12">
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search actor, agency ID, target UID, action, receipt, or before/after delta..."
-                className={`${inputCls} md:col-span-5`}
-              />
-              <select
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
-                className={`${selectCls} md:col-span-3`}
-              >
-                <option value="all">All 5 Audit Ledgers</option>
-                <option value="admin_audit_logs">admin_audit_logs</option>
-                <option value="auditLogs">auditLogs</option>
-                <option value="ceoAdminAuditLogs">ceoAdminAuditLogs</option>
-                <option value="commissionAuditLogs">commissionAuditLogs</option>
-                <option value="faceVerificationLogs">faceVerificationLogs</option>
-              </select>
-              <select
-                value={roleFilter}
-                onChange={(e) => setRoleFilter(e.target.value as RoleFilterKey)}
-                className={`${selectCls} md:col-span-2`}
-              >
-                <option value="all">All Roles</option>
-                <option value="ceo">CEO / Super</option>
-                <option value="manager_admin">Managers / Admins</option>
-                <option value="agency_agent">Agencies / Agents</option>
-                <option value="coin_seller">Coin Sellers</option>
-              </select>
-              <select
-                value={timeWindow}
-                onChange={(e) => setTimeWindow(e.target.value as TimeWindowKey)}
-                className={`${selectCls} md:col-span-2`}
-              >
-                <option value="all">All Time</option>
-                <option value="1h">Last 1 Hour</option>
-                <option value="24h">Last 24 Hours</option>
-                <option value="7d">Last 7 Days</option>
-              </select>
+            {/* Activity-Type Quick Filter Bar (Recharge, Withdrawal, Commission, Gift) */}
+            <div className="mb-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    <Filter className="h-3.5 w-3.5 text-[#F5C451]" /> Activity Type:
+                  </span>
+                  {(
+                    [
+                      { key: "all", label: "All Events", icon: Activity },
+                      { key: "recharge", label: "Recharge", icon: Coins },
+                      { key: "withdrawal", label: "Withdrawal", icon: ArrowUpRight },
+                      { key: "commission", label: "Commission", icon: Percent },
+                      { key: "gift", label: "Gift", icon: Gift },
+                    ] as const
+                  ).map(({ key, label, icon: IconComp }) => {
+                    const isActive = activityType === key;
+                    const activeClasses =
+                      key === "all"
+                        ? "border-[#F5C451]/70 bg-[#F5C451]/20 text-[#FFE6A3]"
+                        : ACTIVITY_TYPE_META[key].activePillCls;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setActivityType(key)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition ${
+                          isActive
+                            ? activeClasses
+                            : "border-white/10 bg-[#0C0A12] text-zinc-300 hover:border-white/25 hover:text-white"
+                        }`}
+                      >
+                        <IconComp className="h-3.5 w-3.5" />
+                        <span>{label}</span>
+                        <span className="rounded-full bg-black/35 px-1.5 py-0.5 font-mono-num text-[10px]">
+                          {activityCounts[key]}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={clearAllFilters}
+                    className="inline-flex items-center gap-1 rounded-lg border border-white/12 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-[#F5C451]/50 hover:text-[#FFE6A3]"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Reset Filters
+                  </button>
+                )}
+              </div>
+
+              {/* Search, Ledger Source, Role & Preset Row */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search actor, agency ID, target UID, action, receipt, or before/after delta..."
+                  className={`${inputCls} md:col-span-5`}
+                />
+                <select
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  className={`${selectCls} md:col-span-3`}
+                >
+                  <option value="all">All 5 Audit Ledgers</option>
+                  <option value="admin_audit_logs">admin_audit_logs</option>
+                  <option value="auditLogs">auditLogs</option>
+                  <option value="ceoAdminAuditLogs">ceoAdminAuditLogs</option>
+                  <option value="commissionAuditLogs">commissionAuditLogs</option>
+                  <option value="faceVerificationLogs">faceVerificationLogs</option>
+                </select>
+                <select
+                  value={roleFilter}
+                  onChange={(e) => setRoleFilter(e.target.value as RoleFilterKey)}
+                  className={`${selectCls} md:col-span-2`}
+                >
+                  <option value="all">All Roles</option>
+                  <option value="ceo">CEO / Super</option>
+                  <option value="manager_admin">Managers / Admins</option>
+                  <option value="agency_agent">Agencies / Agents</option>
+                  <option value="coin_seller">Coin Sellers</option>
+                </select>
+                <select
+                  value={timeWindow}
+                  onChange={(e) => applyTimePreset(e.target.value as TimeWindowKey)}
+                  className={`${selectCls} md:col-span-2`}
+                  aria-label="Time window preset"
+                >
+                  <option value="all">All Time</option>
+                  <option value="1h">Last 1 Hour</option>
+                  <option value="24h">Last 24 Hours</option>
+                  <option value="7d">Last 7 Days</option>
+                  <option value="30d">Last 30 Days</option>
+                  <option value="custom">Custom Date Range</option>
+                </select>
+              </div>
+
+              {/* Date-Range Picker Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#0B0912] px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    <Calendar className="h-3.5 w-3.5 text-[#F5C451]" /> Date Range:
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <span>From</span>
+                    <input
+                      type="date"
+                      value={startDate}
+                      max={endDate || undefined}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStartDate(val);
+                        setTimeWindow(val || endDate ? "custom" : "all");
+                      }}
+                      className="rounded-lg border border-white/15 bg-[#14101E] px-2.5 py-1.5 text-xs text-zinc-100 outline-none [color-scheme:dark] focus:border-[#F5C451]/70"
+                    />
+                  </label>
+                  <span className="text-xs text-zinc-500">→</span>
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-zinc-400">
+                    <span>To</span>
+                    <input
+                      type="date"
+                      value={endDate}
+                      min={startDate || undefined}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setEndDate(val);
+                        setTimeWindow(startDate || val ? "custom" : "all");
+                      }}
+                      className="rounded-lg border border-white/15 bg-[#14101E] px-2.5 py-1.5 text-xs text-zinc-100 outline-none [color-scheme:dark] focus:border-[#F5C451]/70"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={applyTodayDateRange}
+                    className="rounded-lg border border-white/12 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-zinc-300 transition hover:border-[#F5C451]/50 hover:text-[#FFE6A3]"
+                  >
+                    Today
+                  </button>
+                  {(startDate || endDate) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStartDate("");
+                        setEndDate("");
+                        if (timeWindow === "custom") setTimeWindow("all");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/10 px-2 py-1 text-[11px] text-zinc-400 hover:border-rose-400/40 hover:text-rose-300"
+                    >
+                      <X className="h-3 w-3" /> Clear Dates
+                    </button>
+                  )}
+                </div>
+
+                <div className="text-[11px] text-zinc-400">
+                  {dateBounds.isInverted ? (
+                    <span className="font-semibold text-rose-300">
+                      Start date must be on or before end date.
+                    </span>
+                  ) : (
+                    <span>
+                      Showing{" "}
+                      <span className="font-mono-num font-bold text-[#FFE6A3]">
+                        {formatNumber(filteredLogs.length)}
+                      </span>{" "}
+                      of{" "}
+                      <span className="font-mono-num font-semibold text-zinc-200">
+                        {formatNumber(activityCounts.all)}
+                      </span>{" "}
+                      events
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Real-Time Audit Table */}
@@ -464,6 +717,7 @@ export function ReportsAndAuditLogsPage() {
                     const rowKey = `${l.source}_${l.id}`;
                     const isSelected = selectedLog && `${selectedLog.source}_${selectedLog.id}` === rowKey;
                     const isNew = recentKeys.has(rowKey);
+                    const resolvedActivity: ResolvedActivityType = classifyActivityType(l);
                     return (
                       <tr
                         key={rowKey}
@@ -493,6 +747,13 @@ export function ReportsAndAuditLogsPage() {
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <StatusPill status={l.actionType} />
+                            {resolvedActivity !== "other" && (
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[9px] font-bold uppercase ${ACTIVITY_TYPE_META[resolvedActivity].badgeCls}`}
+                              >
+                                {ACTIVITY_TYPE_META[resolvedActivity].label}
+                              </span>
+                            )}
                             {l.financialOperation && (
                               <span className="rounded border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-300">
                                 Finance
@@ -589,6 +850,16 @@ export function ReportsAndAuditLogsPage() {
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusPill status={selectedLog.actionType} />
                   <StatusPill status={selectedLog.actorRole} />
+                  {(() => {
+                    const act = classifyActivityType(selectedLog);
+                    return act !== "other" ? (
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase ${ACTIVITY_TYPE_META[act].badgeCls}`}
+                      >
+                        {ACTIVITY_TYPE_META[act].label}
+                      </span>
+                    ) : null;
+                  })()}
                   {selectedLog.financialOperation && <StatusPill status="financial" />}
                 </div>
 

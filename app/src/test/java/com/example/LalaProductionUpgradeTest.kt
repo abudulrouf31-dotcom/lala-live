@@ -136,6 +136,49 @@ class LalaProductionUpgradeTest {
     }
 
     @Test
+    fun serverTimestampAbandonedRoomExpiresAfter90sAndAudioPartyRecognized() {
+        val now = 1_700_000_500_000L
+        val abandonedServerRoom = LiveRoom(
+            id = "r_abandoned_server",
+            hostUid = "host_abandoned",
+            roomType = "video",
+            status = "live",
+            lastHeartbeatMillis = now - 120_000L,
+            updatedAt = com.google.firebase.Timestamp(java.util.Date(now - 95_000L))
+        )
+        val freshServerRoom = LiveRoom(
+            id = "r_fresh_server",
+            hostUid = "host_live",
+            roomType = "video",
+            status = "live",
+            lastHeartbeatMillis = now - 15_000L,
+            updatedAt = com.google.firebase.Timestamp(java.util.Date(now - 20_000L))
+        )
+        val endedAtMarkedRoom = LiveRoom(
+            id = "r_ended_millis",
+            hostUid = "host_closed",
+            roomType = "video",
+            status = "live",
+            endedAtMillis = now - 1_000L,
+            updatedAt = com.google.firebase.Timestamp(java.util.Date(now - 1_000L))
+        )
+        val audioPartyAliasRoom = LiveRoom(
+            id = "r_audio_alias",
+            hostUid = "host_audio_alias",
+            roomType = "audio_party",
+            seatCount = 9,
+            status = "live",
+            lastHeartbeatMillis = now - 5_000L
+        )
+
+        assertFalse(LiveRoomLifecycleEngine.isRoomActiveAndFresh(abandonedServerRoom, now))
+        assertTrue(LiveRoomLifecycleEngine.isRoomActiveAndFresh(freshServerRoom, now))
+        assertFalse(LiveRoomLifecycleEngine.isRoomActiveAndFresh(endedAtMarkedRoom, now))
+        assertTrue(LiveRoomLifecycleEngine.isAudioPartyRoom(audioPartyAliasRoom))
+        assertFalse(LiveRoomLifecycleEngine.isVideoRoom(audioPartyAliasRoom))
+    }
+
+    @Test
     fun userLevel1To100RemainsMonotonicAcrossAll10ColorBands() {
         var prev = -1L
         for (lvl in 1..MAX_USER_LEVEL) {
@@ -297,6 +340,6 @@ class LalaProductionUpgradeTest {
         assertEquals(4000, breakdown.senderBalanceAfter)
         assertEquals(700, breakdown.receiverRewardPoints)
         assertEquals(300, breakdown.platformShareCoins)
-        assertEquals(120, breakdown.agencyCommissionPoints)
+        assertEquals(84, breakdown.agencyCommissionPoints)
     }
 }

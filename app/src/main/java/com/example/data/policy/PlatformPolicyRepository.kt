@@ -165,14 +165,20 @@ class PlatformPolicyRepository(
         val nowMillis = System.currentTimeMillis()
         val txId = WalletEconomyCalculator.deterministicLedgerId("exch", "${uid}_${nowMillis}")
         val exRef = db.collection("exchange_transactions").document(txId)
-        val walletTxRef = db.collection("walletTransactions").document(txId)
+        val walletTxRef = userRef.collection("walletTransactions").document(txId)
         val ecoRef = db.collection("coinEconomyLedger").document(txId)
+        val isTradingWallet = targetWalletType == "agency_tradable_coins"
 
         var createdRecord: ExchangeTransactionRecord? = null
 
         db.runTransaction { tx ->
             val userSnap = tx.get(userRef)
+            com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                snap = userSnap,
+                operation = com.example.data.security.FinancialOperationType.COIN_EXCHANGE
+            )
             val curCoins = (userSnap.getLong("coinsBalance") ?: 0L).coerceAtLeast(0L)
+            val curTradable = (userSnap.getLong("tradableCoinsBalance") ?: 0L).coerceAtLeast(0L)
             val curPoints = (userSnap.getLong("pointsBalance") ?: 0L).coerceAtLeast(0L)
             val curReward = (userSnap.getLong("rewardPointsBalance") ?: 0L).coerceAtLeast(0L)
             val curWd = (userSnap.getLong("withdrawalDiamonds") ?: curReward).coerceAtLeast(0L)
@@ -193,18 +199,22 @@ class PlatformPolicyRepository(
                 minimumAllowed = 1L
             ).getOrThrow()
 
-            val newCoinsBalance = curCoins + quote.coinsOutput
+            val newCoinsBalance = if (isTradingWallet) curCoins else curCoins + quote.coinsOutput
+            val newTradableBalance = if (isTradingWallet) curTradable + quote.coinsOutput else curTradable
+            val updatedTargetBalance = if (isTradingWallet) newTradableBalance else newCoinsBalance
 
-            tx.update(
-                userRef,
-                mapOf(
-                    "coinsBalance" to newCoinsBalance,
-                    "pointsBalance" to debit.newPointsBalance,
-                    "rewardPointsBalance" to debit.newRewardPointsBalance,
-                    "withdrawalDiamonds" to debit.newWithdrawalDiamonds,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+            val userUpdates = mutableMapOf<String, Any>(
+                "pointsBalance" to debit.newPointsBalance,
+                "rewardPointsBalance" to debit.newRewardPointsBalance,
+                "withdrawalDiamonds" to debit.newWithdrawalDiamonds,
+                "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (isTradingWallet) {
+                userUpdates["tradableCoinsBalance"] = newTradableBalance
+            } else {
+                userUpdates["coinsBalance"] = newCoinsBalance
+            }
+            tx.update(userRef, userUpdates)
 
             val rec = ExchangeTransactionRecord(
                 id = txId,
@@ -247,11 +257,11 @@ class PlatformPolicyRepository(
                     "userId" to uid,
                     "type" to "point_exchange",
                     "direction" to "gain",
-                    "title" to "Tiered Gem Exchange (${quote.tierLabel})",
-                    "accountType" to if (targetWalletType == "agency_tradable_coins") "Agent Account" else "Coins account",
-                    "targetId" to txId,
+                    "title" to "Exchange ${quote.gemsInput} Gems → ${quote.coinsOutput} Coins (${if (isTradingWallet) "Agent Wallet" else "User Wallet"} @ 1:${quote.appliedMultiplier})".take(120),
+                    "accountType" to if (isTradingWallet) "Agent Account" else "Coins account",
+                    "targetId" to txId.take(64),
                     "amount" to quote.coinsOutput,
-                    "balanceAfter" to newCoinsBalance,
+                    "balanceAfter" to updatedTargetBalance,
                     "status" to "completed",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
@@ -268,11 +278,11 @@ class PlatformPolicyRepository(
                     transactionType = "points_exchange",
                     coinAmount = quote.coinsOutput,
                     diamondAmount = quote.gemsInput,
-                    previousBalance = curCoins,
-                    newBalance = newCoinsBalance,
+                    previousBalance = if (isTradingWallet) curTradable else curCoins,
+                    newBalance = updatedTargetBalance,
                     currency = "MIXED",
                     status = "completed",
-                    note = "${quote.tierLabel} @ ${quote.appliedMultiplier} (${targetWalletType})",
+                    note = "${quote.tierLabel} @ 1:${quote.appliedMultiplier} -> ${if (isTradingWallet) "Coin Trading Wallet" else "User Wallet"}",
                     createdAtMillis = nowMillis,
                     serverTimestampValue = FieldValue.serverTimestamp()
                 )
@@ -286,6 +296,33 @@ class PlatformPolicyRepository(
      * Submits a policy-validated withdrawal request with transparent USD/local calculation
      * and atomic hold into `pendingWithdrawalDiamonds` + `withdrawalRequests` + `withdrawal_point_ledger`.
      */
+    suspend fun saveBoundWithdrawalAccount(
+        uid: String,
+        countryName: String,
+        methodId: String,
+        methodName: String,
+        accountAddress: String,
+        holderName: String
+    ): Result<Unit> = runCatching {
+        require(uid.isNotBlank()) { "Sign in required." }
+        val cleanAccount = accountAddress.trim().take(120)
+        require(cleanAccount.length >= 3) { "Please enter a valid wallet address, Pay ID, or account number." }
+        db.collection("users").document(uid).update(
+            mapOf(
+                "boundWithdrawalCountry" to countryName.trim().take(60),
+                "boundWithdrawalMethodId" to methodId.trim().take(60),
+                "boundWithdrawalMethodName" to methodName.trim().take(76),
+                "boundWithdrawalAccount" to cleanAccount,
+                "boundWithdrawalHolder" to holderName.trim().take(76),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+    }
+
+    /**
+     * Submits a policy-validated withdrawal request with transparent USD/local calculation
+     * and atomic hold into `pendingWithdrawalDiamonds` + `withdrawalRequests` + `withdrawal_point_ledger` + `walletTransactions`.
+     */
     suspend fun submitPolicyWithdrawal(
         uid: String,
         userName: String,
@@ -294,22 +331,42 @@ class PlatformPolicyRepository(
         currencyCode: String,
         accountDetails: String,
         roleType: String, // host | agent | agency
-        policy: PlatformPolicyConfig
+        policy: PlatformPolicyConfig,
+        countryCode: String = "",
+        countryName: String = ""
     ): Result<PlatformPolicyEngine.WithdrawalCalculationQuote> = runCatching {
-        val cleanAccount = accountDetails.trim().take(80)
+        val cleanAccount = accountDetails.trim().take(110)
         require(cleanAccount.length >= 3) { "Please enter valid payout account details." }
 
         val userRef = db.collection("users").document(uid)
         val nowMillis = System.currentTimeMillis()
         val reqId = WalletEconomyCalculator.deterministicLedgerId("wdp", "${uid}_${nowMillis}")
         val reqRef = db.collection("withdrawalRequests").document(reqId)
+        val walletTxRef = userRef.collection("walletTransactions").document(reqId)
         val ledgerRef = db.collection("withdrawal_point_ledger").document(reqId)
         val ecoRef = db.collection("coinEconomyLedger").document(reqId)
 
         var finalQuote: PlatformPolicyEngine.WithdrawalCalculationQuote? = null
+        var resolvedHostLalaId = ""
+        var resolvedHolderName = userName
+        var resolvedCountryCode = countryCode
+        var resolvedCountryName = countryName
 
         db.runTransaction { tx ->
             val snap = tx.get(userRef)
+            com.example.data.security.OwnerFinancialSecurityRepository.assertUserSnapshotNotRestricted(
+                snap = snap,
+                operation = com.example.data.security.FinancialOperationType.DIAMOND_WITHDRAW
+            )
+            resolvedHostLalaId = snap.getString("lalaId").orEmpty()
+            resolvedHolderName = snap.getString("boundWithdrawalHolder").orEmpty().ifBlank { userName }
+            if (resolvedCountryCode.isBlank()) {
+                resolvedCountryCode = snap.getString("countryCode").orEmpty()
+            }
+            if (resolvedCountryName.isBlank()) {
+                resolvedCountryName = snap.getString("boundWithdrawalCountry").orEmpty()
+                    .ifBlank { snap.getString("countryName").orEmpty() }
+            }
             val curPoints = (snap.getLong("pointsBalance") ?: 0L).coerceAtLeast(0L)
             val curReward = (snap.getLong("rewardPointsBalance") ?: 0L).coerceAtLeast(0L)
             val curWd = (snap.getLong("withdrawalDiamonds") ?: curReward).coerceAtLeast(0L)
@@ -355,21 +412,45 @@ class PlatformPolicyRepository(
                     "amountPoints" to quote.gemsAmount,
                     "withdrawalPoints" to quote.withdrawalPoints,
                     "payoutMethod" to quote.methodName.take(60),
+                    "methodId" to paymentMethodId,
                     "paymentMethodId" to paymentMethodId,
                     "accountHint" to cleanAccount,
+                    "countryCode" to resolvedCountryCode.take(8),
+                    "countryName" to resolvedCountryName.take(60),
                     "currencyCode" to quote.currencyCode,
                     "grossUsd" to quote.grossUsd,
                     "grossLocalAmount" to quote.grossLocalAmount,
+                    "feeUsd" to quote.feeUsd,
                     "feePercent" to quote.feePercent,
+                    "minFeeUsd" to quote.minFeeUsd,
+                    "taxUsd" to quote.taxUsd,
                     "taxPercent" to quote.taxPercent,
-                    "netLocalPayout" to quote.netLocalPayout,
+                    "netUsd" to quote.netUsdPayout,
                     "netUsdPayout" to quote.netUsdPayout,
+                    "netLocalAmount" to quote.netLocalPayout,
+                    "netLocalPayout" to quote.netLocalPayout,
                     "roleType" to roleType,
                     "policyVersion" to policy.version,
                     "status" to "pending",
                     "createdAtMillis" to nowMillis,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            tx.set(
+                walletTxRef,
+                mapOf(
+                    "userId" to uid,
+                    "type" to "withdrawal",
+                    "direction" to "expense",
+                    "title" to "Withdraw $${"%.2f".format(quote.grossUsd)} via ${quote.methodName} (Net $${"%.2f".format(quote.netUsdPayout)})".take(120),
+                    "accountType" to "Reward Wallet",
+                    "targetId" to reqId.take(64),
+                    "amount" to quote.gemsAmount,
+                    "balanceAfter" to debit.totalRemainingPoints,
+                    "status" to "pending",
+                    "createdAt" to FieldValue.serverTimestamp()
                 )
             )
 
@@ -406,14 +487,31 @@ class PlatformPolicyRepository(
                     newBalance = debit.totalRemainingPoints,
                     currency = "DIAMONDS",
                     status = "pending",
-                    note = "${quote.methodName} • Net ${"%.2f".format(quote.netLocalPayout)} ${quote.currencyCode}",
+                    note = "${quote.methodName} • Net $${"%.2f".format(quote.netUsdPayout)} (${"%.2f".format(quote.netLocalPayout)} ${quote.currencyCode})",
                     createdAtMillis = nowMillis,
                     serverTimestampValue = FieldValue.serverTimestamp()
                 )
             )
         }.await()
 
-        finalQuote ?: error("Withdrawal quote failed.")
+        val committedQuote = finalQuote ?: error("Withdrawal quote failed.")
+
+        // Publish automatically into the live P2P Payroll Pool with generated 20-digit Order Number
+        com.example.data.payroll.PayrollRepository.publishPayrollOrderWithDb(
+            db = db,
+            withdrawalRequestId = reqId,
+            hostUid = uid,
+            hostName = userName,
+            hostLalaId = resolvedHostLalaId,
+            countryCode = resolvedCountryCode,
+            countryName = resolvedCountryName,
+            payoutMethod = committedQuote.methodName,
+            accountHolderName = resolvedHolderName,
+            accountNumber = cleanAccount,
+            grossGems = committedQuote.gemsAmount
+        )
+
+        committedQuote
     }
 
     /**

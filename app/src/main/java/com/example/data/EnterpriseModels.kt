@@ -207,6 +207,16 @@ data class CoinSeller(
     val totalCoinsSold: Long = 0L,
     val totalOrders: Int = 0,
     val totalCommission: Long = 0L,
+    val paymentMethods: List<String> = emptyList(),
+    val countryCode: String = "PK",
+    val countryName: String = "Pakistan",
+    val countryFlag: String = "🇵🇰",
+    val whatsappNumber: String = "",
+    val bankAccountDetails: String = "",
+    val depositVerified: Boolean = true,
+    val todaySales: Int = 0,
+    val online: Boolean = true,
+    val avatarUri: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -319,13 +329,57 @@ data class AppSettings(
     val allowMultiAgency: Boolean = false,
     val callsEnabled: Boolean = true,
     val partyRoomsEnabled: Boolean = true,
+    val requireFaceVerificationForLive: Boolean = true,
+    val requireProfileAndCoverForLive: Boolean = false,
+    // Dynamic Face Verification System Policy (Admin-controlled, zero hardcoding)
+    val faceEnabled: Boolean = true,
+    val faceRequireForAllAccounts: Boolean = true,
+    val faceRequireForHostApply: Boolean = true,
+    val faceRequireForAgentApply: Boolean = true,
+    val faceAutoApprove: Boolean = true,
+    val faceMatchThreshold: Double = 0.90,
+    val faceReviewThreshold: Double = 0.80,
+    val faceMaxRolesPerFace: Int = 1,
+    val faceMaxAccountsPerDevice: Int = 2,
+    val faceDuplicateCanApply: Boolean = false,
+    val faceReuseVerified: Boolean = true,
+    val faceMinQuality: Double = 0.45,
+    val faceUplineCanToggle: Boolean = false,
+    val faceParentApproveWithoutAdmin: Boolean = false,
+    val faceApproveNowAllowed: Boolean = true,
+    val faceVisibilityRoles: List<String> = listOf("ceo"),
     val coinPackagesSummary: String = "1,000 | 5,000 | 10,000 | 50,000 | 100,000 Coins",
     val vipConfigSummary: String = "VIP 1 (1.2k) • VIP 2 (3.5k) • VIP 3 (8.8k) • VIP 4 (18k)",
     val supportHours: String = "24/7 Official Support",
     val termsVersion: String = CURRENT_POLICY_VERSION,
+    val configVersion: Long = 1L,
+    val lastChangedDomain: String = "initial",
+    val giftCatalogAuthoritative: Boolean = false,
     val updatedByUid: String = "",
+    val updatedByName: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    fun toFaceVerificationPolicy(): com.example.data.faceverification.FaceVerificationPolicy =
+        com.example.data.faceverification.FaceVerificationPolicy(
+            faceEnabled = faceEnabled,
+            requireForAllAccounts = faceRequireForAllAccounts,
+            requireForHostApply = faceRequireForHostApply,
+            requireForAgentApply = faceRequireForAgentApply,
+            requireForLive = requireFaceVerificationForLive,
+            autoApprove = faceAutoApprove,
+            matchThreshold = faceMatchThreshold.coerceIn(0.45, 0.99),
+            reviewThreshold = faceReviewThreshold.coerceIn(0.35, faceMatchThreshold.coerceIn(0.45, 0.99)),
+            maxRolesPerFace = faceMaxRolesPerFace.coerceIn(1, 20),
+            maxAccountsPerDevice = faceMaxAccountsPerDevice.coerceIn(1, 20),
+            duplicateCanApply = faceDuplicateCanApply,
+            reuseVerified = faceReuseVerified,
+            minQuality = faceMinQuality.coerceIn(0.20, 0.85),
+            uplineCanToggle = faceUplineCanToggle,
+            parentApproveWithoutAdmin = faceParentApproveWithoutAdmin,
+            approveNowAllowed = faceApproveNowAllowed,
+            visibilityRoleIds = faceVisibilityRoles.ifEmpty { listOf("ceo") }
+        )
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -465,6 +519,7 @@ data class DiamondLedgerEntry(
     val senderUid: String = "",
     val senderName: String = "",
     val roomId: String = "",
+    val sourceType: String = "live_gift",
     val giftId: String = "",
     val giftName: String = "",
     val giftEmoji: String = "🎁",

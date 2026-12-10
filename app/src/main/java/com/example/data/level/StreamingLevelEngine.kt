@@ -220,8 +220,10 @@ object StreamingLevelEngine {
         val validMinutes = cappedSeconds / 60
         val durationXp = validMinutes.toLong() * XP_PER_ACTIVE_MINUTE
         val viewerBonusXp = min(200L, peakViewers.coerceAtLeast(0).toLong() * 5L)
-        val engagementBonusXp = min(MAX_ENGAGEMENT_BONUS_XP_PER_SESSION, (giftPointsReceived.coerceAtLeast(0) / 100L) * 4L)
-        val totalAwarded = durationXp + viewerBonusXp + engagementBonusXp
+        // Strict LALA LIVE rule: Gifts NEVER increase Streaming Level (only verified live broadcast activity counts).
+        @Suppress("UNUSED_VARIABLE")
+        val ignoredGiftPoints = giftPointsReceived
+        val totalAwarded = durationXp + viewerBonusXp
         val updatedXp = before.streamingXp + totalAwarded
         val after = calculateProgress(updatedXp)
 

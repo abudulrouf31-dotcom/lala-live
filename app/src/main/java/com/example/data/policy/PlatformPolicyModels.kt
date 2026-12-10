@@ -53,8 +53,8 @@ data class HostCommissionPolicyConfig(
     val maleHostLiveMinLevel: Int = 10,
     val maleHostPartyMinLevel: Int = 5,
     val validLiveDayMinMinutes: Int = 60,
-    val requireFaceVerificationForLive: Boolean = true,
-    val requireProfileAndCoverForLive: Boolean = true
+    val requireFaceVerificationForLive: Boolean = false,
+    val requireProfileAndCoverForLive: Boolean = false
 )
 
 /**
@@ -90,7 +90,7 @@ data class CoinGemExchangePolicyConfig(
     val enabled: Boolean = true,
     val allowUserWalletExchange: Boolean = true,
     val allowAgencyTradableExchange: Boolean = true,
-    val minExchangeGems: Long = 10_000L,
+    val minExchangeGems: Long = 100_000L,
     val maxExchangeGems: Long = 50_000_000L,
     val exchangeFeePercent: Double = 0.0,
     val baseRatioBelowFirstTier: Double = 0.90,
@@ -98,9 +98,9 @@ data class CoinGemExchangePolicyConfig(
 ) {
     companion object {
         fun defaultExchangeTiers(): List<ExchangeTierRule> = listOf(
-            ExchangeTierRule("ex_1", "100K – 500K Gems", 100_000L, 500_000L, 0.94, true),
+            ExchangeTierRule("ex_3", "10M+ Gems (VIP)", 10_000_001L, 0L, 0.99, true),
             ExchangeTierRule("ex_2", "500K – 10M Gems", 500_001L, 10_000_000L, 0.96, true),
-            ExchangeTierRule("ex_3", "10M+ Gems (VIP)", 10_000_001L, 0L, 0.99, true)
+            ExchangeTierRule("ex_1", "100K – 500K Gems", 100_000L, 500_000L, 0.94, true)
         )
     }
 }
@@ -120,11 +120,12 @@ data class PlatformRevenueTopUpPolicyConfig(
 @Keep
 @IgnoreExtraProperties
 data class PaymentMethodPolicyConfig(
-    val methodId: String = "jazzcash",
-    val displayName: String = "JazzCash",
-    val region: String = "Pakistan",
-    val currencyCode: String = "PKR",
-    val feePercent: Double = 2.0,
+    val methodId: String = "usdt_binance",
+    val displayName: String = "USDT (Binance)",
+    val region: String = "Global",
+    val currencyCode: String = "USD",
+    val feePercent: Double = 1.5,
+    val minFeeUsd: Double = 1.5,
     val taxPercent: Double = 0.0,
     val slaLabel: String = "Within 24 Hours",
     val minUsdOverride: Double = 0.0,
@@ -138,10 +139,10 @@ data class WithdrawalPolicyConfig(
     val gemsPerUsd: Long = 10_000L,
     val pointsPerGem: Double = 1.0,
     val minWithdrawalUsd: Double = 10.0,
-    val maxWithdrawalUsd: Double = 200.0,
-    val dailyLimitUsd: Double = 500.0,
-    val weeklyLimitUsd: Double = 2_000.0,
-    val monthlyLimitUsd: Double = 8_000.0,
+    val maxWithdrawalUsd: Double = 2_000.0,
+    val dailyLimitUsd: Double = 2_000.0,
+    val weeklyLimitUsd: Double = 5_000.0,
+    val monthlyLimitUsd: Double = 20_000.0,
     val defaultProcessingSla: String = "Within 24 Hours",
     val currencyRatesPerUsd: Map<String, Double> = defaultCurrencyRates(),
     val paymentMethods: List<PaymentMethodPolicyConfig> = defaultPaymentMethods()
@@ -149,23 +150,31 @@ data class WithdrawalPolicyConfig(
     companion object {
         fun defaultCurrencyRates(): Map<String, Double> = mapOf(
             "USD" to 1.0,
-            "PKR" to 278.0,
+            "PKR" to 271.3,
             "INR" to 84.0,
+            "BDT" to 119.5,
+            "NPR" to 134.0,
             "PHP" to 58.0,
+            "AED" to 3.67,
+            "SAR" to 3.75,
+            "GBP" to 0.79,
+            "EUR" to 0.92,
             "VND" to 25_400.0,
             "BRL" to 5.75
         )
 
         fun defaultPaymentMethods(): List<PaymentMethodPolicyConfig> = listOf(
-            PaymentMethodPolicyConfig("jazzcash", "JazzCash", "Pakistan", "PKR", 1.5, 0.0, "1–12 Hours", enabled = true),
-            PaymentMethodPolicyConfig("easypaisa", "EasyPaisa", "Pakistan", "PKR", 1.5, 0.0, "1–12 Hours", enabled = true),
-            PaymentMethodPolicyConfig("bank_transfer", "Bank Transfer", "Global", "USD", 2.0, 0.0, "12–24 Hours", enabled = true),
-            PaymentMethodPolicyConfig("usdt_trc20", "USDT (TRC20)", "Global", "USD", 1.0, 0.0, "1–6 Hours", enabled = true),
-            PaymentMethodPolicyConfig("epay", "Epay", "Global", "USD", 1.5, 0.0, "2–12 Hours", enabled = true),
-            PaymentMethodPolicyConfig("gcash", "GCash", "Philippines", "PHP", 1.5, 0.0, "1–12 Hours", enabled = true),
-            PaymentMethodPolicyConfig("upi_india", "UPI / Paytm / PhonePe", "India", "INR", 1.5, 0.0, "1–12 Hours", enabled = true),
-            PaymentMethodPolicyConfig("momo_vn", "MoMo", "Vietnam", "VND", 1.5, 0.0, "1–12 Hours", enabled = true),
-            PaymentMethodPolicyConfig("pix_br", "Pix", "Brazil", "BRL", 1.5, 0.0, "1–12 Hours", enabled = true)
+            PaymentMethodPolicyConfig("usdt_binance", "USDT (Binance)", "Global", "USD", 1.5, 1.5, 0.0, "Within 24 Hours", enabled = true),
+            PaymentMethodPolicyConfig("usdt_binance_pay", "USDT Binance Pay", "Global", "USD", 1.5, 1.5, 0.0, "Instant – 24 Hours", enabled = true),
+            PaymentMethodPolicyConfig("usdt_trc20", "USDT (TRC20)", "Global", "USD", 1.5, 1.5, 0.0, "1–6 Hours", enabled = true),
+            PaymentMethodPolicyConfig("jazzcash", "JazzCash", "Pakistan", "PKR", 1.5, 1.5, 0.0, "1–12 Hours", enabled = true),
+            PaymentMethodPolicyConfig("easypaisa", "EasyPaisa", "Pakistan", "PKR", 1.5, 1.5, 0.0, "1–12 Hours", enabled = true),
+            PaymentMethodPolicyConfig("bank_transfer", "Bank Transfer", "Global", "USD", 2.0, 1.5, 0.0, "12–24 Hours", enabled = true),
+            PaymentMethodPolicyConfig("epay", "Epay", "Global", "USD", 1.5, 1.5, 0.0, "2–12 Hours", enabled = true),
+            PaymentMethodPolicyConfig("gcash", "GCash", "Philippines", "PHP", 1.5, 1.5, 0.0, "1–12 Hours", enabled = true),
+            PaymentMethodPolicyConfig("upi_india", "UPI / Paytm / PhonePe", "India", "INR", 1.5, 1.5, 0.0, "1–12 Hours", enabled = true),
+            PaymentMethodPolicyConfig("momo_vn", "MoMo", "Vietnam", "VND", 1.5, 1.5, 0.0, "1–12 Hours", enabled = true),
+            PaymentMethodPolicyConfig("pix_br", "Pix", "Brazil", "BRL", 1.5, 1.5, 0.0, "1–12 Hours", enabled = true)
         )
     }
 }
@@ -515,7 +524,16 @@ data class HostViolationRecord(
     val agencyUid: String = "",
     val violationType: String = "",
     val penaltySummary: String = "",
-    val severity: String = "warning", // warning | minor | major | ban
+    val reason: String = "",
+    val evidenceUrl: String = "",
+    val penaltyDiamonds: Long = 0L,
+    val banDurationHours: Int = 0,
+    val permanentBan: Boolean = false,
+    val banExpiresAtMillis: Long = 0L,
+    val status: String = "active",
+    val issuedByUid: String = "",
+    val issuedByName: String = "",
+    val severity: String = "warning", // warning | fine | suspend | ban
     val createdAtMillis: Long = 0L,
     @ServerTimestamp
     val createdAt: Timestamp? = null

@@ -91,6 +91,7 @@ export interface PaymentMethodPolicyConfig {
   region: string;
   currencyCode: string;
   feePercent: number;
+  minFeeUsd: number;
   taxPercent: number;
   slaLabel: string;
   minUsdOverride: number;
@@ -390,8 +391,8 @@ export function createDefaultPlatformPolicy(): PlatformPolicyConfig {
       maleHostLiveMinLevel: 10,
       maleHostPartyMinLevel: 5,
       validLiveDayMinMinutes: 60,
-      requireFaceVerificationForLive: true,
-      requireProfileAndCoverForLive: true,
+      requireFaceVerificationForLive: false,
+      requireProfileAndCoverForLive: false,
     },
     giftDistribution: {
       customDistributionActive: false,
@@ -405,14 +406,14 @@ export function createDefaultPlatformPolicy(): PlatformPolicyConfig {
       enabled: true,
       allowUserWalletExchange: true,
       allowAgencyTradableExchange: true,
-      minExchangeGems: 10_000,
+      minExchangeGems: 100_000,
       maxExchangeGems: 50_000_000,
       exchangeFeePercent: 0,
       baseRatioBelowFirstTier: 0.9,
       tiers: [
-        { tierId: "ex_1", label: "100K – 500K Gems", minGems: 100_000, maxGems: 500_000, coinMultiplier: 0.94, enabled: true },
-        { tierId: "ex_2", label: "500K – 10M Gems", minGems: 500_001, maxGems: 10_000_000, coinMultiplier: 0.96, enabled: true },
         { tierId: "ex_3", label: "10M+ Gems (VIP)", minGems: 10_000_001, maxGems: 0, coinMultiplier: 0.99, enabled: true },
+        { tierId: "ex_2", label: "500K – 10M Gems", minGems: 500_001, maxGems: 10_000_000, coinMultiplier: 0.96, enabled: true },
+        { tierId: "ex_1", label: "100K – 500K Gems", minGems: 100_000, maxGems: 500_000, coinMultiplier: 0.94, enabled: true },
       ],
     },
     revenueTopUpPolicy: {
@@ -428,29 +429,37 @@ export function createDefaultPlatformPolicy(): PlatformPolicyConfig {
       gemsPerUsd: 10_000,
       pointsPerGem: 1,
       minWithdrawalUsd: 10,
-      maxWithdrawalUsd: 200,
-      dailyLimitUsd: 500,
-      weeklyLimitUsd: 2_000,
-      monthlyLimitUsd: 8_000,
+      maxWithdrawalUsd: 2_000,
+      dailyLimitUsd: 2_000,
+      weeklyLimitUsd: 5_000,
+      monthlyLimitUsd: 20_000,
       defaultProcessingSla: "Within 24 Hours",
       currencyRatesPerUsd: {
         USD: 1,
-        PKR: 278,
+        PKR: 271.3,
         INR: 84,
+        BDT: 119.5,
+        NPR: 134,
         PHP: 58,
+        AED: 3.67,
+        SAR: 3.75,
+        GBP: 0.79,
+        EUR: 0.92,
         VND: 25_400,
         BRL: 5.75,
       },
       paymentMethods: [
-        { methodId: "jazzcash", displayName: "JazzCash", region: "Pakistan", currencyCode: "PKR", feePercent: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "easypaisa", displayName: "EasyPaisa", region: "Pakistan", currencyCode: "PKR", feePercent: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "bank_transfer", displayName: "Bank Transfer", region: "Global", currencyCode: "USD", feePercent: 2.0, taxPercent: 0, slaLabel: "12–24 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "usdt_trc20", displayName: "USDT (TRC20)", region: "Global", currencyCode: "USD", feePercent: 1.0, taxPercent: 0, slaLabel: "1–6 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "epay", displayName: "Epay", region: "Global", currencyCode: "USD", feePercent: 1.5, taxPercent: 0, slaLabel: "2–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "gcash", displayName: "GCash", region: "Philippines", currencyCode: "PHP", feePercent: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "upi_india", displayName: "UPI / Paytm / PhonePe", region: "India", currencyCode: "INR", feePercent: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "momo_vn", displayName: "MoMo", region: "Vietnam", currencyCode: "VND", feePercent: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
-        { methodId: "pix_br", displayName: "Pix", region: "Brazil", currencyCode: "BRL", feePercent: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "usdt_binance", displayName: "USDT (Binance)", region: "Global", currencyCode: "USD", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "Within 24 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "usdt_binance_pay", displayName: "USDT Binance Pay", region: "Global", currencyCode: "USD", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "Instant – 24 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "usdt_trc20", displayName: "USDT (TRC20)", region: "Global", currencyCode: "USD", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "1–6 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "jazzcash", displayName: "JazzCash", region: "Pakistan", currencyCode: "PKR", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "easypaisa", displayName: "EasyPaisa", region: "Pakistan", currencyCode: "PKR", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "bank_transfer", displayName: "Bank Transfer", region: "Global", currencyCode: "USD", feePercent: 2.0, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "12–24 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "epay", displayName: "Epay", region: "Global", currencyCode: "USD", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "2–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "gcash", displayName: "GCash", region: "Philippines", currencyCode: "PHP", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "upi_india", displayName: "UPI / Paytm / PhonePe", region: "India", currencyCode: "INR", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "momo_vn", displayName: "MoMo", region: "Vietnam", currencyCode: "VND", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
+        { methodId: "pix_br", displayName: "Pix", region: "Brazil", currencyCode: "BRL", feePercent: 1.5, minFeeUsd: 1.5, taxPercent: 0, slaLabel: "1–12 Hours", minUsdOverride: 0, maxUsdOverride: 0, enabled: true },
       ],
     },
     taskPolicy: {

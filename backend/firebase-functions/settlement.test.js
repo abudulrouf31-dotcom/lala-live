@@ -22,6 +22,7 @@ const {
   computeSellerInventoryAdjustment,
   computeSellerToCustomerCoinTransfer,
   computeGiftAndDiamondSettlement,
+  resolveAuthoritativeGiftCatalogPrice,
   applyBadgeOrFrameMutation,
   computeHostDiamondWithdrawalDecision,
 } = require("./settlement.logic");
@@ -470,10 +471,35 @@ test("Scenario 12, 13, 14, 15, 16: Gift send deducts sender coins, credits exact
   assert.equal(gift1.senderCoinsAfter, 40_000);
   assert.equal(gift1.diamondsAwarded, 7_000);
   assert.equal(gift1.platformShareCoins, 3_000);
-  assert.equal(gift1.agencyCommissionCoins, 1_200);
-  assert.equal(gift1.parentOverrideCoins, 800);
+  assert.equal(gift1.agencyCommissionCoins, 840);
+  assert.equal(gift1.parentOverrideCoins, 560);
   assert.equal(gift1.receiverWithdrawalDiamondsAfter, 8_000);
   assert.equal(gift1.receiverRewardPointsAfter, 8_000);
+
+  // Verify all 5 Agency Commission tiers on 100,000-coin gift (Host Receiving = 70,000):
+  // 4% = 2,800 | 8% = 5,600 | 12% = 8,400 | 16% = 11,200 | 20% = 14,000
+  for (const [rate, expectedComm] of [
+    [4, 2_800],
+    [8, 5_600],
+    [12, 8_400],
+    [16, 11_200],
+    [20, 14_000],
+  ]) {
+    const tierRes = computeGiftAndDiamondSettlement({
+      txId: `gtx_tier_${rate}`,
+      senderUid: "viewer_tier",
+      senderCoinsBalance: 500_000,
+      receiverUid: "host_tier",
+      coinsSpent: 100_000,
+      receiverRewardPercent: 70,
+      platformSharePercent: 30,
+      agencyActive: true,
+      agencyCommissionPercent: rate,
+    });
+    assert.equal(tierRes.ok, true);
+    assert.equal(tierRes.diamondsAwarded, 70_000);
+    assert.equal(tierRes.agencyCommissionCoins, expectedComm);
+  }
 
   // Duplicate retry prevented (Scenario 14)
   const retry = computeGiftAndDiamondSettlement({
@@ -811,6 +837,48 @@ test("CEO Admin Website Cloud Functions Logic: Face Verification Decisions, Acco
   assert.equal(sanitized.permFaceVerification, false);
   assert.equal("permInjectedRoot" in sanitized, false);
 });
+
+test("Phase 4: Server-authoritative gift catalog pricing and 70/30 conservation", () => {
+  const valid = resolveAuthoritativeGiftCatalogPrice({
+    giftId: "gc_hot_rose",
+    quantity: 3,
+    catalogDoc: { name: "Red Rose", emoji: "🌹", category: "Hot", coinCost: 50, enabled: true },
+  });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.coinsSpent, 150);
+
+  const disabled = resolveAuthoritativeGiftCatalogPrice({
+    giftId: "gc_hot_rose",
+    quantity: 1,
+    catalogDoc: { name: "Red Rose", emoji: "🌹", category: "Hot", coinCost: 50, enabled: false },
+  });
+  assert.equal(disabled.ok, false);
+  assert.equal(disabled.reason, "gift_disabled");
+
+  const missing = resolveAuthoritativeGiftCatalogPrice({
+    giftId: "gc_fake",
+    quantity: 1,
+    catalogDoc: null,
+  });
+  assert.equal(missing.ok, false);
+  assert.equal(missing.reason, "gift_not_found");
+
+  // 1-coin edge case conserves 100% (1 host diamond + 0 platform = 1)
+  const oneCoin = computeGiftAndDiamondSettlement({
+    txId: "gtx_one_coin",
+    senderUid: "u1",
+    senderCoinsBalance: 1,
+    receiverUid: "u2",
+    coinsSpent: 1,
+    receiverRewardPercent: 70,
+    platformSharePercent: 30,
+  });
+  assert.equal(oneCoin.ok, true);
+  assert.equal(oneCoin.diamondsAwarded, 1);
+  assert.equal(oneCoin.platformShareCoins, 0);
+  assert.equal(oneCoin.senderCoinsAfter, 0);
+});
+
 
 
 

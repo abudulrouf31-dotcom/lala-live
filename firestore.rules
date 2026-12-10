@@ -30,18 +30,45 @@ service cloud.firestore {
     function n(v, lo, hi) {
       return v is int && v >= lo && v <= hi;
     }
+    function i0(v) {
+      return v is int && v >= 0;
+    }
+    function i1(v) {
+      return v is int && v >= 1;
+    }
     function nonNeg(d, k) {
       let v = d.get(k, 0);
       return v is int && v >= 0;
     }
     function optStr(d, k, m) {
-      return !(k in d) || d[k] == null || (d[k] is string && d[k].size() <= m);
+      let v = d.get(k, '');
+      return v == null || (v is string && v.size() <= m);
     }
     function optBool(d, k) {
-      return !(k in d) || d[k] is bool;
+      return d.get(k, false) is bool;
     }
     function optList(d, k, m) {
-      return !(k in d) || (d[k] is list && d[k].size() <= m);
+      let v = d.get(k, []);
+      return v is list && v.size() <= m;
+    }
+    function exactKeys(d, ks) {
+      return d.keys().toSet() == ks.toSet();
+    }
+    function isVirtualItemType(t) {
+      return t in ['profile_frame', 'id_frame', 'live_frame', 'entry_animation', 'name_decoration', 'gift', 'bag', 'unique_id', 'badge', 'chat_bubble', 'room_decoration', 'effect', 'vip_decoration', 'custom'];
+    }
+    function isVirtualFileFormat(f) {
+      return f in ['png', 'gif', 'webp', 'mp4', 'json', 'svga'];
+    }
+    function eqKeys() {
+      return [
+        'equippedFrameId', 'equippedIdFrameId', 'equippedLiveFrameId', 'equippedEntryEffectId',
+        'equippedFrameUrl', 'equippedIdFrameUrl', 'equippedLiveFrameUrl', 'equippedEntryEffectUrl',
+        'equippedNameDecorationId', 'equippedNameDecorationUrl', 'equippedBadgeId', 'equippedBadgeUrl',
+        'equippedChatBubbleId', 'equippedChatBubbleUrl', 'equippedRoomDecorationId', 'equippedRoomDecorationUrl',
+        'equippedSpecialEffectId', 'equippedSpecialEffectUrl', 'equippedVipDecorationId', 'equippedVipDecorationUrl',
+        'equippedFrameScale', 'equippedIdFrameScale'
+      ];
     }
 
     function userDocPath(uid) {
@@ -51,13 +78,50 @@ service cloud.firestore {
     // Zero-trust server-side ban & suspension enforcement:
     // Blocks banned/suspended accounts from all mutations, API writes, live rooms,
     // chats, gifts, store purchases, and admin/staff actions — even from modified clients.
+    function isUserDocNotBanned(uid) {
+      let up = userDocPath(uid);
+      return !exists(up) || !(get(up).data.get('accountStatus', 'active') in ['banned', 'suspended']);
+    }
+
     function isNotBanned() {
-      return isCeo() || (
-        isSignedIn() && (
-          !exists(userDocPath(request.auth.uid)) ||
-          !(get(userDocPath(request.auth.uid)).data.get('accountStatus', 'active') in ['banned', 'suspended'])
-        )
-      );
+      return isCeo() || (isSignedIn() && isUserDocNotBanned(request.auth.uid));
+    }
+
+    // Zero-trust server-side Owner Financial Security freeze helpers:
+    // Enforced atomically on Firestore writes so modified/cached clients can NEVER bypass a freeze.
+    function isCompleteFinancialFrozenDoc(d) {
+      return d.get('completeFinancialFreeze', false) == true ||
+        d.get('financialFreezeMode', 'none') == 'complete_financial_freeze';
+    }
+
+    function isCoinFrozenDoc(d) {
+      return d.get('completeFinancialFreeze', false) == true ||
+        d.get('coinFreezeActive', false) == true ||
+        d.get('financialFreezeMode', 'none') in ['freeze_recharge_coins', 'freeze_all_coins', 'complete_financial_freeze'];
+    }
+
+    function isDiamondFrozenDoc(d) {
+      return d.get('completeFinancialFreeze', false) == true ||
+        d.get('diamondFreezeActive', false) == true ||
+        d.get('financialFreezeMode', 'none') in ['freeze_withdraw_diamonds', 'freeze_all_diamonds', 'complete_financial_freeze'];
+    }
+
+    function isUserDocNotCoinFrozen(uid) {
+      let up = userDocPath(uid);
+      return !exists(up) || !isCoinFrozenDoc(get(up).data);
+    }
+
+    function isUserDocNotDiamondFrozen(uid) {
+      let up = userDocPath(uid);
+      return !exists(up) || !isDiamondFrozenDoc(get(up).data);
+    }
+
+    function isCallerNotCoinFrozen() {
+      return isCeo() || (isSignedIn() && isUserDocNotCoinFrozen(request.auth.uid));
+    }
+
+    function isCallerNotDiamondFrozen() {
+      return isCeo() || (isSignedIn() && isUserDocNotDiamondFrozen(request.auth.uid));
     }
 
     function staffRolePath(uid) {
@@ -72,20 +136,39 @@ service cloud.firestore {
       return /databases/$(database)/documents/agents/$(uid);
     }
 
-    function hasPerm(permKey) {
-      return isCeo() || (
-        isNotBanned() &&
-        exists(staffRolePath(request.auth.uid)) &&
-        hasActiveStaffPerm(get(staffRolePath(request.auth.uid)).data, permKey)
-      );
+    function agencyOtpPath(uid) {
+      return /databases/$(database)/documents/agencyVerificationCodes/$(uid);
     }
 
-    function hasPerm2(p1, p2) {
-      return isCeo() || (
-        isNotBanned() &&
-        exists(staffRolePath(request.auth.uid)) &&
-        hasActiveStaffPerm2(get(staffRolePath(request.auth.uid)).data, p1, p2)
-      );
+    function canCreateOtpSubAgent(agentUid, inc) {
+      let p = inc.get('parentAgentUid', '');
+      let ap = agentPath(p);
+      let otp = agencyOtpPath(agentUid);
+      return p is string && p != '' && p != agentUid &&
+        (request.auth.uid == agentUid || request.auth.uid == p) &&
+        exists(ap) && get(ap).data.status == 'approved' &&
+        exists(otp) && get(otp).data.sponsorAgentUid == p &&
+        inc.commissionRate <= get(ap).data.commissionRate;
+    }
+
+    function canActivateOtpUserAgent(userId, inc, ext) {
+      let otp = agencyOtpPath(userId);
+      let ap = agentPath(userId);
+      return exists(ap) && get(ap).data.status == 'approved' &&
+        exists(otp) &&
+        (request.auth.uid == userId || get(otp).data.sponsorAgentUid == request.auth.uid) &&
+        inc.diff(ext).affectedKeys().hasOnly(['agentActive', 'agencyName', 'agencyCode', 'agencyIdCode', 'agentLevel', 'updatedAt']);
+    }
+
+    function canWriteAgencyOtp(targetUid, inc) {
+      let sUid = inc.sponsorAgentUid;
+      let sp = agentPath(sUid);
+      return isValidId(targetUid) && isNotBanned() &&
+        inc.targetUid == targetUid &&
+        sUid is string && sUid != targetUid &&
+        exists(sp) && get(sp).data.status == 'approved' &&
+        (request.auth.uid == targetUid || request.auth.uid == sUid || isCeo()) &&
+        s(inc.code, 6, 6) && inc.used is bool && isValidTimestamp(inc.updatedAt);
     }
 
     function hasActiveStaffPerm(d, permKey) {
@@ -96,26 +179,28 @@ service cloud.firestore {
       return d.get('active', false) == true && (d.get(p1, false) == true || d.get(p2, false) == true);
     }
 
-    function isActiveStaff() {
-      return isCeo() || (
-        isNotBanned() &&
-        exists(staffRolePath(request.auth.uid)) &&
-        get(staffRolePath(request.auth.uid)).data.get('active', false) == true
-      );
+    function hasPermRaw(permKey) {
+      let sp = staffRolePath(request.auth.uid);
+      return exists(sp) && hasActiveStaffPerm(get(sp).data, permKey);
     }
 
-    function isActiveCoinSeller() {
-      return isCeo() || (
-        isNotBanned() &&
-        exists(coinSellerPath(request.auth.uid)) &&
-        get(coinSellerPath(request.auth.uid)).data.get('active', false) == true
-      );
+    function hasPerm2Raw(p1, p2) {
+      let sp = staffRolePath(request.auth.uid);
+      return exists(sp) && hasActiveStaffPerm2(get(sp).data, p1, p2);
     }
 
-    function isApprovedAgent() {
-      return isNotBanned() &&
-        exists(agentPath(request.auth.uid)) &&
-        get(agentPath(request.auth.uid)).data.get('status', '') == 'approved';
+    function isActiveStaffRaw() {
+      let sp = staffRolePath(request.auth.uid);
+      return exists(sp) && get(sp).data.get('active', false) == true;
+    }
+
+    function isActiveCoinSellerRaw() {
+      let cp = coinSellerPath(request.auth.uid);
+      return exists(cp) && get(cp).data.get('active', false) == true;
+    }
+
+    function isAgentApprovedDoc(d) {
+      return d.get('status', '') == 'approved' && d.get('enabled', true) == true;
     }
 
     function isAuthorizedAgentDoc(d) {
@@ -125,40 +210,41 @@ service cloud.firestore {
         d.get('agentPrivilegeStatus', 'none') == 'active';
     }
 
-    function isActiveAuthorizedAgent() {
-      return isNotBanned() &&
-        exists(agentPath(request.auth.uid)) &&
-        isAuthorizedAgentDoc(get(agentPath(request.auth.uid)).data);
-    }
-
-    function hasPermRaw(permKey) {
-      return exists(staffRolePath(request.auth.uid)) &&
-        hasActiveStaffPerm(get(staffRolePath(request.auth.uid)).data, permKey);
-    }
-
-    function hasPerm2Raw(p1, p2) {
-      return exists(staffRolePath(request.auth.uid)) &&
-        hasActiveStaffPerm2(get(staffRolePath(request.auth.uid)).data, p1, p2);
-    }
-
-    function isActiveCoinSellerRaw() {
-      return exists(coinSellerPath(request.auth.uid)) &&
-        get(coinSellerPath(request.auth.uid)).data.get('active', false) == true;
-    }
-
     function isApprovedAgentRaw() {
-      return exists(agentPath(request.auth.uid)) &&
-        get(agentPath(request.auth.uid)).data.get('status', '') == 'approved';
+      let ap = agentPath(request.auth.uid);
+      return exists(ap) && isAgentApprovedDoc(get(ap).data);
     }
 
     function isActiveAuthorizedAgentRaw() {
-      return exists(agentPath(request.auth.uid)) &&
-        isAuthorizedAgentDoc(get(agentPath(request.auth.uid)).data);
+      let ap = agentPath(request.auth.uid);
+      return exists(ap) && isAuthorizedAgentDoc(get(ap).data);
     }
 
-    function canAgentCreateSubAgency() {
-      return isActiveAuthorizedAgent() &&
-        get(agentPath(request.auth.uid)).data.get('canCreateSubAgency', false) == true;
+    function hasPerm(permKey) {
+      return isCeo() || (isSignedIn() && isUserDocNotBanned(request.auth.uid) && hasPermRaw(permKey));
+    }
+
+    function hasPerm2(p1, p2) {
+      return isCeo() || (isSignedIn() && isUserDocNotBanned(request.auth.uid) && hasPerm2Raw(p1, p2));
+    }
+
+    function isActiveStaff() {
+      return isCeo() || (isSignedIn() && isUserDocNotBanned(request.auth.uid) && isActiveStaffRaw());
+    }
+
+    function isCustomerSupportStaff() {
+      return isCeo() || (
+        isSignedIn() && isUserDocNotBanned(request.auth.uid) && isActiveStaffRaw() &&
+        get(staffRolePath(request.auth.uid)).data.get('role', '') in ['customer_support', 'support', 'main_admin', 'admin', 'sub_admin', 'general_manager']
+      );
+    }
+
+    function isActiveCoinSeller() {
+      return isCeo() || (isSignedIn() && isUserDocNotBanned(request.auth.uid) && isActiveCoinSellerRaw());
+    }
+
+    function isApprovedAgent() {
+      return isNotBanned() && isApprovedAgentRaw();
     }
 
     function canOwnerUpdateLevelAndVip(inc, ext, coinSpent) {
@@ -189,41 +275,110 @@ service cloud.firestore {
         newMin >= oldMin && newSess >= oldSess;
     }
 
-    function canOwnerUpdateUser(inc, ext) {
+    function canOwnerUpdateBalances(inc, ext, wdDec, ptsDec) {
       let oldCoins = ext.get('coinsBalance', 0);
       let newCoins = inc.get('coinsBalance', 0);
-      let oldReward = ext.get('rewardPointsBalance', 0);
-      let newReward = inc.get('rewardPointsBalance', 0);
-      let oldPoints = ext.get('pointsBalance', 0);
-      let newPoints = inc.get('pointsBalance', 0);
-      let oldWd = ext.get('withdrawalDiamonds', oldReward);
-      let newWd = inc.get('withdrawalDiamonds', oldWd);
+      let oldTr = ext.get('tradableCoinsBalance', 0);
+      let newTr = inc.get('tradableCoinsBalance', oldTr);
+      let rDec = ext.get('rewardPointsBalance', 0) - inc.get('rewardPointsBalance', 0);
+      let gain = (newCoins > oldCoins ? (newCoins - oldCoins) : 0) + (newTr > oldTr ? (newTr - oldTr) : 0);
+      return newCoins >= 0 && newTr >= 0 && rDec >= 0 && ptsDec >= 0 &&
+        (gain == 0 || ((rDec >= wdDec ? rDec : wdDec) + ptsDec) >= gain);
+    }
+
+    function canOwnerPassFreezeGate(inc, ext) {
+      let fm = ext.get('financialFreezeMode', 'none');
+      let comp = ext.get('completeFinancialFreeze', false) == true || fm == 'complete_financial_freeze';
+      let coinMut = (inc.get('coinsBalance', 0) != ext.get('coinsBalance', 0)) ||
+        (inc.get('tradableCoinsBalance', ext.get('tradableCoinsBalance', 0)) != ext.get('tradableCoinsBalance', 0));
+      let oldWd = ext.get('withdrawalDiamonds', ext.get('rewardPointsBalance', 0));
+      let diaMut = (inc.get('withdrawalDiamonds', oldWd) != oldWd) ||
+        (inc.get('rewardPointsBalance', ext.get('rewardPointsBalance', 0)) != ext.get('rewardPointsBalance', 0)) ||
+        (inc.get('pointsBalance', 0) != ext.get('pointsBalance', 0)) ||
+        (inc.get('pendingWithdrawalDiamonds', ext.get('pendingWithdrawalDiamonds', 0)) != ext.get('pendingWithdrawalDiamonds', 0));
+      return (!comp || (!coinMut && !diaMut)) &&
+        (!coinMut || !(ext.get('coinFreezeActive', false) == true || fm in ['freeze_recharge_coins', 'freeze_all_coins'])) &&
+        (!diaMut || !(ext.get('diamondFreezeActive', false) == true || fm in ['freeze_withdraw_diamonds', 'freeze_all_diamonds']));
+    }
+
+    function canOwnerUpdateUser(inc, ext) {
+      let changed = inc.diff(ext).affectedKeys();
+      let oldWd = ext.get('withdrawalDiamonds', ext.get('rewardPointsBalance', 0));
+      let wdDec = oldWd - inc.get('withdrawalDiamonds', oldWd);
+      let ptsDec = ext.get('pointsBalance', 0) - inc.get('pointsBalance', 0);
       let oldPend = ext.get('pendingWithdrawalDiamonds', 0);
       let newPend = inc.get('pendingWithdrawalDiamonds', oldPend);
+      let coinSpent = ext.get('coinsBalance', 0) - inc.get('coinsBalance', 0);
       return inc.role == ext.role &&
-        newReward <= oldReward &&
-        newPoints <= oldPoints &&
-        newWd <= oldWd &&
-        newPend >= oldPend &&
-        (newPend - oldPend) <= ((oldWd - newWd) + (oldPoints - newPoints)) &&
-        (newCoins <= oldCoins || (((oldReward - newReward) >= (oldWd - newWd) ? (oldReward - newReward) : (oldWd - newWd)) + (oldPoints - newPoints) >= (newCoins - oldCoins))) &&
-        canOwnerUpdateLevelAndVip(inc, ext, oldCoins - newCoins) &&
-        canOwnerUpdateStreaming(inc, ext) &&
-        inc.diff(ext).affectedKeys().hasOnly([
+        canOwnerPassFreezeGate(inc, ext) &&
+        changed.hasOnly([
           'displayName', 'username', 'phoneNumber', 'countryCode', 'countryName', 'bio', 'gender',
           'avatarUri', 'coverUri', 'profilePrivacy',
           'policyVersion', 'policyAcceptedAt', 'followingCount', 'friendsCount',
           'followersCount', 'totalLikes', 'receivedGiftsCount',
           'agencyName', 'agencyCode', 'agencyIdCode', 'hostAgencyUid', 'agentActive', 'agentLevel',
-          'coinsBalance', 'pointsBalance', 'rewardPointsBalance',
+          'coinsBalance', 'tradableCoinsBalance', 'pointsBalance', 'rewardPointsBalance',
           'withdrawalDiamonds', 'pendingWithdrawalDiamonds',
+          'boundWithdrawalCountry', 'boundWithdrawalMethodId', 'boundWithdrawalMethodName',
+          'boundWithdrawalAccount', 'boundWithdrawalHolder',
           'totalGiftedCoins', 'userLevel', 'wealthLevel', 'vipTier', 'vipExpiresAtMillis',
           'streamingLevel', 'streamingXp', 'validStreamingMinutes', 'monthlyValidSessions',
-          'equippedFrameId', 'equippedIdFrameId', 'equippedLiveFrameId', 'equippedEntryEffectId',
-          'equippedFrameUrl', 'equippedIdFrameUrl', 'equippedLiveFrameUrl', 'equippedEntryEffectUrl',
-          'equippedFrameScale', 'equippedIdFrameScale',
-          'online', 'updatedAt'
-        ]);
+          'lastCoinTradeTxId', 'online', 'updatedAt'
+        ].concat(eqKeys())) &&
+        wdDec >= 0 &&
+        newPend >= oldPend &&
+        (newPend - oldPend) <= (wdDec + ptsDec) &&
+        canOwnerUpdateBalances(inc, ext, wdDec, ptsDec) &&
+        canOwnerUpdateLevelAndVip(inc, ext, coinSpent) &&
+        canOwnerUpdateStreaming(inc, ext);
+    }
+
+    function canCreditFruitRollerPayout(uid, inc, ext) {
+      let txId = inc.get('lastGamePayoutTxId', '');
+      let p = /databases/$(database)/documents/fruitRollerPayouts/$(txId);
+      return isOwner(uid) && txId.size() >= 6 &&
+        inc.diff(ext).affectedKeys().hasOnly(['coinsBalance', 'lastGamePayoutTxId', 'updatedAt']) &&
+        !exists(p) && existsAfter(p) &&
+        getAfter(p).data.uid == uid &&
+        getAfter(p).data.stagingTestMode == false &&
+        getAfter(p).data.payoutCoins > 0 &&
+        (inc.get('coinsBalance', 0) - ext.get('coinsBalance', 0)) == getAfter(p).data.payoutCoins &&
+        exists(/databases/$(database)/documents/fruitRollerRounds/$(getAfter(p).data.roundId));
+    }
+
+    function isActivePayrollAgent() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/payrollAgents/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/payrollAgents/$(request.auth.uid)).data.get('active', false) == true;
+    }
+
+    function canHostSettlePayrollPending(uid, inc, ext) {
+      let ordId = inc.get('lastPayrollOrderId', '');
+      let ordPath = /databases/$(database)/documents/payrollOrders/$(ordId);
+      return isOwner(uid) && ordId.size() >= 6 &&
+        inc.diff(ext).affectedKeys().hasOnly(['pendingWithdrawalDiamonds', 'lastPayrollOrderId', 'updatedAt']) &&
+        exists(ordPath) && existsAfter(ordPath) &&
+        get(ordPath).data.hostUid == uid &&
+        get(ordPath).data.status == 'host_confirming' &&
+        getAfter(ordPath).data.status == 'completed' &&
+        inc.get('pendingWithdrawalDiamonds', 0) >= 0 &&
+        inc.get('pendingWithdrawalDiamonds', 0) <= ext.get('pendingWithdrawalDiamonds', 0);
+    }
+
+    function canCreditPayrollAgentGems(agentUid, inc, ext) {
+      let ordId = inc.get('lastPayrollOrderId', '');
+      let ordPath = /databases/$(database)/documents/payrollOrders/$(ordId);
+      let oldWd = ext.get('withdrawalDiamonds', 0);
+      let oldRew = ext.get('rewardPointsBalance', 0);
+      return ordId.size() >= 6 &&
+        inc.diff(ext).affectedKeys().hasOnly(['withdrawalDiamonds', 'rewardPointsBalance', 'lastPayrollOrderId', 'updatedAt']) &&
+        exists(ordPath) && existsAfter(ordPath) &&
+        get(ordPath).data.hostUid == request.auth.uid &&
+        get(ordPath).data.payrollUid == agentUid &&
+        get(ordPath).data.status == 'host_confirming' &&
+        getAfter(ordPath).data.status == 'completed' &&
+        (inc.get('withdrawalDiamonds', 0) - oldWd) == get(ordPath).data.grossGems &&
+        (inc.get('rewardPointsBalance', 0) - oldRew) == get(ordPath).data.grossGems;
     }
 
     function faceTemplatePath(uid) {
@@ -248,7 +403,7 @@ service cloud.firestore {
       return request.auth.uid == userId &&
         ext.get('blueTickVerified', false) == false &&
         ext.get('faceRegistrationBlocked', false) == false &&
-        ext.get('faceVerificationStatus', 'pending_verification') in ['pending_verification', 'processing'] &&
+        ext.get('faceVerificationStatus', 'pending_verification') in ['', 'pending_verification', 'processing', 'duplicate_detected'] &&
         !exists(faceTemplatePath(userId)) &&
         existsAfter(faceTemplatePath(userId)) &&
         getAfter(faceTemplatePath(userId)).data.ownerUid == userId &&
@@ -287,62 +442,121 @@ service cloud.firestore {
       );
     }
 
+    function globalReceiverRewardPercent() {
+      let settingsPath = /databases/$(database)/documents/appSettings/global;
+      let raw = exists(settingsPath) ? get(settingsPath).data.get('receiverRewardPercent', 70) : 70;
+      return (raw is int && raw >= 1 && raw <= 99) ? raw : 70;
+    }
+
+    function giftReceiverPct(giftId) {
+      let cp = /databases/$(database)/documents/giftCatalog/$(giftId);
+      let gr = (giftId is string && giftId.size() >= 1 && exists(cp)) ? get(cp).data.get('receiverRewardPercent', 0) : 0;
+      return (gr is int && gr >= 1 && gr <= 99) ? gr : globalReceiverRewardPercent();
+    }
+
+    function expectedGiftDiamonds(coinsSpent, giftId) {
+      let pct = giftReceiverPct(giftId);
+      let computed = math.floor((coinsSpent * pct) / 100);
+      return computed >= 1 ? computed : (coinsSpent >= 1 ? 1 : 0);
+    }
+
+    function validGiftCatalogPrice(giftId, quantity, coinsSpent) {
+      let catPath = /databases/$(database)/documents/giftCatalog/$(giftId);
+      return !exists(catPath) || (
+        get(catPath).data.get('enabled', true) == true &&
+        get(catPath).data.get('deleted', false) == false &&
+        get(catPath).data.coinCost is int &&
+        get(catPath).data.coinCost >= 1 &&
+        coinsSpent == (get(catPath).data.get('priceCoins', get(catPath).data.coinCost) * quantity)
+      );
+    }
+
     function validGiftLedgerMatch(lg, receiverUid, delta, senderPath) {
       return lg.hostUid == receiverUid &&
         lg.senderUid == request.auth.uid &&
         lg.diamondsAwarded == delta &&
-        lg.coinsSpent is int &&
-        lg.coinsSpent > 0 &&
-        delta <= math.floor((lg.coinsSpent * 99) / 100) &&
+        lg.coinsSpent is int && lg.coinsSpent > 0 &&
+        delta == expectedGiftDiamonds(lg.coinsSpent, lg.get('giftId', '')) &&
         exists(senderPath) &&
-        getAfter(senderPath).data.coinsBalance == (get(senderPath).data.coinsBalance - lg.coinsSpent);
+        getAfter(senderPath).data.get('coinsBalance', 0) == (get(senderPath).data.get('coinsBalance', 0) - lg.coinsSpent);
     }
 
     function validDirectTransferMatch(tr, receiverUid, delta, senderPath) {
       return tr.receiverUid == receiverUid &&
         tr.senderUid == request.auth.uid &&
         tr.receiverWithdrawalPoints == delta &&
-        tr.coinsSent is int &&
-        tr.coinsSent > 0 &&
+        tr.coinsSent is int && tr.coinsSent > 0 &&
         exists(senderPath) &&
-        getAfter(senderPath).data.coinsBalance == (get(senderPath).data.coinsBalance - tr.coinsSent);
+        getAfter(senderPath).data.get('coinsBalance', 0) == (get(senderPath).data.get('coinsBalance', 0) - tr.coinsSent);
     }
 
     function canCreditHostDiamondsFromGift(receiverUid, inc, ext) {
       let txId = inc.get('lastGiftDiamondTxId', '');
-      let delta = inc.get('withdrawalDiamonds', 0) - ext.get('withdrawalDiamonds', 0);
+      let extWd = ext.get('withdrawalDiamonds', 0);
+      let extRp = ext.get('rewardPointsBalance', 0);
+      let extTe = ext.get('totalEarnedDiamonds', 0);
+      let delta = inc.get('withdrawalDiamonds', 0) - (extWd is int ? extWd : 0);
       let ledgerPath = /databases/$(database)/documents/diamondLedger/$(txId);
       let senderPath = /databases/$(database)/documents/users/$(request.auth.uid);
       return txId is string && txId.size() >= 4 && txId.size() <= 128 &&
         delta > 0 &&
-        (inc.get('rewardPointsBalance', 0) - ext.get('rewardPointsBalance', 0)) == delta &&
-        (inc.get('totalEarnedDiamonds', 0) - ext.get('totalEarnedDiamonds', 0)) == delta &&
-        inc.get('receivedGiftsCount', 0) >= ext.get('receivedGiftsCount', 0) &&
+        (inc.get('rewardPointsBalance', 0) - (extRp is int ? extRp : 0)) == delta &&
+        (inc.get('totalEarnedDiamonds', 0) - (extTe is int ? extTe : 0)) == delta &&
         inc.diff(ext).affectedKeys().hasOnly([
           'withdrawalDiamonds', 'rewardPointsBalance', 'totalEarnedDiamonds',
-          'receivedGiftsCount', 'lastGiftDiamondTxId', 'updatedAt'
+          'receivedGiftsCount', 'charmLevel', 'lastGiftDiamondTxId', 'updatedAt'
         ]) &&
-        !exists(ledgerPath) &&
-        existsAfter(ledgerPath) &&
+        !exists(ledgerPath) && existsAfter(ledgerPath) &&
+        !isCompleteFinancialFrozenDoc(ext) &&
+        !isCoinFrozenDoc(get(senderPath).data) &&
         validGiftLedgerMatch(getAfter(ledgerPath).data, receiverUid, delta, senderPath);
     }
 
     function canCreditDirectCoinTransfer(receiverUid, inc, ext) {
       let txId = inc.get('lastDirectCoinTxId', '');
-      let delta = inc.get('withdrawalDiamonds', 0) - ext.get('withdrawalDiamonds', 0);
+      let extWd = ext.get('withdrawalDiamonds', 0);
+      let extRp = ext.get('rewardPointsBalance', 0);
+      let extTe = ext.get('totalEarnedDiamonds', 0);
+      let delta = inc.get('withdrawalDiamonds', 0) - (extWd is int ? extWd : 0);
       let transferPath = /databases/$(database)/documents/directCoinTransfers/$(txId);
       let senderPath = /databases/$(database)/documents/users/$(request.auth.uid);
       return txId is string && txId.size() >= 4 && txId.size() <= 128 &&
         delta > 0 &&
-        (inc.get('rewardPointsBalance', 0) - ext.get('rewardPointsBalance', 0)) == delta &&
-        (inc.get('totalEarnedDiamonds', 0) - ext.get('totalEarnedDiamonds', 0)) == delta &&
+        (inc.get('rewardPointsBalance', 0) - (extRp is int ? extRp : 0)) == delta &&
+        (inc.get('totalEarnedDiamonds', 0) - (extTe is int ? extTe : 0)) == delta &&
         inc.diff(ext).affectedKeys().hasOnly([
           'withdrawalDiamonds', 'rewardPointsBalance', 'totalEarnedDiamonds',
           'lastDirectCoinTxId', 'updatedAt'
         ]) &&
-        !exists(transferPath) &&
-        existsAfter(transferPath) &&
+        !exists(transferPath) && existsAfter(transferPath) &&
+        !isCompleteFinancialFrozenDoc(ext) &&
+        !isCoinFrozenDoc(get(senderPath).data) &&
         validDirectTransferMatch(getAfter(transferPath).data, receiverUid, delta, senderPath);
+    }
+
+    function canApprovedAgencyCreditRecipient(targetUid, inc, ext) {
+      let txId = inc.get('lastCoinTradeTxId', '');
+      let rcPath = /databases/$(database)/documents/coinRecharges/$(txId);
+      let agPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let rc = getAfter(rcPath).data;
+      let agB = get(agPath).data;
+      let agA = getAfter(agPath).data;
+      let delta = inc.get('coinsBalance', 0) - ext.get('coinsBalance', 0);
+      return isApprovedAgentRaw() &&
+        !isCompleteFinancialFrozenDoc(ext) &&
+        !isCoinFrozenDoc(agB) &&
+        txId is string && txId.size() >= 4 && txId.size() <= 128 &&
+        delta > 0 &&
+        inc.diff(ext).affectedKeys().hasOnly(['coinsBalance', 'lastCoinTradeTxId', 'updatedAt']) &&
+        !exists(rcPath) && existsAfter(rcPath) &&
+        rc.actorUid == request.auth.uid &&
+        rc.actorRole == 'agency_trader' &&
+        rc.direction == 'add' &&
+        rc.targetUid == targetUid &&
+        rc.amountCoins == delta &&
+        exists(agPath) &&
+        ((agB.get('tradableCoinsBalance', 0) - agA.get('tradableCoinsBalance', 0)) == delta ||
+         (agB.get('coinsBalance', 0) - agA.get('coinsBalance', 0)) == delta);
     }
 
     function canStaffUpdateUser(d, inc, ext) {
@@ -353,14 +567,14 @@ service cloud.firestore {
           keys.hasOnly([
             'displayName', 'username', 'lalaId', 'bio', 'countryCode', 'countryName', 'vipTier',
             'specialBadge', 'accountStatus', 'assignedBadges', 'assignedFrames',
-            'equippedFrameId', 'equippedIdFrameId', 'equippedLiveFrameId', 'equippedEntryEffectId',
-            'equippedFrameUrl', 'equippedIdFrameUrl', 'equippedLiveFrameUrl', 'equippedEntryEffectUrl',
-            'equippedFrameScale', 'equippedIdFrameScale',
             'coinSellerBadge', 'bdBadge', 'agencyBadge', 'updatedAt'
-          ])) ||
+          ].concat(eqKeys()))) ||
         ((d.get('permCoinManagement', false) == true || d.get('permRewardsManagement', false) == true || d.get('permWithdrawalManagement', false) == true) &&
+          !isCompleteFinancialFrozenDoc(ext) &&
+          !isCoinFrozenDoc(ext) &&
+          !isDiamondFrozenDoc(ext) &&
           keys.hasOnly([
-            'coinsBalance', 'pointsBalance', 'rewardPointsBalance',
+            'coinsBalance', 'tradableCoinsBalance', 'pointsBalance', 'rewardPointsBalance',
             'withdrawalDiamonds', 'pendingWithdrawalDiamonds', 'updatedAt'
           ])) ||
         (d.get('permCoinSellerManagement', false) == true &&
@@ -395,7 +609,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function incoming() {
@@ -412,350 +626,347 @@ service cloud.firestore {
 
     // --- VALIDATION BLUEPRINTS ---
 
-    function isValidUserProfile(d) {
-      return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
-        d.lalaId is string && d.lalaId.size() >= 4 && d.lalaId.size() <= 24 &&
-        d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 60 &&
-        optStr(d, 'username', 40) && optStr(d, 'phoneNumber', 32) &&
-        d.countryCode is string && d.countryCode.size() >= 2 && d.countryCode.size() <= 8 &&
-        d.role in ['user', 'ceo', 'main_admin', 'general_manager', 'bd_manager', 'agency_manager', 'finance_admin', 'customer_support', 'moderator', 'coin_seller', 'agency_owner', 'host'] &&
-        nonNeg(d, 'coinsBalance') && nonNeg(d, 'pointsBalance') && nonNeg(d, 'rewardPointsBalance') &&
-        nonNeg(d, 'withdrawalDiamonds') && nonNeg(d, 'pendingWithdrawalDiamonds') && nonNeg(d, 'totalEarnedDiamonds') &&
-        nonNeg(d, 'streamingXp') && nonNeg(d, 'validStreamingMinutes') && nonNeg(d, 'monthlyValidSessions') &&
-        nonNeg(d, 'totalGiftedCoins') && nonNeg(d, 'vipExpiresAtMillis') &&
-        d.get('userLevel', 1) is int && d.get('userLevel', 1) <= 100 &&
-        d.get('streamingLevel', 1) is int && d.get('streamingLevel', 1) >= 1 && d.get('streamingLevel', 1) <= 25 &&
-        d.get('vipTier', 0) is int && d.get('vipTier', 0) <= 10 &&
-        optStr(d, 'equippedFrameId', 64) && optStr(d, 'equippedIdFrameId', 64) &&
-        optStr(d, 'equippedLiveFrameId', 64) && optStr(d, 'equippedEntryEffectId', 64) &&
-        optStr(d, 'equippedFrameUrl', 250000) && optStr(d, 'equippedIdFrameUrl', 250000) &&
-        optStr(d, 'equippedLiveFrameUrl', 250000) && optStr(d, 'equippedEntryEffectUrl', 250000) &&
-        optStr(d, 'coinSellerCode', 32) && optStr(d, 'lastGiftDiamondTxId', 128) && optStr(d, 'lastDirectCoinTxId', 128) &&
-        optBool(d, 'coinSellerActive') && optBool(d, 'coinSellerBadgeOverride') &&
-        optBool(d, 'bdBadge') && optBool(d, 'agencyBadge') &&
-        optBool(d, 'blueTickVerified') && optBool(d, 'faceRegistrationBlocked') &&
-        optStr(d, 'faceTemplateId', 128) && nonNeg(d, 'faceVerifiedAtMillis') &&
-        isValidFaceStatus(d.get('faceVerificationStatus', 'pending_verification')) &&
-        optList(d, 'assignedBadges', 24) && optList(d, 'assignedFrames', 24) &&
-        d.get('accountStatus', 'active') in ['active', 'muted', 'suspended', 'banned'] &&
-        d.get('profilePrivacy', 'public') in ['public', 'friends', 'private'] &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
-    }
-
-    function isValidUserProfileUpdate(d) {
-      return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
-        d.lalaId is string && d.lalaId.size() >= 4 && d.lalaId.size() <= 24 &&
-        d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 60 &&
-        d.role in ['user', 'ceo', 'main_admin', 'general_manager', 'bd_manager', 'agency_manager', 'finance_admin', 'customer_support', 'moderator', 'coin_seller', 'agency_owner', 'host'] &&
-        d.get('coinsBalance', 0) >= 0 &&
-        d.get('pointsBalance', 0) >= 0 &&
-        d.get('rewardPointsBalance', 0) >= 0 &&
-        d.get('withdrawalDiamonds', 0) >= 0 &&
-        d.get('pendingWithdrawalDiamonds', 0) >= 0 &&
+    function isValidUserCore(d) {
+      return s(d.userId, 1, 128) && s(d.lalaId, 4, 24) && s(d.displayName, 1, 60) &&
+        d.role in ['user', 'ceo', 'admin', 'sub_admin', 'main_admin', 'general_manager', 'bd_manager', 'agency_manager', 'finance_manager', 'finance_admin', 'support', 'customer_support', 'moderator', 'coin_seller', 'agency_owner', 'host'] &&
+        d.get('coinsBalance', 0) >= 0 && d.get('tradableCoinsBalance', 0) >= 0 &&
+        d.get('pointsBalance', 0) >= 0 && d.get('rewardPointsBalance', 0) >= 0 &&
+        d.get('withdrawalDiamonds', 0) >= 0 && d.get('pendingWithdrawalDiamonds', 0) >= 0 &&
         d.get('totalEarnedDiamonds', 0) >= 0 &&
-        d.get('userLevel', 1) <= 100 &&
+        (!('financialFreezeActive' in d) || (
+          d.get('frozenCoins', 0) >= 0 && d.get('frozenRechargeCoins', 0) >= 0 &&
+          d.get('frozenDiamonds', 0) >= 0 && d.get('frozenWithdrawalDiamonds', 0) >= 0 &&
+          d.get('financialFreezeMode', 'none') in ['none', 'freeze_recharge_coins', 'freeze_withdraw_diamonds', 'freeze_all_coins', 'freeze_all_diamonds', 'complete_financial_freeze']
+        )) &&
+        d.get('userLevel', 1) >= 0 && d.get('userLevel', 1) <= 300 &&
         d.get('streamingLevel', 1) >= 1 && d.get('streamingLevel', 1) <= 25 &&
         d.get('vipTier', 0) <= 10 &&
-        optBool(d, 'blueTickVerified') && optBool(d, 'faceRegistrationBlocked') &&
-        optStr(d, 'faceTemplateId', 128) && nonNeg(d, 'faceVerifiedAtMillis') &&
         isValidFaceStatus(d.get('faceVerificationStatus', 'pending_verification')) &&
         d.get('accountStatus', 'active') in ['active', 'muted', 'suspended', 'banned'] &&
         d.get('profilePrivacy', 'public') in ['public', 'friends', 'private'] &&
         isValidTimestamp(d.updatedAt);
     }
 
+    function isValidUserProfile(d) {
+      return isValidUserCore(d) &&
+        s(d.countryCode, 2, 8) &&
+        optStr(d, 'username', 40) && optStr(d, 'phoneNumber', 32) &&
+        d.get('streamingXp', 0) >= 0 && d.get('totalGiftedCoins', 0) >= 0 &&
+        d.get('vipExpiresAtMillis', 0) >= 0 &&
+        optList(d, 'assignedBadges', 24) && optList(d, 'assignedFrames', 24) &&
+        isValidTimestamp(d.createdAt);
+    }
+
+    function isValidUserProfileUpdate(d) {
+      return isValidUserCore(d);
+    }
+
     function isValidPublicProfile(d) {
-      return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
-        d.lalaId is string && d.lalaId.size() >= 4 && d.lalaId.size() <= 24 &&
-        d.displayName is string && d.displayName.size() >= 1 && d.displayName.size() <= 60 &&
+      return s(d.userId, 1, 128) && s(d.lalaId, 4, 24) && s(d.displayName, 1, 60) &&
         (!('profilePrivacy' in d) || d.profilePrivacy in ['public', 'friends', 'private']) &&
-        d.get('vipTier', 0) is int && d.get('vipTier', 0) >= 0 && d.get('vipTier', 0) <= 10 &&
-        d.get('userLevel', 1) is int && d.get('userLevel', 1) >= 1 && d.get('userLevel', 1) <= 100 &&
-        d.get('streamingLevel', 1) is int && d.get('streamingLevel', 1) >= 1 && d.get('streamingLevel', 1) <= 25 &&
-        d.get('vipExpiresAtMillis', 0) >= 0 && d.get('streamingXp', 0) >= 0 && d.get('totalGiftedCoins', 0) >= 0 &&
-        d.get('followersCount', 0) >= 0 && d.get('followingCount', 0) >= 0 && d.get('friendsCount', 0) >= 0 &&
-        d.get('totalLikes', 0) >= 0 && d.get('receivedGiftsCount', 0) >= 0 && d.get('rewardPointsTotal', 0) >= 0 &&
-        d.get('coinSellerActive', false) is bool && d.get('coinSellerBadge', false) is bool &&
-        d.get('bdBadge', false) is bool && d.get('agencyBadge', false) is bool &&
-        d.get('hostVerified', false) is bool && d.get('blueTickVerified', false) is bool && d.get('online', false) is bool &&
+        n(d.get('vipTier', 0), 0, 10) && n(d.get('userLevel', 1), 0, 300) && n(d.get('streamingLevel', 1), 1, 25) &&
+        nonNeg(d, 'vipExpiresAtMillis') && nonNeg(d, 'streamingXp') && nonNeg(d, 'totalGiftedCoins') &&
+        nonNeg(d, 'followersCount') && nonNeg(d, 'followingCount') && nonNeg(d, 'friendsCount') &&
+        nonNeg(d, 'totalLikes') && nonNeg(d, 'receivedGiftsCount') && nonNeg(d, 'rewardPointsTotal') &&
+        optBool(d, 'coinSellerActive') && optBool(d, 'coinSellerBadge') &&
+        optBool(d, 'bdBadge') && optBool(d, 'agencyBadge') &&
+        optBool(d, 'hostVerified') && optBool(d, 'blueTickVerified') && optBool(d, 'online') &&
+        optStr(d, 'displayNameLower', 60) && optStr(d, 'lalaIdLower', 24) && optStr(d, 'countryLower', 60) &&
         isValidFaceStatus(d.get('faceVerificationStatus', 'pending_verification')) &&
         isValidTimestamp(d.updatedAt);
     }
 
     function isValidWallet(d) {
-      return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
+      return s(d.userId, 1, 128) &&
         d.walletType in ['coins', 'reward_points', 'agency_commission', 'seller_inventory'] &&
         d.currency in ['COINS', 'POINTS'] &&
-        d.availableBalance is int && d.availableBalance >= 0 &&
-        d.lockedBalance is int && d.lockedBalance >= 0 &&
-        d.lifetimeEarned is int && d.lifetimeEarned >= 0 &&
-        d.lifetimeSpent is int && d.lifetimeSpent >= 0 &&
-        d.conversionRate is int && d.conversionRate >= 1 && d.conversionRate <= 1000 &&
+        i0(d.availableBalance) && i0(d.lockedBalance) && i0(d.lifetimeEarned) && i0(d.lifetimeSpent) &&
+        n(d.conversionRate, 1, 1000) &&
         d.status in ['active', 'frozen', 'closed'] &&
-        (!('agencyUid' in d) || (d.agencyUid is string && d.agencyUid.size() <= 128)) &&
-        isValidTimestamp(d.createdAt) &&
-        isValidTimestamp(d.updatedAt);
+        optStr(d, 'agencyUid', 128) &&
+        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
 
     function isValidWalletTransaction(data) {
-      return data.userId is string && data.userId.size() <= 128 &&
-        data.type in ['coin_topup', 'coin_recharge', 'admin_adjust', 'point_exchange', 'gift_sent', 'gift_received', 'direct_sent', 'direct_received', 'agency_commission', 'transfer', 'reward_claim', 'salary_payout', 'withdrawal', 'redeem_code', 'store_purchase'] &&
+      return s(data.userId, 0, 128) &&
+        data.type in ['coin_topup', 'coin_recharge', 'coin_trade_sent', 'admin_adjust', 'point_exchange', 'gift_sent', 'gift_received', 'direct_sent', 'direct_received', 'agency_commission', 'transfer', 'reward_claim', 'task_reward', 'video_call', 'event_reward', 'salary_payout', 'withdrawal', 'redeem_code', 'store_purchase', 'game_bet', 'game_win'] &&
         data.direction in ['gain', 'expense'] &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        s(data.title, 1, 120) &&
         data.accountType in ['Coins account', 'Agent Account', 'Points', 'Reward Wallet'] &&
-        (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 64)) &&
-        data.amount is int && data.amount > 0 &&
-        data.balanceAfter is int && data.balanceAfter >= 0 &&
+        optStr(data, 'targetId', 64) &&
+        i1(data.amount) && i0(data.balanceAfter) &&
         data.status in ['completed', 'pending', 'rejected'] &&
         isValidTimestamp(data.createdAt);
     }
 
     function isValidWatchHistory(data) {
-      return data.userId is string && data.userId.size() <= 128 &&
-        data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
-        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60 &&
-        (!('hostLalaId' in data) || (data.hostLalaId is string && data.hostLalaId.size() <= 24)) &&
-        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
-        isValidTimestamp(data.watchedAt);
+      return s(data.roomId, 1, 128) && isValidTimestamp(data.watchedAt);
     }
 
     function isValidInventoryItem(data) {
-      return data.userId is string && data.userId.size() <= 128 &&
-        data.storeItemId is string && data.storeItemId.size() >= 1 && data.storeItemId.size() <= 64 &&
-        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
-        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
-        (!('itemType' in data) || data.itemType in ['store', 'frame', 'entry_effect', 'ride', 'badge', 'gift', 'bag', 'unique_id']) &&
-        data.rarity in ['COMMON', 'SR', 'SSR', 'LEGENDARY'] &&
-        data.equipped is bool &&
-        (!('permanent' in data) || data.permanent is bool) &&
-        (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis >= 0)) &&
-        (!('expiresLabel' in data) || (data.expiresLabel is string && data.expiresLabel.size() <= 40)) &&
-        isValidTimestamp(data.acquiredAt);
+      return s(data.storeItemId, 1, 64) && data.equipped is bool && isValidTimestamp(data.acquiredAt);
     }
 
     function isValidBlockedUser(data) {
-      return data.userId is string && data.userId.size() <= 128 &&
-        data.targetUserId is string && data.targetUserId.size() >= 1 && data.targetUserId.size() <= 128 &&
-        data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 60 &&
-        (!('targetLalaId' in data) || (data.targetLalaId is string && data.targetLalaId.size() <= 24)) &&
-        isValidTimestamp(data.blockedAt);
+      return s(data.targetUserId, 1, 128) && isValidTimestamp(data.blockedAt);
     }
 
     function isValidNotification(data) {
-      return data.userId is string && data.userId.size() <= 128 &&
-        data.category in ['official_announcement', 'account_security', 'system_message', 'stranger_message', 'withdrawal_notification', 'earnings_notification'] &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
-        data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
-        data.verifiedOfficial is bool &&
-        data.read is bool &&
+      return s(data.userId, 0, 128) &&
+        data.category in [
+          'official_announcement', 'account_security', 'system_message',
+          'stranger_message', 'withdrawal_notification', 'earnings_notification',
+          'new_follower', 'live_started', 'gift_received', 'audio_room_invite',
+          'video_call_request', 'vip_notification', 'admin_announcement'
+        ] &&
+        s(data.title, 1, 120) && s(data.body, 1, 1000) &&
+        data.verifiedOfficial is bool && data.read is bool &&
         isValidTimestamp(data.createdAt);
     }
 
     function isValidFcmToken(data) {
-      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-        data.deviceId is string && data.deviceId.size() >= 1 && data.deviceId.size() <= 128 &&
-        data.token is string && data.token.size() >= 20 && data.token.size() <= 512 &&
-        data.platform in ['android', 'ios', 'web'] &&
-        optStr(data, 'appVersion', 32) &&
-        (!('sdkInt' in data) || (data.sdkInt is int && data.sdkInt >= 21 && data.sdkInt <= 100)) &&
-        optBool(data, 'notificationsEnabled') &&
-        optBool(data, 'active') &&
-        isValidTimestamp(data.updatedAt) &&
-        (!('createdAt' in data) || isValidTimestamp(data.createdAt));
+      return s(data.userId, 1, 128) && s(data.token, 20, 512) &&
+        data.platform in ['android', 'ios', 'web'] && isValidTimestamp(data.updatedAt);
     }
 
     function isValidSupportDraft(data) {
-      return data.userId is string && data.userId.size() <= 128 &&
-        data.category is string && data.category.size() <= 60 &&
-        (!('issueDetail' in data) || (data.issueDetail is string && data.issueDetail.size() <= 80)) &&
-        data.description is string && data.description.size() <= 250 &&
-        (!('reportedUserId' in data) || (data.reportedUserId is string && data.reportedUserId.size() <= 40)) &&
-        isValidTimestamp(data.updatedAt);
+      return s(data.description, 0, 250) && isValidTimestamp(data.updatedAt);
     }
 
     function isValidLiveRoom(d) {
-      return d.hostUid is string && d.hostUid.size() <= 128 &&
-        d.hostName is string && d.hostName.size() <= 60 &&
-        d.hostLalaId is string && d.hostLalaId.size() <= 24 &&
-        d.hostCountry is string && d.hostCountry.size() <= 32 &&
-        d.title is string && d.title.size() >= 1 && d.title.size() <= 100 &&
-        d.category is string && d.category.size() <= 40 &&
-        d.language is string && d.language.size() <= 40 &&
-        d.roomType in ['video', 'voice_party'] &&
-        d.seatCount is int && d.seatCount >= 0 && d.seatCount <= 18 &&
+      return s(d.hostUid, 0, 128) && s(d.hostName, 0, 60) && s(d.hostLalaId, 0, 24) && s(d.hostCountry, 0, 32) &&
+        s(d.title, 1, 100) && s(d.category, 0, 40) && s(d.language, 0, 40) &&
+        d.roomType in ['video', 'voice_party'] && n(d.seatCount, 0, 25) &&
         d.privateRoom is bool && d.pkActive is bool &&
         d.status in ['live', 'ended', 'suspended'] &&
-        d.get('viewerCount', 0) >= 0 && d.get('pointsEarned', 0) >= 0 &&
-        d.get('durationSeconds', 0) >= 0 && d.get('newFollowers', 0) >= 0 &&
-        d.get('pkScoreHost', 0) >= 0 && d.get('pkScoreOpponent', 0) >= 0 &&
-        d.get('wishTarget', 0) >= 0 && d.get('wishProgress', 0) >= 0 &&
-        d.get('lastHeartbeatMillis', 0) >= 0 && d.get('endedAtMillis', 0) >= 0 &&
+        nonNeg(d, 'viewerCount') && nonNeg(d, 'pointsEarned') && nonNeg(d, 'durationSeconds') && nonNeg(d, 'newFollowers') &&
+        nonNeg(d, 'pkScoreHost') && nonNeg(d, 'pkScoreOpponent') && nonNeg(d, 'wishTarget') && nonNeg(d, 'wishProgress') &&
+        nonNeg(d, 'lastHeartbeatMillis') && nonNeg(d, 'endedAtMillis') && nonNeg(d, 'chatClearedAtMillis') &&
         d.get('coverMode', 'professional') in ['professional', 'chill'] &&
         d.get('micRequestScope', 'all') in ['all', 'fans', 'fan_club'] &&
-        d.get('allowAudienceGifts', true) is bool && d.get('invisibleSpectators', false) is bool && d.get('micApprovalRequired', false) is bool &&
-        d.get('hostStreamingLevel', 1) is int && d.get('hostStreamingLevel', 1) >= 1 && d.get('hostStreamingLevel', 1) <= 25 &&
-        (!('mutedUserUids' in d) || (d.mutedUserUids is list && d.mutedUserUids.size() <= 500)) &&
-        (!('kickedUids' in d) || (d.kickedUids is list && d.kickedUids.size() <= 500)) &&
+        optBool(d, 'allowAudienceGifts') && optBool(d, 'invisibleSpectators') && optBool(d, 'micApprovalRequired') &&
+        n(d.get('hostStreamingLevel', 1), 0, 300) &&
+        optList(d, 'mutedUserUids', 500) && optList(d, 'kickedUids', 500) &&
+        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+    }
+
+    // Phase 6: Room Owner / Admin / Moderator RBAC & Timed/Lifetime Ban Helpers
+    function roomDocPath(roomId) {
+      return /databases/$(database)/documents/liveRooms/$(roomId);
+    }
+
+    function roomRoleDocPath(roomId, uid) {
+      return /databases/$(database)/documents/liveRooms/$(roomId)/roles/$(uid);
+    }
+
+    function roomBanDocPath(roomId, uid) {
+      return /databases/$(database)/documents/liveRooms/$(roomId)/bans/$(uid);
+    }
+
+    function isRoomOwner(roomId) {
+      return exists(roomDocPath(roomId)) &&
+        get(roomDocPath(roomId)).data.hostUid == request.auth.uid;
+    }
+
+    function isRoomOwnerOrCeo(roomId) {
+      return isRoomOwner(roomId) || isCeo();
+    }
+
+    function seatStaffKeys() {
+      return [
+        'occupantUid', 'occupantName', 'occupantLevel', 'occupantVipTier', 'occupantSessionId',
+        'avatarUri', 'giftTotal', 'videoEnabled', 'seatReaction', 'muted', 'hostMuted',
+        'leaseExpiresAtMillis', 'lastHeartbeatMillis', 'updatedAt'
+      ];
+    }
+
+    function seatHostKeys() {
+      return [
+        'occupantUid', 'occupantName', 'occupantLevel', 'occupantVipTier', 'occupantSessionId',
+        'avatarUri', 'giftTotal', 'videoEnabled', 'seatReaction', 'muted', 'hostMuted', 'locked',
+        'leaseExpiresAtMillis', 'lastHeartbeatMillis', 'updatedAt'
+      ];
+    }
+
+    function isAnyRoomStaff(roomId) {
+      let rp = roomRoleDocPath(roomId, request.auth.uid);
+      return exists(rp) && get(rp).data.role in ['admin', 'moderator'];
+    }
+
+    function hasRoomRolePermDoc(rd, permKey) {
+      return rd.role in ['admin', 'moderator'] && rd.get(permKey, false) == true;
+    }
+
+    function hasRoomRolePerm(roomId, permKey) {
+      let rp = roomRoleDocPath(roomId, request.auth.uid);
+      return exists(rp) && hasRoomRolePermDoc(get(rp).data, permKey);
+    }
+
+    function isRoomAdminWithPermDoc(rd, permKey) {
+      return rd.role == 'admin' && rd.get(permKey, false) == true;
+    }
+
+    function isRoomAdminWithPerm(roomId, permKey) {
+      let rp = roomRoleDocPath(roomId, request.auth.uid);
+      return exists(rp) && isRoomAdminWithPermDoc(get(rp).data, permKey);
+    }
+
+    function canUpdateLiveRoomByRoleDoc(rd, changed) {
+      return (changed.hasOnly(['mutedUserUids', 'updatedAt']) && rd.role in ['admin', 'moderator'] && rd.get('canMuteUsers', false) == true) ||
+        (changed.hasOnly(['kickedUids', 'updatedAt']) && rd.role == 'admin' && rd.get('canRemoveUsers', false) == true) ||
+        (changed.hasOnly(['chatClearedAtMillis', 'updatedAt']) && rd.role in ['admin', 'moderator'] && rd.get('canModerateChat', false) == true) ||
+        (changed.hasOnly(['micRequests', 'updatedAt']) && rd.role == 'admin' && rd.get('canManageSeatRequests', false) == true) ||
+        (changed.hasOnly(['announcementText', 'updatedAt']) && rd.role == 'admin' && rd.get('canManageAnnouncements', false) == true);
+    }
+
+    function canUpdateLiveRoomByRole(roomId, changed) {
+      let rp = roomRoleDocPath(roomId, request.auth.uid);
+      return exists(rp) && canUpdateLiveRoomByRoleDoc(get(rp).data, changed);
+    }
+
+    function targetIsRoomAdminOrOwner(roomId, targetUid) {
+      let rp = roomRoleDocPath(roomId, targetUid);
+      return (exists(roomDocPath(roomId)) && get(roomDocPath(roomId)).data.hostUid == targetUid) ||
+        (exists(rp) && get(rp).data.role == 'admin');
+    }
+
+    function isActivelyBannedDoc(bd) {
+      return bd.get('lifetime', false) == true ||
+        bd.get('durationKey', '') == 'lifetime' ||
+        (bd.get('expiresAtMillis', 0) is int && bd.get('expiresAtMillis', 0) > request.time.toMillis());
+    }
+
+    function isActivelyBannedInRoom(roomId, uid) {
+      let bp = roomBanDocPath(roomId, uid);
+      return exists(bp) && isActivelyBannedDoc(get(bp).data);
+    }
+
+    function isValidRoomRoleAssignment(d, roomId, targetUid) {
+      return d.roomId == roomId &&
+        d.targetUid == targetUid &&
+        s(d.displayName, 1, 60) &&
+        d.role in ['admin', 'moderator'] &&
+        s(d.assignedByUid, 1, 128) &&
+        optStr(d, 'avatarUri', 250000) &&
+        d.canMuteUsers is bool &&
+        d.canModerateChat is bool &&
+        d.canRemoveUsers is bool &&
+        d.canManageSeatRequests is bool &&
+        d.canManageAnnouncements is bool &&
+        (!('createdAt' in d) || isValidTimestamp(d.createdAt)) &&
+        isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidRoomBanRecord(d, roomId, targetUid) {
+      return d.roomId == roomId && d.targetUid == targetUid &&
+        s(d.targetName, 1, 60) && s(d.bannedByUid, 1, 128) && s(d.bannedByName, 1, 60) &&
+        d.bannedByRole in ['owner', 'admin', 'moderator'] &&
+        d.durationKey in ['1m', '1h', '1d', '7d', 'lifetime'] &&
+        d.lifetime is bool &&
+        ((d.durationKey == 'lifetime' && d.lifetime == true && d.expiresAtMillis == 0) ||
+          (d.durationKey != 'lifetime' && d.lifetime == false && i1(d.expiresAtMillis))) &&
+        s(d.reason, 0, 160) && i0(d.bannedAtMillis) &&
         isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
 
     function isValidLiveRoomMessage(d) {
-      return d.roomId is string && d.roomId.size() >= 1 && d.roomId.size() <= 128 &&
-        d.senderUid is string && d.senderUid.size() >= 1 && d.senderUid.size() <= 128 &&
-        d.senderName is string && d.senderName.size() >= 1 && d.senderName.size() <= 60 &&
-        d.get('senderLevel', 1) is int && d.get('senderLevel', 1) >= 1 && d.get('senderLevel', 1) <= 200 &&
-        d.get('senderVipTier', 0) is int && d.get('senderVipTier', 0) >= 0 && d.get('senderVipTier', 0) <= 10 &&
-        d.get('senderStreamingLevel', 1) is int && d.get('senderStreamingLevel', 1) >= 1 && d.get('senderStreamingLevel', 1) <= 25 &&
+      return s(d.roomId, 1, 128) && s(d.senderUid, 1, 128) && s(d.senderName, 1, 60) &&
+        n(d.get('senderLevel', 1), 1, 200) && n(d.get('senderVipTier', 0), 0, 10) && n(d.get('senderStreamingLevel', 1), 1, 25) &&
         optStr(d, 'senderAvatarUri', 2048) && optStr(d, 'senderFrameId', 64) && optStr(d, 'senderAgencyBadge', 40) &&
-        optStr(d, 'entryEffectId', 64) && optStr(d, 'giftName', 60) && optStr(d, 'stickerCode', 40) && optStr(d, 'bubbleStyle', 40) &&
-        optBool(d, 'senderIsModerator') && nonNeg(d, 'giftValue') &&
+        optStr(d, 'entryEffectId', 64) && optStr(d, 'giftName', 60) && optStr(d, 'giftEmoji', 16) &&
+        optStr(d, 'giftCategory', 40) && optStr(d, 'receiverName', 60) &&
+        optStr(d, 'stickerCode', 40) && optStr(d, 'bubbleStyle', 40) &&
+        optBool(d, 'senderIsModerator') && nonNeg(d, 'giftValue') && nonNeg(d, 'giftQuantity') &&
         d.type in ['chat', 'join', 'gift', 'system', 'sticker', 'dice', 'megaphone'] &&
-        d.text is string && d.text.size() >= 1 && d.text.size() <= 300 &&
-        isValidTimestamp(d.createdAt);
+        s(d.text, 1, 300) && isValidTimestamp(d.createdAt);
     }
 
     function isValidLiveRoomSeat(d) {
-      return d.roomId is string && d.roomId.size() >= 1 && d.roomId.size() <= 128 &&
-        d.hostUid is string && d.hostUid.size() >= 1 && d.hostUid.size() <= 128 &&
-        d.seatNumber is int && d.seatNumber >= 1 && d.seatNumber <= 18 &&
+      return s(d.roomId, 1, 128) && s(d.hostUid, 1, 128) && n(d.seatNumber, 1, 25) &&
         optStr(d, 'occupantUid', 128) && optStr(d, 'occupantName', 60) && optStr(d, 'occupantSessionId', 64) &&
         optStr(d, 'avatarUri', 250000) && optStr(d, 'seatReaction', 40) &&
-        d.get('occupantLevel', 1) is int && d.get('occupantLevel', 1) >= 1 && d.get('occupantLevel', 1) <= 100 &&
-        d.get('occupantVipTier', 0) is int && d.get('occupantVipTier', 0) >= 0 && d.get('occupantVipTier', 0) <= 10 &&
+        n(d.get('occupantLevel', 1), 0, 300) && n(d.get('occupantVipTier', 0), 0, 10) &&
         nonNeg(d, 'giftTotal') && nonNeg(d, 'leaseExpiresAtMillis') && nonNeg(d, 'lastHeartbeatMillis') &&
         optBool(d, 'videoEnabled') && optBool(d, 'hostMuted') &&
-        d.muted is bool && d.locked is bool &&
-        isValidTimestamp(d.updatedAt);
+        d.muted is bool && d.locked is bool && isValidTimestamp(d.updatedAt);
     }
 
-    function isValidLiveEvent(data) {
-      return data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
-        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60 &&
-        data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
-        data.category is string && data.category.size() >= 1 && data.category.size() <= 40 &&
-        data.scheduledLabel is string && data.scheduledLabel.size() >= 1 && data.scheduledLabel.size() <= 60 &&
-        data.visibility in ['public', 'followers'] &&
-        data.reminderCount is int && data.reminderCount >= 0 &&
-        isValidTimestamp(data.createdAt);
+    function isValidLiveEvent(d) {
+      return s(d.hostUid, 1, 128) && s(d.hostName, 1, 60) && s(d.title, 1, 100) &&
+        s(d.category, 1, 40) && s(d.scheduledLabel, 1, 60) &&
+        d.visibility in ['public', 'followers'] && nonNeg(d, 'reminderCount') && isValidTimestamp(d.createdAt);
     }
 
-    function isValidSquarePost(data) {
-      return data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
-        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
-        data.authorLalaId is string && data.authorLalaId.size() >= 4 && data.authorLalaId.size() <= 24 &&
-        data.authorCountry is string && data.authorCountry.size() >= 2 && data.authorCountry.size() <= 32 &&
-        (!('authorAvatarUri' in data) || (data.authorAvatarUri is string && data.authorAvatarUri.size() <= 250000)) &&
-        (!('authorGender' in data) || (data.authorGender is string && data.authorGender.size() <= 24)) &&
-        (!('topicTag' in data) || (data.topicTag is string && data.topicTag.size() <= 40)) &&
-        data.content is string && data.content.size() >= 1 && data.content.size() <= 3000 &&
-        data.mediaType in ['text', 'image', 'video', 'reel'] &&
-        (!('mediaUris' in data) || (data.mediaUris is list && data.mediaUris.size() <= 6)) &&
-        (!('sharesCount' in data) || (data.sharesCount is int && data.sharesCount >= 0)) &&
-        (!('sharedByUids' in data) || (data.sharedByUids is list && data.sharedByUids.size() <= 2000)) &&
-        (!('likedByUids' in data) || (data.likedByUids is list && data.likedByUids.size() <= 2000)) &&
-        (!('giftsCount' in data) || (data.giftsCount is int && data.giftsCount >= 0)) &&
-        (!('giftCoinsTotal' in data) || (data.giftCoinsTotal is int && data.giftCoinsTotal >= 0)) &&
-        data.likesCount is int && data.likesCount >= 0 &&
-        data.commentsCount is int && data.commentsCount >= 0 &&
-        data.visibility in ['public', 'followers', 'friends', 'private'] &&
-        isValidTimestamp(data.createdAt) &&
-        isValidTimestamp(data.updatedAt);
-    }
-
-    function isValidSquareComment(data) {
-      return data.postId is string && data.postId.size() >= 1 && data.postId.size() <= 128 &&
-        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
-        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
-        data.text is string && data.text.size() >= 1 && data.text.size() <= 400 &&
-        isValidTimestamp(data.createdAt);
-    }
-
-    function isValidConversation(data) {
-      return data.participantUids is list && data.participantUids.size() >= 2 && data.participantUids.size() <= 50 &&
-        data.participantUids[0] is string && data.participantUids[1] is string &&
-        data.peerName is string && data.peerName.size() >= 1 && data.peerName.size() <= 60 &&
-        (!('peerLalaId' in data) || (data.peerLalaId is string && data.peerLalaId.size() <= 24)) &&
-        (!('isGroup' in data) || data.isGroup is bool) &&
-        data.lastMessage is string && data.lastMessage.size() <= 500 &&
-        (!('typingUids' in data) || (data.typingUids is list && data.typingUids.size() <= 50)) &&
-        (!('lastSenderUid' in data) || (data.lastSenderUid is string && data.lastSenderUid.size() <= 128)) &&
-        (!('lastReadBy' in data) || (data.lastReadBy is list && data.lastReadBy.size() <= 50)) &&
-        isValidTimestamp(data.createdAt) &&
-        isValidTimestamp(data.updatedAt);
-    }
-
-    function isValidDirectMessage(data) {
-      return data.convId is string && data.convId.size() >= 1 && data.convId.size() <= 128 &&
-        data.participantUids is list && data.participantUids.size() >= 2 && data.participantUids.size() <= 50 &&
-        data.participantUids[0] is string && data.participantUids[1] is string &&
-        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
-        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
-        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
-        data.msgType in ['text', 'voice', 'image', 'video', 'sticker'] &&
-        (!('mediaUri' in data) || (data.mediaUri is string && data.mediaUri.size() <= 2000)) &&
-        (!('audioDurationSec' in data) || (data.audioDurationSec is int && data.audioDurationSec >= 0 && data.audioDurationSec <= 600)) &&
-        (!('deliveryStatus' in data) || (data.deliveryStatus in ['sent', 'delivered', 'read'])) &&
-        isValidTimestamp(data.createdAt);
-    }
-
-    function isValidAgentProfile(d) {
-      return d.agentUid is string && d.agentUid.size() >= 1 && d.agentUid.size() <= 128 &&
-        d.agencyName is string && d.agencyName.size() >= 2 && d.agencyName.size() <= 80 &&
-        d.country is string && d.country.size() >= 2 && d.country.size() <= 40 &&
-        d.agentLevel in ['D', 'C', 'B', 'A', 'S'] &&
-        d.commissionRate is int && d.commissionRate >= 0 && d.commissionRate <= 50 &&
-        d.inviteCode is string && d.inviteCode.size() >= 4 && d.inviteCode.size() <= 24 &&
-        d.status in ['pending', 'approved', 'rejected', 'suspended'] &&
-        d.hostCount is int && d.hostCount >= 0 &&
-        d.subAgentCount is int && d.subAgentCount >= 0 &&
-        d.earnedToday is int && d.earnedToday >= 0 &&
-        d.accumulatedEarnings is int && d.accumulatedEarnings >= 0 &&
-        d.get('dailyTargetPoints', 0) >= 0 && d.get('monthlyTargetPoints', 0) >= 0 &&
-        d.get('subAgencyCount', 0) >= 0 && d.get('agentActivatedAtMillis', 0) >= 0 &&
-        d.get('enabled', true) is bool && d.get('agentPrivilegeActive', false) is bool &&
-        d.get('canCreateSubAgency', false) is bool && d.get('canManageSubAgencies', false) is bool &&
-        d.get('canTransferAgencies', false) is bool && d.get('canApproveHostRequests', false) is bool &&
-        (!('agentPrivilegeStatus' in d) || d.agentPrivilegeStatus in ['none', 'active', 'suspended', 'removed']) &&
-        d.get('hierarchyDepth', 0) is int && d.get('hierarchyDepth', 0) >= 0 && d.get('hierarchyDepth', 0) <= 10 &&
+    function isValidSquarePost(d) {
+      return s(d.authorUid, 1, 128) && s(d.authorName, 1, 60) && s(d.authorLalaId, 4, 24) && s(d.authorCountry, 2, 32) &&
+        optStr(d, 'authorAvatarUri', 250000) && optStr(d, 'authorGender', 24) && optStr(d, 'topicTag', 40) &&
+        s(d.content, 1, 3000) && d.mediaType in ['text', 'image', 'video', 'reel'] &&
+        optList(d, 'mediaUris', 6) && nonNeg(d, 'sharesCount') && optList(d, 'sharedByUids', 2000) &&
+        optList(d, 'likedByUids', 2000) && nonNeg(d, 'giftsCount') && nonNeg(d, 'giftCoinsTotal') &&
+        nonNeg(d, 'likesCount') && nonNeg(d, 'commentsCount') &&
+        d.visibility in ['public', 'followers', 'friends', 'private'] &&
         isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
 
-    function isValidHostApplication(data) {
-      return data.agentUid is string && data.agentUid.size() >= 1 && data.agentUid.size() <= 128 &&
-        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
-        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 60 &&
-        data.hostLalaId is string && data.hostLalaId.size() >= 4 && data.hostLalaId.size() <= 24 &&
-        data.requestType in ['join', 'leave'] &&
-        data.status in ['pending', 'approved', 'rejected', 'quit'] &&
-        isValidTimestamp(data.createdAt) &&
-        isValidTimestamp(data.updatedAt);
+    function isValidSquareComment(d) {
+      return s(d.postId, 1, 128) && s(d.authorUid, 1, 128) && s(d.authorName, 1, 60) &&
+        s(d.text, 1, 400) && isValidTimestamp(d.createdAt);
+    }
+
+    function isValidConversation(d) {
+      return d.participantUids is list && d.participantUids.size() >= 2 && d.participantUids.size() <= 50 &&
+        d.participantUids[0] is string && d.participantUids[1] is string &&
+        s(d.peerName, 1, 60) && optStr(d, 'peerLalaId', 24) && optBool(d, 'isGroup') &&
+        s(d.lastMessage, 0, 500) && optList(d, 'typingUids', 50) && optStr(d, 'lastSenderUid', 128) &&
+        optList(d, 'lastReadBy', 50) && isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidDirectMessage(d) {
+      return s(d.convId, 1, 128) && d.participantUids is list && d.participantUids.size() >= 2 && d.participantUids.size() <= 50 &&
+        d.participantUids[0] is string && d.participantUids[1] is string &&
+        s(d.senderUid, 1, 128) && s(d.senderName, 1, 60) && s(d.text, 1, 1000) &&
+        d.msgType in ['text', 'voice', 'image', 'video', 'sticker'] &&
+        optStr(d, 'mediaUri', 2000) &&
+        (!('audioDurationSec' in d) || n(d.audioDurationSec, 0, 600)) &&
+        (!('deliveryStatus' in d) || d.deliveryStatus in ['sent', 'delivered', 'read']) &&
+        isValidTimestamp(d.createdAt);
+    }
+
+    function isValidAgentProfile(d) {
+      return s(d.agentUid, 1, 128) && s(d.agencyName, 2, 80) && s(d.country, 2, 40) &&
+        d.agentLevel in ['D', 'C', 'B', 'A', 'S', 'A1', 'A2', 'A3', 'A4', 'A5'] && n(d.commissionRate, 0, 50) &&
+        s(d.inviteCode, 4, 24) && d.status in ['pending', 'approved', 'rejected', 'suspended'] &&
+        nonNeg(d, 'hostCount') && nonNeg(d, 'subAgentCount') && nonNeg(d, 'earnedToday') &&
+        nonNeg(d, 'accumulatedEarnings') && nonNeg(d, 'dailyTargetPoints') && nonNeg(d, 'monthlyTargetPoints') &&
+        nonNeg(d, 'subAgencyCount') && nonNeg(d, 'agentActivatedAtMillis') &&
+        optBool(d, 'enabled') && optBool(d, 'agentPrivilegeActive') && optBool(d, 'canCreateSubAgency') &&
+        optBool(d, 'canManageSubAgencies') && optBool(d, 'canTransferAgencies') && optBool(d, 'canApproveHostRequests') &&
+        (!('agentPrivilegeStatus' in d) || d.agentPrivilegeStatus in ['none', 'active', 'suspended', 'removed']) &&
+        n(d.get('hierarchyDepth', 0), 0, 10) && isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidHostApplication(d) {
+      return s(d.agentUid, 1, 128) && s(d.hostUid, 1, 128) && s(d.hostName, 1, 60) && s(d.hostLalaId, 4, 24) &&
+        d.requestType in ['join', 'leave'] && d.status in ['pending', 'approved', 'rejected', 'quit'] &&
+        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
 
     function isValidSupportTicket(d) {
-      return d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
-        d.userName is string && d.userName.size() >= 1 && d.userName.size() <= 60 &&
+      return s(d.userId, 1, 128) && s(d.userName, 1, 60) &&
         optStr(d, 'userLalaId', 24) && optStr(d, 'reportedUserId', 40) && optStr(d, 'ratingComment', 300) &&
-        d.ticketNumber is string && d.ticketNumber.size() >= 4 && d.ticketNumber.size() <= 32 &&
+        s(d.ticketNumber, 4, 32) &&
         d.category in ['Consult', 'Report Complaints', 'Feedback', 'Business Cooperation'] &&
-        d.issueDetail is string && d.issueDetail.size() >= 1 && d.issueDetail.size() <= 80 &&
-        d.description is string && d.description.size() >= 1 && d.description.size() <= 250 &&
-        d.priority in ['normal', 'urgent'] &&
-        d.status in ['pending', 'waiting_user', 'solved'] &&
-        d.assigneeRole is string && d.assigneeRole.size() <= 32 &&
-        d.get('ratingStars', 0) is int && d.get('ratingStars', 0) >= 0 && d.get('ratingStars', 0) <= 5 &&
-        d.lastMessage is string && d.lastMessage.size() <= 500 &&
+        s(d.issueDetail, 1, 80) && s(d.description, 1, 250) &&
+        d.priority in ['normal', 'urgent'] && d.status in ['pending', 'waiting_user', 'solved'] &&
+        s(d.assigneeRole, 0, 32) && n(d.get('ratingStars', 0), 0, 5) && s(d.lastMessage, 0, 500) &&
         d.unreadForUser is bool && d.unreadForStaff is bool &&
         isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
 
-    function isValidSupportMessage(data) {
-      return data.ticketId is string && data.ticketId.size() >= 1 && data.ticketId.size() <= 128 &&
-        data.ticketOwnerUid is string && data.ticketOwnerUid.size() >= 1 && data.ticketOwnerUid.size() <= 128 &&
-        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
-        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
-        data.senderType in ['user', 'ceo_support', 'system'] &&
-        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000 &&
-        isValidTimestamp(data.createdAt);
+    function isValidSupportMessage(d) {
+      return s(d.ticketId, 1, 128) && s(d.ticketOwnerUid, 1, 128) && s(d.senderUid, 1, 128) &&
+        s(d.senderName, 1, 60) && d.senderType in ['user', 'ceo_support', 'system'] &&
+        s(d.text, 1, 1000) && isValidTimestamp(d.createdAt);
     }
 
     function isValidWithdrawalRequest(d) {
@@ -777,204 +988,111 @@ service cloud.firestore {
     }
 
     function isValidStaffRole(d) {
-      return s(d.userId, 1, 128) && s(d.displayName, 1, 60) &&
-        optStr(d, 'email', 120) && optStr(d, 'lalaId', 24) &&
-        d.role in ['ceo', 'main_admin', 'general_manager', 'bd_manager', 'agency_manager', 'finance_admin', 'customer_support', 'moderator', 'coin_seller'] &&
-        d.active is bool &&
-        d.permUserManagement is bool && d.permCoinManagement is bool && d.permCoinSellerManagement is bool &&
-        d.permAgencyManagement is bool && d.permHostManagement is bool && d.permLiveRoomManagement is bool &&
-        d.permModeration is bool && d.permBannerManagement is bool && d.permLiveBoost is bool &&
-        d.permRewardsManagement is bool && d.permWithdrawalManagement is bool && d.permReports is bool &&
-        d.permAdminCreation is bool && d.permPermissionManagement is bool &&
-        d.coinAdjustLimit is int && d.coinAdjustLimit >= 0 &&
-        s(d.assignedByUid, 1, 128) &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+      return s(d.userId, 1, 128) && d.active is bool &&
+        d.role in ['ceo', 'admin', 'sub_admin', 'main_admin', 'general_manager', 'bd_manager', 'agency_manager', 'finance_manager', 'finance_admin', 'support', 'customer_support', 'moderator', 'coin_seller', 'user'] &&
+        isValidTimestamp(d.updatedAt);
     }
 
     function isValidCoinSeller(d) {
       return s(d.sellerUid, 1, 128) && s(d.sellerCode, 3, 24) &&
         s(d.displayName, 1, 60) && s(d.lalaId, 4, 24) && d.active is bool &&
-        d.coinBalance is int && d.coinBalance >= 0 &&
-        d.dailyLimit is int && d.dailyLimit >= 0 &&
-        d.maxPerTx is int && d.maxPerTx >= 0 &&
-        n(d.commissionRate, 0, 40) &&
-        d.totalCoinsSold is int && d.totalCoinsSold >= 0 &&
-        d.totalOrders is int && d.totalOrders >= 0 &&
-        d.totalCommission is int && d.totalCommission >= 0 &&
+        i0(d.coinBalance) && i0(d.dailyLimit) && i0(d.maxPerTx) &&
+        n(d.commissionRate, 0, 40) && i0(d.totalCoinsSold) && i0(d.totalOrders) && i0(d.totalCommission) &&
         isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
 
     function isValidCoinRecharge(d) {
       return s(d.receiptNumber, 4, 32) && s(d.actorUid, 1, 128) && s(d.actorName, 1, 60) &&
-        d.actorRole in ['ceo', 'admin', 'coin_seller'] &&
+        d.actorRole in ['ceo', 'admin', 'coin_seller', 'agency_trader'] &&
         s(d.targetUid, 1, 128) && s(d.targetLalaId, 4, 24) && s(d.targetName, 1, 60) &&
-        d.amountCoins is int && d.amountCoins > 0 &&
-        d.direction in ['add', 'deduct'] &&
-        s(d.packageLabel, 1, 60) &&
-        d.commissionCoins is int && d.commissionCoins >= 0 &&
-        optStr(d, 'note', 200) &&
-        d.status in ['completed', 'reversed'] &&
+        i1(d.amountCoins) && d.direction in ['add', 'deduct'] &&
+        s(d.packageLabel, 1, 60) && i0(d.commissionCoins) &&
+        optStr(d, 'note', 200) && d.status in ['completed', 'reversed'] &&
         isValidTimestamp(d.createdAt);
     }
 
     function isValidHostRecord(d) {
-      return s(d.hostUid, 1, 128) && s(d.hostName, 1, 60) && s(d.hostLalaId, 4, 24) &&
-        optStr(d, 'agencyUid', 128) && optStr(d, 'agencyName', 80) &&
-        d.verified is bool && d.status in ['pending', 'active', 'suspended'] &&
-        n(d.commissionRate, 0, 80) &&
-        d.monthlySalaryCoins is int && d.monthlySalaryCoins >= 0 &&
-        d.workingHours is int && d.workingHours >= 0 &&
-        d.liveSessions is int && d.liveSessions >= 0 &&
-        d.totalPointsEarned is int && d.totalPointsEarned >= 0 &&
-        d.bonusEarned is int && d.bonusEarned >= 0 &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+      return s(d.hostUid, 1, 128) && d.status in ['pending', 'active', 'suspended'] && isValidTimestamp(d.updatedAt);
     }
 
     function isValidPromoBanner(d) {
-      return s(d.title, 1, 80) && s(d.subtitle, 0, 160) &&
-        d.placement in ['all', 'explore_top', 'square_top', 'party_banner', 'live_room_banner'] &&
-        s(d.actionTarget, 0, 240) && s(d.startDate, 0, 24) && s(d.endDate, 0, 24) &&
-        d.active is bool && d.impressions is int && d.impressions >= 0 &&
-        d.clicks is int && d.clicks >= 0 && s(d.createdByUid, 1, 128) &&
-        optStr(d, 'description', 320) && optList(d, 'placements', 6) &&
-        (!('priority' in d) || n(d.priority, 0, 1000)) &&
-        optBool(d, 'published') &&
-        (!('targetAudience' in d) || d.targetAudience in ['all', 'hosts', 'agencies', 'vip', 'new_users']) &&
-        nonNeg(d, 'startAtMillis') && nonNeg(d, 'endAtMillis') &&
-        (!('mediaType' in d) || d.mediaType in ['image', 'video']) &&
-        optStr(d, 'mediaUrl', 250000) && optStr(d, 'thumbnailUrl', 250000) &&
-        optBool(d, 'autoPlay') &&
-        (!('promoCategory' in d) || d.promoCategory in ['banner', 'live_room', 'featured_user', 'featured_agency']) &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+      return s(d.title, 1, 80) && d.active is bool && isValidTimestamp(d.updatedAt);
     }
 
     function isValidRewardPayout(d) {
-      return s(d.recipientUid, 1, 128) && s(d.recipientName, 1, 60) && s(d.recipientLalaId, 0, 24) &&
-        d.recipientRole in ['host', 'agency', 'bd', 'manager'] &&
-        d.cycle in ['daily', 'weekly', 'monthly'] &&
-        s(d.title, 1, 100) && d.amountCoins is int && d.amountCoins > 0 &&
-        d.status in ['pending', 'approved', 'paid', 'rejected'] &&
-        optStr(d, 'receiptRef', 120) && optStr(d, 'approvedByUid', 128) &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+      return s(d.recipientUid, 1, 128) && i1(d.amountCoins) &&
+        d.status in ['pending', 'approved', 'paid', 'rejected'] && isValidTimestamp(d.updatedAt);
     }
 
     function isValidAppSettings(d) {
-      return s(d.appName, 2, 40) && s(d.announcementText, 0, 240) &&
-        d.maintenanceMode is bool && d.registrationOpen is bool && d.twoFactorEnforced is bool &&
+      return s(d.appName, 2, 40) && d.maintenanceMode is bool &&
         d.minWithdrawalPoints is int && d.minWithdrawalPoints >= 1000 &&
-        n(d.defaultAgencyCommission, 0, 50) && n(d.defaultHostCommission, 0, 80) &&
-        s(d.coinPackagesSummary, 0, 240) && s(d.vipConfigSummary, 0, 240) &&
-        s(d.supportHours, 0, 60) && s(d.termsVersion, 0, 32) &&
-        (!('receiverRewardPercent' in d) || n(d.receiverRewardPercent, 1, 99)) &&
-        (!('platformSharePercent' in d) || n(d.platformSharePercent, 1, 99)) &&
-        (!('pointToCoinRate' in d) || n(d.pointToCoinRate, 1, 1000)) &&
-        optBool(d, 'separateRewardWallet') && optBool(d, 'allowMultiAgency') &&
-        optBool(d, 'callsEnabled') && optBool(d, 'partyRoomsEnabled') &&
         s(d.updatedByUid, 1, 128) && isValidTimestamp(d.updatedAt);
     }
 
+    function isValidPaymentGatewaysSettings(d) {
+      return s(d.updatedByUid, 1, 128) && isValidTimestamp(d.updatedAt);
+    }
+
     function isValidAuditLog(d) {
-      return s(d.actorUid, 1, 128) && s(d.actorName, 1, 60) && s(d.actorRole, 1, 32) &&
-        s(d.actionType, 2, 48) && s(d.targetId, 0, 128) && s(d.summary, 1, 300) &&
-        isValidTimestamp(d.createdAt);
+      return s(d.actorUid, 1, 128) && s(d.actionType, 2, 48) && isValidTimestamp(d.createdAt);
     }
 
     // --- SOCIAL, CALLING, GIFT ECONOMY & AGENCY JOIN VALIDATORS ---
 
     function isValidFollow(d) {
       return s(d.followerUid, 1, 128) && s(d.targetUid, 1, 128) &&
-        d.followerUid != d.targetUid &&
-        s(d.followerName, 1, 60) && s(d.targetName, 1, 60) &&
-        isValidTimestamp(d.createdAt);
+        d.followerUid != d.targetUid && isValidTimestamp(d.createdAt);
     }
 
     function isValidFriendRequest(d) {
       return s(d.fromUid, 1, 128) && s(d.toUid, 1, 128) && d.fromUid != d.toUid &&
-        s(d.fromName, 1, 60) && s(d.toName, 1, 60) &&
-        d.status in ['pending', 'accepted', 'rejected'] &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+        d.status in ['pending', 'accepted', 'rejected'] && isValidTimestamp(d.updatedAt);
     }
 
     function isValidFriendship(d) {
       return d.userUids is list && d.userUids.size() == 2 &&
-        d.userUids[0] is string && d.userUids[1] is string &&
-        d.userUids[0] != d.userUids[1] &&
-        d.userNames is list && d.userNames.size() == 2 &&
-        isValidTimestamp(d.createdAt);
+        d.userUids[0] != d.userUids[1] && isValidTimestamp(d.createdAt);
     }
 
     function isValidCallSession(d) {
       return d.participantUids is list && d.participantUids.size() == 2 &&
-        s(d.callerUid, 1, 128) && s(d.callerName, 1, 60) &&
-        s(d.calleeUid, 1, 128) && s(d.calleeName, 1, 60) &&
         d.callType in ['audio', 'video'] &&
         d.status in ['ringing', 'active', 'ended', 'rejected', 'missed'] &&
-        d.durationSeconds is int && d.durationSeconds >= 0 &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
-    }
-
-    function isValidGiftCatalogItem(d) {
-      return s(d.name, 1, 60) &&
-        d.category in ['Normal', 'Premium', 'Luxury', 'VIP', 'Animated', 'Vehicle', 'Royal', 'Festival', 'Special Event', 'Exclusive', 'Entry Effects', 'Profile Decorations'] &&
-        d.coinCost is int && d.coinCost >= 1 && s(d.emoji, 1, 16) &&
-        optStr(d, 'effectLabel', 80) && d.enabled is bool && isValidTimestamp(d.updatedAt);
-    }
-
-    function isValidGiftTransaction(d) {
-      return s(d.senderUid, 1, 128) && s(d.senderName, 1, 60) &&
-        s(d.receiverUid, 1, 128) && s(d.receiverName, 1, 60) &&
-        optStr(d, 'roomId', 128) && s(d.giftId, 1, 64) && s(d.giftName, 1, 60) &&
-        s(d.giftCategory, 1, 40) && s(d.giftEmoji, 1, 16) &&
-        n(d.quantity, 1, 999) && d.coinsSpent is int && d.coinsSpent >= 1 &&
-        d.receiverRewardPoints is int && d.receiverRewardPoints >= 0 &&
-        d.platformShareCoins is int && d.platformShareCoins >= 0 &&
-        optStr(d, 'agencyUid', 128) && optStr(d, 'agencyName', 80) &&
-        n(d.agencyCommissionRate, 0, 50) &&
-        d.agencyCommissionPoints is int && d.agencyCommissionPoints >= 0 &&
-        isValidTimestamp(d.createdAt);
-    }
-
-    function isValidAgencyCommission(d) {
-      return s(d.giftTxId, 1, 128) && s(d.agencyUid, 1, 128) && s(d.agencyName, 1, 80) &&
-        s(d.hostUid, 1, 128) && s(d.hostName, 1, 60) && s(d.senderUid, 1, 128) &&
-        d.giftCoinsSpent is int && d.giftCoinsSpent >= 1 &&
-        n(d.commissionRate, 0, 50) &&
-        d.commissionPoints is int && d.commissionPoints >= 0 &&
-        isValidTimestamp(d.createdAt);
-    }
-
-    function isValidAgencyJoinRequest(d) {
-      return s(d.userUid, 1, 128) && s(d.userName, 1, 60) && s(d.userLalaId, 4, 24) &&
-        s(d.targetAgentUid, 1, 128) && s(d.targetAgencyName, 1, 80) && s(d.targetAgencyCode, 3, 24) &&
-        d.requestType in ['join', 'leave', 'transfer'] &&
-        d.status in ['pending', 'approved', 'rejected'] &&
-        optStr(d, 'note', 240) &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
-    }
-
-    function isValidPlatformFinance(d) {
-      return d.totalCoinsSpent is int && d.totalCoinsSpent >= 0 &&
-        d.totalReceiverRewards is int && d.totalReceiverRewards >= 0 &&
-        d.totalPlatformRevenue is int && d.totalPlatformRevenue >= 0 &&
-        d.totalAgencyCommissions is int && d.totalAgencyCommissions >= 0 &&
-        d.totalGiftCount is int && d.totalGiftCount >= 0 &&
         isValidTimestamp(d.updatedAt);
     }
 
+    function isValidGiftCatalogItem(d) {
+      return s(d.name, 1, 60) && i1(d.coinCost) && d.enabled is bool && isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidGiftTransaction(d) {
+      return s(d.senderUid, 1, 128) && s(d.receiverUid, 1, 128) &&
+        n(d.quantity, 1, 999) && i1(d.coinsSpent) &&
+        i0(d.receiverRewardPoints) && i0(d.platformShareCoins) && isValidTimestamp(d.createdAt);
+    }
+
+    function isValidAgencyCommission(d) {
+      return s(d.agencyUid, 1, 128) && i1(d.giftCoinsSpent) && i0(d.commissionPoints) && isValidTimestamp(d.createdAt);
+    }
+
+    function isValidAgencyJoinRequest(d) {
+      return s(d.userUid, 1, 128) && s(d.targetAgentUid, 1, 128) &&
+        d.requestType in ['join', 'leave', 'transfer'] &&
+        d.status in ['pending', 'approved', 'rejected'] && isValidTimestamp(d.updatedAt);
+    }
+
+    function isValidPlatformFinance(d) {
+      return i0(d.totalCoinsSpent) && i0(d.totalReceiverRewards) &&
+        i0(d.totalPlatformRevenue) && isValidTimestamp(d.updatedAt);
+    }
+
     function isValidLegalPolicy(d) {
-      return s(d.policyVersion, 1, 40) && s(d.lastUpdatedLabel, 2, 60) &&
-        s(d.companyName, 2, 100) && s(d.contactEmail, 5, 120) &&
-        s(d.termsTitle, 2, 120) && s(d.termsBody, 20, 25000) &&
-        s(d.privacyTitle, 2, 120) && s(d.privacyBody, 20, 25000) &&
-        s(d.updatedByUid, 1, 128) && isValidTimestamp(d.updatedAt);
+      return s(d.policyVersion, 1, 40) && s(d.updatedByUid, 1, 128) && isValidTimestamp(d.updatedAt);
     }
 
     function isValidOfficialAnnouncement(d) {
-      return s(d.title, 1, 120) && s(d.body, 1, 1500) && s(d.dateLabel, 1, 40) &&
-        optStr(d, 'imageUrl', 250000) && optStr(d, 'actionLabel', 60) &&
-        optStr(d, 'actionTarget', 60) && optStr(d, 'themeKey', 40) &&
-        d.active is bool && s(d.createdByUid, 1, 128) &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+      return s(d.title, 1, 120) && d.active is bool && isValidTimestamp(d.updatedAt);
     }
 
     // --- COLLECTION RULES ---
@@ -987,25 +1105,21 @@ service cloud.firestore {
       allow create: if isValidId(userId) &&
         isOwner(userId) &&
         incoming().userId == request.auth.uid &&
-        incoming().keys().hasAll(['userId', 'lalaId', 'displayName', 'countryCode', 'role', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly([
           'userId', 'lalaId', 'username', 'phoneNumber', 'displayName', 'email', 'countryCode', 'countryName', 'bio', 'gender',
           'avatarUri', 'coverUri', 'profilePrivacy',
           'vipTier', 'vipExpiresAtMillis', 'userLevel', 'totalGiftedCoins', 'wealthLevel', 'charmLevel',
           'streamingLevel', 'streamingXp', 'validStreamingMinutes', 'monthlyValidSessions',
-          'equippedFrameId', 'equippedIdFrameId', 'equippedLiveFrameId', 'equippedEntryEffectId',
-          'equippedFrameUrl', 'equippedIdFrameUrl', 'equippedLiveFrameUrl', 'equippedEntryEffectUrl',
-          'equippedFrameScale', 'equippedIdFrameScale',
           'coinsBalance', 'pointsBalance', 'rewardPointsBalance', 'unconfirmedPoints',
           'withdrawalDiamonds', 'pendingWithdrawalDiamonds', 'totalEarnedDiamonds',
           'friendsCount', 'followingCount', 'followersCount', 'visitorsCount', 'totalLikes', 'receivedGiftsCount',
           'policyVersion', 'policyAcceptedAt', 'role', 'agentActive', 'agencyName', 'agencyCode', 'agencyIdCode', 'agentLevel',
           'accountStatus', 'coinSellerActive', 'coinSellerCode', 'coinSellerBadge', 'coinSellerBadgeOverride',
-          'bdBadge', 'agencyBadge', 'assignedBadges', 'assignedFrames', 'lastGiftDiamondTxId', 'lastDirectCoinTxId',
+          'bdBadge', 'agencyBadge', 'assignedBadges', 'assignedFrames', 'lastGiftDiamondTxId', 'lastDirectCoinTxId', 'lastCoinTradeTxId',
           'hostVerified', 'hostAgencyUid', 'specialBadge',
           'faceVerificationStatus', 'blueTickVerified', 'faceVerifiedAtMillis', 'faceRegistrationBlocked', 'faceTemplateId',
           'online', 'createdAt', 'updatedAt'
-        ]) &&
+        ].concat(eqKeys())) &&
         (incoming().role == 'user' || isCeo()) &&
         incoming().get('accountStatus', 'active') == 'active' &&
         (isCeo() || (
@@ -1024,23 +1138,35 @@ service cloud.firestore {
         isValidUserProfileUpdate(request.resource.data) && (
           isCeo() ||
           (request.auth.uid == userId && (
-            canOwnerUpdateUser(request.resource.data, resource.data) ||
-            canOwnerCompleteFirstFaceVerification(userId, request.resource.data, resource.data) ||
-            canOwnerRecordFacePendingOrDuplicate(userId, request.resource.data, resource.data)
+            ('faceVerificationStatus' in request.resource.data.diff(resource.data).affectedKeys())
+              ? (canOwnerCompleteFirstFaceVerification(userId, request.resource.data, resource.data) ||
+                 canOwnerRecordFacePendingOrDuplicate(userId, request.resource.data, resource.data))
+              : (canOwnerUpdateUser(request.resource.data, resource.data) ||
+                 canCreditFruitRollerPayout(userId, request.resource.data, resource.data) ||
+                 canHostSettlePayrollPending(userId, request.resource.data, resource.data))
           )) ||
+          (request.auth.uid != userId && 'lastPayrollOrderId' in request.resource.data &&
+            request.resource.data.lastPayrollOrderId != resource.data.get('lastPayrollOrderId', '') &&
+            canCreditPayrollAgentGems(userId, request.resource.data, resource.data)) ||
           (request.auth.uid != userId && 'lastGiftDiamondTxId' in request.resource.data &&
             request.resource.data.lastGiftDiamondTxId != resource.data.get('lastGiftDiamondTxId', '') &&
             canCreditHostDiamondsFromGift(userId, request.resource.data, resource.data)) ||
           (request.auth.uid != userId && 'lastDirectCoinTxId' in request.resource.data &&
             request.resource.data.lastDirectCoinTxId != resource.data.get('lastDirectCoinTxId', '') &&
             canCreditDirectCoinTransfer(userId, request.resource.data, resource.data)) ||
+          (request.auth.uid != userId && 'lastCoinTradeTxId' in request.resource.data &&
+            request.resource.data.lastCoinTradeTxId != resource.data.get('lastCoinTradeTxId', '') &&
+            canApprovedAgencyCreditRecipient(userId, request.resource.data, resource.data)) ||
           (exists(staffRolePath(request.auth.uid)) &&
             canStaffUpdateUser(get(staffRolePath(request.auth.uid)).data, request.resource.data, resource.data)) ||
           (request.auth.uid != userId && isActiveCoinSellerRaw() &&
+            isCallerNotCoinFrozen() &&
+            !isCompleteFinancialFrozenDoc(resource.data) &&
             request.resource.data.coinsBalance > resource.data.get('coinsBalance', 0) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['coinsBalance', 'updatedAt'])) ||
           (isApprovedAgentRaw() &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['agencyName', 'agencyCode', 'hostAgencyUid', 'hostVerified', 'updatedAt']))
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['agencyName', 'agencyCode', 'hostAgencyUid', 'hostVerified', 'updatedAt'])) ||
+          canActivateOtpUserAgent(userId, request.resource.data, resource.data)
         );
 
       allow delete: if isValidId(userId) && ((isOwner(userId) && isNotBanned()) || isCeo());
@@ -1051,7 +1177,6 @@ service cloud.firestore {
         allow create: if isValidId(userId) && isValidId(walletId) &&
           isNotBanned() &&
           incoming().userId == userId &&
-          incoming().keys().hasAll(['userId', 'walletType', 'currency', 'availableBalance', 'lockedBalance', 'lifetimeEarned', 'lifetimeSpent', 'conversionRate', 'status', 'createdAt', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'walletType', 'currency', 'availableBalance', 'lockedBalance', 'lifetimeEarned', 'lifetimeSpent', 'conversionRate', 'status', 'agencyUid', 'createdAt', 'updatedAt']) &&
           isValidWallet(incoming()) && (
             hasPerm2('permCoinManagement', 'permRewardsManagement') ||
@@ -1078,15 +1203,15 @@ service cloud.firestore {
       }
 
       match /walletTransactions/{txId} {
-        allow get: if isValidId(userId) && isValidId(txId) && (isOwner(userId) || hasPerm('permCoinManagement') || hasPerm('permReports'));
-        allow list: if isOwner(userId) || hasPerm('permCoinManagement') || hasPerm('permReports');
+        allow read: if isOwner(userId) || hasPerm2('permCoinManagement', 'permReports');
         allow create: if isValidId(userId) && isValidId(txId) &&
           isNotBanned() &&
-          ((isOwner(userId) && !(incoming().type in ['coin_topup', 'coin_recharge', 'admin_adjust', 'salary_payout'])) ||
-            hasPerm('permCoinManagement') || hasPerm('permRewardsManagement') || isActiveCoinSeller() ||
-            (isSignedIn() && incoming().type in ['gift_received', 'direct_received', 'agency_commission'])) &&
+          (isCeo() ||
+            (isOwner(userId) && !(incoming().type in ['coin_topup', 'coin_recharge', 'admin_adjust', 'salary_payout'])) ||
+            hasPerm2Raw('permCoinManagement', 'permRewardsManagement') || isActiveCoinSellerRaw() ||
+            (isApprovedAgentRaw() && incoming().type == 'coin_recharge') ||
+            (incoming().type in ['gift_received', 'direct_received', 'agency_commission'])) &&
           incoming().userId == userId &&
-          incoming().keys().hasAll(['userId', 'type', 'direction', 'title', 'accountType', 'amount', 'balanceAfter', 'status', 'createdAt']) &&
           incoming().keys().hasOnly(['userId', 'type', 'direction', 'title', 'accountType', 'targetId', 'amount', 'balanceAfter', 'status', 'createdAt']) &&
           isValidWalletTransaction(incoming());
         allow update, delete: if isCeo();
@@ -1098,7 +1223,6 @@ service cloud.firestore {
           isNotBanned() &&
           isOwner(userId) &&
           incoming().userId == userId &&
-          incoming().keys().hasAll(['userId', 'roomId', 'hostName', 'category', 'watchedAt']) &&
           incoming().keys().hasOnly(['userId', 'roomId', 'hostName', 'hostLalaId', 'category', 'watchedAt']) &&
           isValidWatchHistory(incoming());
         allow update: if isValidId(userId) && isValidId(historyId) &&
@@ -1116,7 +1240,6 @@ service cloud.firestore {
           isNotBanned() &&
           (isOwner(userId) || isCeo()) &&
           incoming().userId == userId &&
-          incoming().keys().hasAll(['userId', 'storeItemId', 'name', 'category', 'rarity', 'equipped', 'acquiredAt']) &&
           incoming().keys().hasOnly(['userId', 'storeItemId', 'name', 'category', 'itemType', 'rarity', 'equipped', 'permanent', 'expiresAtMillis', 'expiresLabel', 'acquiredAt']) &&
           isValidInventoryItem(incoming());
         allow update: if isValidId(userId) && isValidId(itemId) &&
@@ -1134,8 +1257,7 @@ service cloud.firestore {
         allow create: if isValidId(userId) && isValidId(sessionId) &&
           isNotBanned() &&
           isOwner(userId) &&
-          incoming().keys().hasAll(['sessionId', 'durationSeconds', 'verifiedHeartbeats', 'xpAwarded', 'newLevel', 'createdAt']) &&
-          incoming().keys().hasOnly(['sessionId', 'durationSeconds', 'verifiedHeartbeats', 'xpAwarded', 'newLevel', 'createdAt']) &&
+          exactKeys(incoming(), ['sessionId', 'durationSeconds', 'verifiedHeartbeats', 'xpAwarded', 'newLevel', 'createdAt']) &&
           incoming().sessionId is string && incoming().sessionId.size() >= 4 && incoming().sessionId.size() <= 128 &&
           incoming().durationSeconds is int && incoming().durationSeconds >= 60 &&
           incoming().verifiedHeartbeats is int && incoming().verifiedHeartbeats >= 3 &&
@@ -1151,7 +1273,6 @@ service cloud.firestore {
           isNotBanned() &&
           isOwner(userId) &&
           incoming().userId == userId &&
-          incoming().keys().hasAll(['userId', 'targetUserId', 'targetName', 'blockedAt']) &&
           incoming().keys().hasOnly(['userId', 'targetUserId', 'targetName', 'targetLalaId', 'blockedAt']) &&
           isValidBlockedUser(incoming());
         allow delete: if isValidId(userId) && isValidId(targetId) && isOwner(userId) && isNotBanned();
@@ -1161,9 +1282,10 @@ service cloud.firestore {
         allow read: if isOwner(userId) || isCeo();
         allow create: if isValidId(userId) && isValidId(notifId) &&
           isNotBanned() &&
-          (isOwner(userId) || isCeo() || isActiveStaff() || isActiveCoinSeller() || (isSignedIn() && incoming().verifiedOfficial == false)) &&
+          (isOwner(userId) || isCeo() ||
+            (exists(staffRolePath(request.auth.uid)) && get(staffRolePath(request.auth.uid)).data.get('active', false) == true) ||
+            isActiveCoinSellerRaw() || isApprovedAgentRaw() || incoming().verifiedOfficial == false) &&
           incoming().userId == userId &&
-          incoming().keys().hasAll(['userId', 'category', 'title', 'body', 'verifiedOfficial', 'read', 'createdAt']) &&
           incoming().keys().hasOnly(['userId', 'category', 'title', 'body', 'verifiedOfficial', 'read', 'createdAt']) &&
           isValidNotification(incoming());
         allow update: if isValidId(userId) && isValidId(notifId) &&
@@ -1182,7 +1304,6 @@ service cloud.firestore {
           isNotBanned() &&
           isOwner(userId) &&
           incoming().userId == userId &&
-          incoming().keys().hasAll(['userId', 'category', 'description', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'category', 'issueDetail', 'description', 'reportedUserId', 'updatedAt']) &&
           isValidSupportDraft(incoming());
         allow delete: if isValidId(userId) && isValidId(draftId) && isOwner(userId) && isNotBanned();
@@ -1195,16 +1316,34 @@ service cloud.firestore {
           isOwner(userId) &&
           incoming().userId == userId &&
           incoming().deviceId == deviceId &&
-          incoming().keys().hasAll(['userId', 'deviceId', 'token', 'platform', 'updatedAt']) &&
           incoming().keys().hasOnly(['userId', 'deviceId', 'token', 'platform', 'appVersion', 'sdkInt', 'notificationsEnabled', 'active', 'updatedAt', 'createdAt']) &&
           isValidFcmToken(incoming());
         allow delete: if isValidId(userId) && isValidId(deviceId) && (isOwner(userId) || isCeo());
+      }
+
+      match /visitors/{visitorUid} {
+        allow read: if isOwner(userId) || isCeo();
+        allow create, update: if isValidId(userId) && isValidId(visitorUid) &&
+          isNotBanned() &&
+          request.auth.uid == visitorUid &&
+          visitorUid != userId &&
+          incoming().visitorUid == visitorUid &&
+          incoming().targetUid == userId &&
+          incoming().visitCount is int &&
+          incoming().visitCount >= 1 &&
+          incoming().visitCount <= 100000 &&
+          incoming().keys().hasAll(['visitorUid', 'targetUid', 'visitorName', 'visitCount', 'lastVisitedAtMillis', 'updatedAt']) &&
+          incoming().keys().hasOnly([
+            'visitorUid', 'targetUid', 'visitorName', 'visitorLalaId', 'visitorAvatarUri',
+            'visitorGender', 'visitorLevel', 'visitorVipTier', 'visitCount', 'lastVisitedAtMillis', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(visitorUid) && (isOwner(userId) || isCeo());
       }
     }
 
     // 2. Live Rooms & Voice/Video Parties
     match /liveRooms/{roomId} {
-      allow read: if isSignedIn() && (resource.data.privateRoom == false || resource.data.hostUid == request.auth.uid || hasPerm2('permLiveRoomManagement', 'permLiveBoost'));
+      allow read: if isSignedIn() && (resource.data.status == 'live' || resource.data.privateRoom == false || resource.data.hostUid == request.auth.uid || hasPerm2('permLiveRoomManagement', 'permLiveBoost'));
 
       allow create: if isValidId(roomId) &&
         isNotBanned() &&
@@ -1214,12 +1353,13 @@ service cloud.firestore {
         incoming().keys().hasOnly([
           'hostUid', 'hostName', 'hostLalaId', 'hostCountry', 'title', 'description', 'category', 'language', 'roomType',
           'seatCount', 'privateRoom', 'status', 'sessionId', 'lastHeartbeatMillis', 'endedAtMillis',
-          'hostStreamingLevel', 'hostFrameId', 'announcementText', 'mutedUserUids', 'kickedUids', 'streamQuality', 'audioPreset',
+          'hostStreamingLevel', 'hostFrameId', 'announcementText', 'mutedUserUids', 'kickedUids', 'chatClearedAtMillis', 'streamQuality', 'audioPreset',
           'pkActive', 'viewerCount', 'pointsEarned', 'durationSeconds', 'newFollowers',
           'boosted', 'featured', 'boostMultiplier', 'bannerText', 'moderationLocked', 'roomPassword', 'roomTheme',
           'popularityScore', 'videoParty', 'moderatorUids', 'micRequests', 'coverUri', 'coverMode',
           'allowAudienceGifts', 'invisibleSpectators', 'micApprovalRequired', 'micRequestScope', 'roomIntro',
           'textBubbleStyle', 'wishTarget', 'wishProgress', 'pkOpponentUid', 'pkOpponentName', 'pkOpponentAvatar',
+          'pkOpponentRoomId', 'pkMode', 'pkStartedAtMillis',
           'pkScoreHost', 'pkScoreOpponent', 'pkDurationSeconds', 'guardianCount', 'ambientSoundEnabled',
           'noiseReductionEnabled', 'effectsEnabled', 'createdAt', 'updatedAt'
         ]) &&
@@ -1234,24 +1374,33 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'description', 'privateRoom', 'seatCount', 'roomPassword', 'roomTheme', 'videoParty',
               'moderatorUids', 'micRequests', 'popularityScore', 'status', 'lastHeartbeatMillis', 'endedAtMillis',
-              'announcementText', 'mutedUserUids', 'kickedUids', 'streamQuality', 'audioPreset', 'hostStreamingLevel', 'hostFrameId',
+              'announcementText', 'mutedUserUids', 'kickedUids', 'chatClearedAtMillis', 'streamQuality', 'audioPreset', 'hostStreamingLevel', 'hostFrameId',
               'pkActive', 'viewerCount', 'pointsEarned', 'durationSeconds', 'newFollowers', 'coverUri', 'coverMode',
               'allowAudienceGifts', 'invisibleSpectators', 'micApprovalRequired', 'micRequestScope', 'roomIntro',
               'textBubbleStyle', 'wishTarget', 'wishProgress', 'pkOpponentUid', 'pkOpponentName', 'pkOpponentAvatar',
+              'pkOpponentRoomId', 'pkMode', 'pkStartedAtMillis',
               'pkScoreHost', 'pkScoreOpponent', 'pkDurationSeconds', 'guardianCount', 'ambientSoundEnabled',
               'noiseReductionEnabled', 'effectsEnabled', 'moderationLocked', 'bannerText', 'updatedAt'
             ])) ||
-          (existing().status == 'live' && (request.auth.uid in existing().get('moderatorUids', [])) &&
+          (existing().status == 'live' && canUpdateLiveRoomByRole(roomId, incoming().diff(existing()).affectedKeys())) ||
+          (existing().status == 'live' &&
+            (request.auth.uid in existing().get('moderatorUids', [])) &&
+            !exists(roomRoleDocPath(roomId, request.auth.uid)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['mutedUserUids', 'kickedUids', 'announcementText', 'updatedAt'])) ||
-          (existing().status == 'live' && existing().privateRoom == false &&
+          (existing().status == 'live' && existing().get('privateRoom', false) == false &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'viewerCount', 'pointsEarned', 'popularityScore', 'newFollowers', 'micRequests',
               'wishProgress', 'pkScoreHost', 'pkScoreOpponent', 'guardianCount', 'updatedAt'
-            ])) ||
-          (hasPermRaw('permLiveRoomManagement') &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'endedAtMillis', 'bannerText', 'moderationLocked', 'updatedAt'])) ||
-          (hasPermRaw('permLiveBoost') &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boosted', 'featured', 'boostMultiplier', 'bannerText', 'updatedAt']))
+            ]) &&
+            (!('micRequests' in incoming().diff(existing()).affectedKeys()) ||
+              (incoming().micRequests is list &&
+                incoming().micRequests.size() >= existing().get('micRequests', []).size() &&
+                incoming().micRequests.hasAll(existing().get('micRequests', [])))) &&
+            !isActivelyBannedInRoom(roomId, request.auth.uid)) ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'endedAtMillis', 'bannerText', 'moderationLocked', 'updatedAt']) &&
+            hasPermRaw('permLiveRoomManagement')) ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['boosted', 'featured', 'boostMultiplier', 'bannerText', 'updatedAt']) &&
+            hasPermRaw('permLiveBoost'))
         ) &&
         isValidLiveRoom(request.resource.data);
 
@@ -1268,14 +1417,20 @@ service cloud.firestore {
           incoming().keys().hasOnly([
             'roomId', 'senderUid', 'senderName', 'senderLevel', 'senderAvatarUri', 'senderVipTier',
             'senderFrameId', 'senderAgencyBadge', 'senderIsModerator', 'senderStreamingLevel', 'entryEffectId',
-            'type', 'text', 'giftName', 'giftValue', 'stickerCode', 'bubbleStyle', 'createdAt'
+            'type', 'text', 'giftName', 'giftValue', 'giftEmoji', 'giftQuantity', 'giftCategory', 'receiverName',
+            'stickerCode', 'bubbleStyle', 'createdAt'
           ]) &&
           isValidLiveRoomMessage(incoming()) &&
-          exists(/databases/$(database)/documents/liveRooms/$(roomId));
+          exists(roomDocPath(roomId)) &&
+          (isRoomOwnerOrCeo(roomId) || !isActivelyBannedInRoom(roomId, request.auth.uid)) &&
+          (incoming().type != 'chat' || isRoomOwnerOrCeo(roomId) ||
+            !(request.auth.uid in get(roomDocPath(roomId)).data.get('mutedUserUids', [])));
         allow delete: if isValidId(roomId) && isValidId(messageId) && isNotBanned() &&
           (existing().senderUid == request.auth.uid ||
-            get(/databases/$(database)/documents/liveRooms/$(roomId)).data.hostUid == request.auth.uid ||
-            (request.auth.uid in get(/databases/$(database)/documents/liveRooms/$(roomId)).data.get('moderatorUids', [])) ||
+            isRoomOwner(roomId) ||
+            hasRoomRolePerm(roomId, 'canModerateChat') ||
+            (!exists(roomRoleDocPath(roomId, request.auth.uid)) &&
+              (request.auth.uid in get(roomDocPath(roomId)).data.get('moderatorUids', []))) ||
             hasPerm2('permModeration', 'permLiveRoomManagement'));
       }
 
@@ -1293,7 +1448,7 @@ service cloud.firestore {
             'leaseExpiresAtMillis', 'lastHeartbeatMillis', 'updatedAt'
           ]) &&
           isValidLiveRoomSeat(incoming()) &&
-          get(/databases/$(database)/documents/liveRooms/$(roomId)).data.hostUid == request.auth.uid;
+          get(roomDocPath(roomId)).data.hostUid == request.auth.uid;
         allow update: if isValidId(roomId) && isValidId(seatIndex) &&
           isNotBanned() &&
           isValidLiveRoomSeat(incoming()) &&
@@ -1301,17 +1456,13 @@ service cloud.firestore {
           incoming().hostUid == existing().hostUid && (
             hasPerm2('permLiveRoomManagement', 'permModeration') ||
             (existing().hostUid == request.auth.uid &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'occupantUid', 'occupantName', 'occupantLevel', 'occupantVipTier', 'occupantSessionId',
-                'avatarUri', 'giftTotal', 'videoEnabled', 'seatReaction', 'muted', 'hostMuted', 'locked',
-                'leaseExpiresAtMillis', 'lastHeartbeatMillis', 'updatedAt'
-              ])) ||
-            (!existing().locked &&
-              incoming().diff(existing()).affectedKeys().hasOnly([
-                'occupantUid', 'occupantName', 'occupantLevel', 'occupantVipTier', 'occupantSessionId',
-                'avatarUri', 'giftTotal', 'videoEnabled', 'seatReaction', 'muted', 'hostMuted',
-                'leaseExpiresAtMillis', 'lastHeartbeatMillis', 'updatedAt'
-              ]))
+              incoming().diff(existing()).affectedKeys().hasOnly(seatHostKeys())) ||
+            ((isRoomAdminWithPerm(roomId, 'canManageSeatRequests') || isRoomAdminWithPerm(roomId, 'canRemoveUsers')) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(seatStaffKeys())) ||
+            (hasRoomRolePerm(roomId, 'canMuteUsers') &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['muted', 'hostMuted', 'updatedAt'])) ||
+            (!existing().locked && !isActivelyBannedInRoom(roomId, request.auth.uid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(seatStaffKeys()))
           );
         allow delete: if isValidId(roomId) && isValidId(seatIndex) && ((existing().hostUid == request.auth.uid && isNotBanned()) || isCeo());
       }
@@ -1319,17 +1470,71 @@ service cloud.firestore {
       match /seatInvitations/{inviteId} {
         allow get, list: if isValidId(roomId) && isSignedIn();
         allow create: if isValidId(roomId) && isValidId(inviteId) && isNotBanned() &&
-          incoming().roomId == roomId &&
-          incoming().hostUid == request.auth.uid &&
-          incoming().status == 'pending' &&
-          incoming().seatNumber is int && incoming().seatNumber >= 1 && incoming().seatNumber <= 16 &&
-          (get(/databases/$(database)/documents/liveRooms/$(roomId)).data.hostUid == request.auth.uid || isCeo());
+          incoming().roomId == roomId && incoming().status == 'pending' &&
+          n(incoming().seatNumber, 1, 25) &&
+          (isRoomOwnerOrCeo(roomId) || isRoomAdminWithPerm(roomId, 'canManageSeatRequests'));
         allow update: if isValidId(roomId) && isValidId(inviteId) && isNotBanned() &&
-          (existing().targetUid == request.auth.uid || existing().hostUid == request.auth.uid || isCeo()) &&
+          !isActivelyBannedInRoom(roomId, request.auth.uid) &&
+          (existing().targetUid == request.auth.uid || isRoomOwnerOrCeo(roomId) || isRoomAdminWithPerm(roomId, 'canManageSeatRequests')) &&
           incoming().status in ['pending', 'accepted', 'declined', 'expired'] &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
         allow delete: if isValidId(roomId) && isValidId(inviteId) && isNotBanned() &&
-          (existing().hostUid == request.auth.uid || existing().targetUid == request.auth.uid || isCeo());
+          (existing().hostUid == request.auth.uid || existing().targetUid == request.auth.uid || isRoomOwnerOrCeo(roomId) || isRoomAdminWithPerm(roomId, 'canManageSeatRequests'));
+      }
+
+      match /viewers/{viewerUid} {
+        allow get, list: if isValidId(roomId) && isSignedIn();
+        allow create, update: if isValidId(roomId) && isValidId(viewerUid) && isNotBanned() &&
+          request.auth.uid == viewerUid &&
+          incoming().roomId == roomId && incoming().userId == viewerUid &&
+          s(incoming().displayName, 1, 60) && nonNeg(incoming(), 'lastSeenAtMillis') &&
+          isValidTimestamp(incoming().updatedAt) &&
+          incoming().keys().hasOnly(['roomId', 'userId', 'displayName', 'lalaId', 'avatarUri', 'countryName', 'userLevel', 'vipTier', 'joinedAtMillis', 'lastSeenAtMillis', 'updatedAt']);
+        allow delete: if isValidId(roomId) && isValidId(viewerUid) && (request.auth.uid == viewerUid || isRoomOwnerOrCeo(roomId));
+      }
+
+      // Phase 6: Room Staff Role Assignments & Configurable Admin Permissions (Owner-Managed)
+      match /roles/{targetUid} {
+        allow get, list: if isValidId(roomId) && isSignedIn();
+        allow create, update: if isValidId(roomId) && isValidId(targetUid) &&
+          isNotBanned() &&
+          isRoomOwnerOrCeo(roomId) &&
+          targetUid != get(roomDocPath(roomId)).data.hostUid &&
+          isValidRoomRoleAssignment(incoming(), roomId, targetUid);
+        allow delete: if isValidId(roomId) && isValidId(targetUid) &&
+          isNotBanned() && isRoomOwnerOrCeo(roomId);
+      }
+
+      // Phase 6: Persistent Timed (1m/1h/1d/7d) & Lifetime Room Bans (Auto-Expire on Backend Clock; Lifetime Unban Owner-Only)
+      match /bans/{targetUid} {
+        allow get: if isValidId(roomId) && isValidId(targetUid) && isSignedIn() && (
+          targetUid == request.auth.uid || isRoomOwner(roomId) || isAnyRoomStaff(roomId) ||
+          hasPerm2('permLiveRoomManagement', 'permModeration')
+        );
+        allow list: if isValidId(roomId) && isSignedIn() && (
+          isRoomOwner(roomId) || isAnyRoomStaff(roomId) ||
+          hasPerm2('permLiveRoomManagement', 'permModeration')
+        );
+        allow create, update: if isValidId(roomId) && isValidId(targetUid) &&
+          isNotBanned() && exists(roomDocPath(roomId)) &&
+          targetUid != get(roomDocPath(roomId)).data.hostUid &&
+          isValidRoomBanRecord(incoming(), roomId, targetUid) && (
+            isRoomOwnerOrCeo(roomId) ||
+            (!incoming().lifetime && incoming().durationKey != 'lifetime' &&
+              isRoomAdminWithPerm(roomId, 'canRemoveUsers') &&
+              !targetIsRoomAdminOrOwner(roomId, targetUid))
+          );
+        allow delete: if isValidId(roomId) && isValidId(targetUid) &&
+          isNotBanned() && (
+            isRoomOwnerOrCeo(roomId) ||
+            (!existing().get('lifetime', false) &&
+              existing().get('durationKey', '') != 'lifetime' && (
+                isRoomAdminWithPerm(roomId, 'canRemoveUsers') ||
+                (targetUid == request.auth.uid &&
+                  existing().get('expiresAtMillis', 0) is int &&
+                  existing().get('expiresAtMillis', 0) <= request.time.toMillis())
+              ))
+          );
       }
     }
 
@@ -1339,8 +1544,7 @@ service cloud.firestore {
       allow create: if isValidId(eventId) &&
         isNotBanned() &&
         incoming().hostUid == request.auth.uid &&
-        incoming().keys().hasAll(['hostUid', 'hostName', 'title', 'category', 'scheduledLabel', 'visibility', 'reminderCount', 'createdAt']) &&
-        incoming().keys().hasOnly(['hostUid', 'hostName', 'title', 'category', 'scheduledLabel', 'visibility', 'reminderCount', 'createdAt']) &&
+        exactKeys(incoming(), ['hostUid', 'hostName', 'title', 'category', 'scheduledLabel', 'visibility', 'reminderCount', 'createdAt']) &&
         isValidLiveEvent(incoming());
       allow update: if isValidId(eventId) &&
         isNotBanned() &&
@@ -1384,8 +1588,7 @@ service cloud.firestore {
           isNotBanned() &&
           incoming().postId == postId &&
           incoming().authorUid == request.auth.uid &&
-          incoming().keys().hasAll(['postId', 'authorUid', 'authorName', 'text', 'createdAt']) &&
-          incoming().keys().hasOnly(['postId', 'authorUid', 'authorName', 'text', 'createdAt']) &&
+          exactKeys(incoming(), ['postId', 'authorUid', 'authorName', 'text', 'createdAt']) &&
           isValidSquareComment(incoming()) &&
           exists(/databases/$(database)/documents/squarePosts/$(postId));
         allow delete: if isValidId(postId) && isValidId(commentId) && ((existing().authorUid == request.auth.uid && isNotBanned()) || hasPerm('permModeration'));
@@ -1411,8 +1614,7 @@ service cloud.firestore {
       allow delete: if isValidId(convId) && isNotBanned() && (request.auth.uid in existing().participantUids);
 
       match /messages/{msgId} {
-        allow get: if isValidId(convId) && isValidId(msgId) && isSignedIn() && (request.auth.uid in existing().participantUids);
-        allow list: if isValidId(convId) && isSignedIn() && (request.auth.uid in resource.data.participantUids);
+        allow read: if isValidId(convId) && isSignedIn() && (request.auth.uid in resource.data.participantUids);
         allow create: if isValidId(convId) && isValidId(msgId) &&
           isNotBanned() &&
           incoming().convId == convId &&
@@ -1448,7 +1650,7 @@ service cloud.firestore {
           'agentPrivilegeActive', 'agentPrivilegeStatus', 'canCreateSubAgency',
           'canManageSubAgencies', 'canTransferAgencies', 'canApproveHostRequests',
           'subAgencyCount', 'hierarchyDepth', 'agentActivatedByUid', 'agentActivatedAtMillis',
-          'createdAt', 'updatedAt'
+          'reviewMode', 'createdAt', 'updatedAt'
         ]) &&
         isValidAgentProfile(request.resource.data) && (
           isCeo() ||
@@ -1468,7 +1670,8 @@ service cloud.firestore {
             request.resource.data.get('canTransferAgencies', false) == false &&
             isActiveAuthorizedAgentRaw() &&
             get(agentPath(request.auth.uid)).data.get('canCreateSubAgency', false) == true &&
-            request.resource.data.commissionRate <= get(agentPath(request.auth.uid)).data.commissionRate)
+            request.resource.data.commissionRate <= get(agentPath(request.auth.uid)).data.commissionRate) ||
+          canCreateOtpSubAgent(agentUid, request.resource.data)
         );
       allow update: if isValidId(agentUid) &&
         isNotBanned() &&
@@ -1482,14 +1685,19 @@ service cloud.firestore {
             request.resource.data.get('canManageSubAgencies', false) == resource.data.get('canManageSubAgencies', false) &&
             request.resource.data.get('canTransferAgencies', false) == resource.data.get('canTransferAgencies', false)) ||
           (request.auth.uid == agentUid && request.resource.data.agentUid == resource.data.agentUid &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['agencyName', 'country', 'hostCount', 'subAgencyCount', 'subAgentCount', 'updatedAt'])) ||
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['agencyName', 'country', 'hostCount', 'subAgencyCount', 'subAgentCount', 'reviewMode', 'updatedAt'])) ||
           (resource.data.get('parentAgentUid', '') == request.auth.uid &&
             isActiveAuthorizedAgentRaw() &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['enabled', 'updatedAt'])) ||
-          (resource.data.status == 'approved' &&
-            request.resource.data.earnedToday >= resource.data.earnedToday &&
-            request.resource.data.accumulatedEarnings >= resource.data.accumulatedEarnings &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['earnedToday', 'accumulatedEarnings', 'updatedAt']))
+          (resource.data.status == 'approved' && (
+            (request.resource.data.earnedToday >= resource.data.earnedToday &&
+              request.resource.data.accumulatedEarnings >= resource.data.accumulatedEarnings &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['earnedToday', 'accumulatedEarnings', 'updatedAt'])) ||
+            (request.resource.data.hostCount >= resource.data.hostCount &&
+              request.resource.data.get('subAgencyCount', 0) >= resource.data.get('subAgencyCount', 0) &&
+              request.resource.data.subAgentCount >= resource.data.subAgentCount &&
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostCount', 'subAgencyCount', 'subAgentCount', 'updatedAt']))
+          ))
         );
       allow delete: if isValidId(agentUid) && isCeo();
 
@@ -1499,8 +1707,7 @@ service cloud.firestore {
         allow create: if isValidId(agentUid) && isValidId(appId) &&
           isNotBanned() &&
           incoming().agentUid == agentUid &&
-          incoming().keys().hasAll(['agentUid', 'hostUid', 'hostName', 'hostLalaId', 'requestType', 'status', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['agentUid', 'hostUid', 'hostName', 'hostLalaId', 'requestType', 'status', 'createdAt', 'updatedAt']) &&
+          exactKeys(incoming(), ['agentUid', 'hostUid', 'hostName', 'hostLalaId', 'requestType', 'status', 'createdAt', 'updatedAt']) &&
           isValidHostApplication(incoming()) &&
           (isOwner(agentUid) || incoming().hostUid == request.auth.uid || hasPerm2('permAgencyManagement', 'permHostManagement'));
         allow update: if isValidId(agentUid) && isValidId(appId) &&
@@ -1515,14 +1722,14 @@ service cloud.firestore {
       }
     }
 
-    // 7. Help Center Support Tickets
+    // 7. Help Center & 24h Customer Service Support Tickets
     match /supportTickets/{ticketId} {
-      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || hasPerm('permUserManagement'));
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || hasPerm('permUserManagement') || isCustomerSupportStaff());
       allow create: if isValidId(ticketId) &&
         isNotBanned() &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'pending' &&
-        incoming().assigneeRole == 'ceo' &&
+        incoming().assigneeRole in ['ceo', 'customer_support'] &&
         incoming().keys().hasAll(['userId', 'userName', 'ticketNumber', 'category', 'issueDetail', 'description', 'priority', 'status', 'assigneeRole', 'lastMessage', 'unreadForUser', 'unreadForStaff', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['userId', 'userName', 'userLalaId', 'ticketNumber', 'category', 'issueDetail', 'description', 'reportedUserId', 'priority', 'status', 'assigneeRole', 'ratingStars', 'ratingComment', 'lastMessage', 'unreadForUser', 'unreadForStaff', 'createdAt', 'updatedAt']) &&
         isValidSupportTicket(incoming());
@@ -1534,21 +1741,21 @@ service cloud.firestore {
         incoming().status in ['pending', 'waiting_user', 'solved'] &&
         isValidTimestamp(incoming().updatedAt) && (
           hasPerm('permUserManagement') ||
+          isCustomerSupportStaff() ||
           (existing().userId == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastMessage', 'unreadForUser', 'unreadForStaff', 'ratingStars', 'ratingComment', 'updatedAt']))
         );
       allow delete: if isValidId(ticketId) && isCeo();
 
       match /messages/{msgId} {
-        allow read: if isValidId(ticketId) && isSignedIn() && (resource.data.ticketOwnerUid == request.auth.uid || hasPerm('permUserManagement'));
+        allow read: if isValidId(ticketId) && isSignedIn() && (resource.data.ticketOwnerUid == request.auth.uid || hasPerm('permUserManagement') || isCustomerSupportStaff());
         allow create: if isValidId(ticketId) && isValidId(msgId) &&
           isNotBanned() &&
           incoming().ticketId == ticketId &&
           incoming().senderUid == request.auth.uid &&
-          incoming().keys().hasAll(['ticketId', 'ticketOwnerUid', 'senderUid', 'senderName', 'senderType', 'text', 'createdAt']) &&
-          incoming().keys().hasOnly(['ticketId', 'ticketOwnerUid', 'senderUid', 'senderName', 'senderType', 'text', 'createdAt']) &&
+          exactKeys(incoming(), ['ticketId', 'ticketOwnerUid', 'senderUid', 'senderName', 'senderType', 'text', 'createdAt']) &&
           isValidSupportMessage(incoming()) &&
-          ((incoming().ticketOwnerUid == request.auth.uid && incoming().senderType == 'user') || hasPerm('permUserManagement')) &&
+          ((incoming().ticketOwnerUid == request.auth.uid && incoming().senderType == 'user') || hasPerm('permUserManagement') || isCustomerSupportStaff()) &&
           exists(/databases/$(database)/documents/supportTickets/$(ticketId));
         allow delete: if isValidId(ticketId) && isValidId(msgId) && isCeo();
       }
@@ -1559,18 +1766,21 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || hasPerm2('permWithdrawalManagement', 'permReports'));
       allow create: if isValidId(requestId) &&
         isNotBanned() &&
+        isCallerNotDiamondFrozen() &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'pending' &&
         incoming().keys().hasAll(['userId', 'userName', 'amountPoints', 'payoutMethod', 'accountHint', 'status', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly([
           'id', 'userId', 'userName', 'amountPoints', 'withdrawalPoints',
-          'grossUsd', 'feeUsd', 'taxUsd', 'netUsd', 'currencyCode', 'netLocalAmount',
-          'methodId', 'payoutMethod', 'accountHint', 'policyVersion',
+          'grossUsd', 'grossLocalAmount', 'feeUsd', 'feePercent', 'minFeeUsd',
+          'taxUsd', 'taxPercent', 'netUsd', 'netUsdPayout', 'currencyCode',
+          'netLocalAmount', 'netLocalPayout', 'methodId', 'paymentMethodId',
+          'payoutMethod', 'accountHint', 'countryCode', 'countryName',
+          'roleType', 'policyVersion',
           'status', 'createdAt', 'updatedAt', 'createdAtMillis'
         ]) &&
         isValidWithdrawalRequest(incoming());
       allow update: if isValidId(requestId) &&
-        hasPerm('permWithdrawalManagement') &&
         existing().status != 'paid' &&
         existing().status != 'rejected' &&
         incoming().userId == existing().userId &&
@@ -1578,7 +1788,11 @@ service cloud.firestore {
         incoming().status in ['pending', 'under_review', 'approved', 'processing', 'paid', 'rejected'] &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'status', 'approvedByUid', 'reviewedByUid', 'reviewedByName', 'reviewNote', 'updatedAt', 'updatedAtMillis'
-        ]);
+        ]) && (
+          hasPerm('permWithdrawalManagement') ||
+          (existing().userId == request.auth.uid && incoming().status in ['paid', 'under_review']) ||
+          (isActivePayrollAgent() && incoming().status in ['processing', 'under_review'])
+        );
       allow delete: if isValidId(requestId) && isCeo();
     }
 
@@ -1617,11 +1831,11 @@ service cloud.firestore {
       allow delete: if isValidId(staffUid) && isCeo();
     }
 
-    // 11. Official Coin Sellers Registry
+    // 11. Official Coin Sellers Registry (Bank/Payment, WhatsApp, Country/Flag strictly CEO-only)
     match /coinSellers/{sellerUid} {
       allow read: if isSignedIn() && (resource.data.active == true || isOwner(sellerUid) || hasPerm2('permCoinSellerManagement', 'permReports'));
       allow create: if isValidId(sellerUid) &&
-        hasPerm('permCoinSellerManagement') &&
+        (isCeo() || hasPerm('permCoinSellerManagement')) &&
         incoming().sellerUid == sellerUid &&
         isValidCoinSeller(incoming());
       allow update: if isValidId(sellerUid) &&
@@ -1630,8 +1844,11 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().coinBalance is int && incoming().coinBalance >= 0 &&
         isValidTimestamp(incoming().updatedAt) && (
-          hasPerm('permCoinSellerManagement') ||
+          isCeo() ||
+          (hasPerm('permCoinSellerManagement') &&
+            !incoming().diff(existing()).affectedKeys().hasAny(['whatsappNumber', 'countryCode', 'countryName', 'countryFlag', 'paymentMethods', 'bankAccountDetails'])) ||
           (isOwner(sellerUid) && existing().active == true &&
+            isCallerNotCoinFrozen() &&
             incoming().coinBalance <= existing().coinBalance &&
             incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'totalCoinsSold', 'totalOrders', 'totalCommission', 'updatedAt']))
         );
@@ -1643,21 +1860,25 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource.data.actorUid == request.auth.uid || resource.data.targetUid == request.auth.uid || hasPerm('permCoinManagement') || hasPerm2('permCoinSellerManagement', 'permReports'));
       allow create: if isValidId(rechargeId) &&
         isNotBanned() &&
+        isCallerNotCoinFrozen() &&
         incoming().actorUid == request.auth.uid &&
         isValidCoinRecharge(incoming()) && (
           isCeo() ||
-          (hasPerm('permCoinManagement') && incoming().actorRole == 'admin') ||
-          (isActiveCoinSeller() && incoming().actorRole == 'coin_seller' && incoming().direction == 'add')
+          (hasPermRaw('permCoinManagement') && incoming().actorRole == 'admin') ||
+          (isActiveCoinSellerRaw() && incoming().actorRole == 'coin_seller' && incoming().direction == 'add') ||
+          (isApprovedAgentRaw() && incoming().actorRole == 'agency_trader' && incoming().direction == 'add' && incoming().targetUid != request.auth.uid)
         );
       allow update, delete: if isCeo();
     }
 
     // 13. Host Management Registry
     match /hosts/{hostUid} {
-      allow read: if isSignedIn() && (isOwner(hostUid) || resource.data.agencyUid == request.auth.uid || hasPerm2('permHostManagement', 'permAgencyManagement') || hasPerm('permReports'));
+      allow read: if isSignedIn();
       allow create: if isValidId(hostUid) &&
         isNotBanned() &&
-        (hasPerm2('permHostManagement', 'permAgencyManagement') || (isApprovedAgent() && incoming().agencyUid == request.auth.uid)) &&
+        (hasPerm2('permHostManagement', 'permAgencyManagement') ||
+          (isApprovedAgent() && incoming().agencyUid == request.auth.uid) ||
+          (isOwner(hostUid) && incoming().monthlySalaryCoins == 0 && incoming().commissionRate == 70)) &&
         incoming().hostUid == hostUid &&
         isValidHostRecord(incoming());
       allow update: if isValidId(hostUid) &&
@@ -1666,7 +1887,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         isValidTimestamp(incoming().updatedAt) && (
           hasPerm2('permHostManagement', 'permAgencyManagement') ||
-          (isApprovedAgent() && incoming().agencyUid == request.auth.uid) ||
+          (isApprovedAgent() && (incoming().agencyUid == request.auth.uid || existing().agencyUid == request.auth.uid)) ||
           (isOwner(hostUid) && incoming().diff(existing()).affectedKeys().hasOnly(['workingHours', 'liveSessions', 'totalPointsEarned', 'agencyUid', 'agencyName', 'status', 'updatedAt']))
         );
       allow delete: if isValidId(hostUid) && hasPerm('permHostManagement');
@@ -1708,14 +1929,18 @@ service cloud.firestore {
       allow delete: if isValidId(rewardId) && isCeo();
     }
 
-    // 16. Application Global Settings (CEO Super Admin Write Only)
+    // 16. Application Global Settings & Recharge Channel Controls (CEO Super Admin Write Only + Authorized Staff Version Bump)
     match /appSettings/{docId} {
       allow get: if isValidId(docId) && isSignedIn();
       allow list: if isCeo();
-      allow create, update: if isValidId(docId) &&
-        isCeo() &&
-        incoming().updatedByUid == request.auth.uid &&
-        isValidAppSettings(incoming());
+      allow create: if isValidId(docId) && isCeo() && incoming().updatedByUid == request.auth.uid &&
+        (docId == 'paymentGateways' ? isValidPaymentGatewaysSettings(incoming()) : isValidAppSettings(incoming()));
+      allow update: if isValidId(docId) && incoming().updatedByUid == request.auth.uid && (
+        (isCeo() && (docId == 'paymentGateways' ? isValidPaymentGatewaysSettings(incoming()) : isValidAppSettings(incoming()))) ||
+        (docId == 'global' && hasPerm2('permBannerManagement', 'permCoinManagement') &&
+          isValidAppSettings(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['configVersion', 'lastChangedDomain', 'coinPackagesSummary', 'updatedByUid', 'updatedByName', 'updatedAt']))
+      );
       allow delete: if false;
     }
 
@@ -1747,7 +1972,7 @@ service cloud.firestore {
           ((hasPerm2Raw('permUserManagement', 'permCoinSellerManagement') || hasPermRaw('permAgencyManagement')) &&
             !request.resource.data.diff(resource.data).affectedKeys().hasAny(['blueTickVerified', 'faceVerificationStatus'])) ||
           (isApprovedAgentRaw() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['agencyUid', 'agencyName', 'agencyCode', 'hostVerified', 'updatedAt'])) ||
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'friendsCount', 'totalLikes', 'receivedGiftsCount', 'rewardPointsTotal', 'updatedAt'])
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followersCount', 'friendsCount', 'totalLikes', 'receivedGiftsCount', 'rewardPointsTotal', 'charmLevel', 'updatedAt'])
         );
       allow delete: if isValidId(userId) && ((isOwner(userId) && isNotBanned()) || isCeo());
     }
@@ -1764,8 +1989,7 @@ service cloud.firestore {
 
     // 20. Friend Requests
     match /friendRequests/{reqId} {
-      allow get: if isValidId(reqId) && isSignedIn() && (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid || isCeo());
-      allow list: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid || isCeo());
+      allow read: if isSignedIn() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid || isCeo());
       allow create: if isValidId(reqId) &&
         isNotBanned() &&
         incoming().fromUid == request.auth.uid &&
@@ -1795,8 +2019,7 @@ service cloud.firestore {
 
     // 22. Audio & Video Call Sessions
     match /callSessions/{callId} {
-      allow get: if isValidId(callId) && isSignedIn() && (request.auth.uid in existing().participantUids || isCeo());
-      allow list: if isSignedIn() && (request.auth.uid in resource.data.participantUids || isCeo());
+      allow read: if isSignedIn() && (request.auth.uid in resource.data.participantUids || isCeo());
       allow create: if isValidId(callId) &&
         isNotBanned() &&
         incoming().callerUid == request.auth.uid &&
@@ -1815,17 +2038,25 @@ service cloud.firestore {
 
     // 23. Gift Catalog (CEO-Controlled 12-Category Gift Center)
     match /giftCatalog/{giftId} {
-      allow get, list: if isSignedIn();
+      allow read: if isSignedIn();
       allow create, update, delete: if isValidId(giftId) && isCeo() && (request.method == 'delete' || isValidGiftCatalogItem(incoming()));
     }
 
-    // 24. Gift Transactions Ledger (70/30 Split + Leaderboards + Gift History)
+    // 24. Gift Transactions Ledger (Server-Verified Catalog Price + Exact 70/30 Split + Atomic Diamond Ledger Lockstep)
     match /giftTransactions/{txId} {
-      allow get, list: if isSignedIn();
+      allow read: if isSignedIn();
       allow create: if isValidId(txId) &&
         isNotBanned() &&
+        isCallerNotCoinFrozen() &&
         incoming().senderUid == request.auth.uid &&
-        isValidGiftTransaction(incoming());
+        incoming().receiverUid != request.auth.uid &&
+        isValidGiftTransaction(incoming()) &&
+        incoming().receiverRewardPoints == expectedGiftDiamonds(incoming().coinsSpent, incoming().giftId) &&
+        incoming().platformShareCoins == (incoming().coinsSpent - incoming().receiverRewardPoints) &&
+        validGiftCatalogPrice(incoming().giftId, incoming().quantity, incoming().coinsSpent) &&
+        existsAfter(/databases/$(database)/documents/diamondLedger/$(txId)) &&
+        getAfter(/databases/$(database)/documents/diamondLedger/$(txId)).data.coinsSpent == incoming().coinsSpent &&
+        getAfter(/databases/$(database)/documents/diamondLedger/$(txId)).data.hostUid == incoming().receiverUid;
       allow update, delete: if isCeo();
     }
 
@@ -1967,7 +2198,7 @@ service cloud.firestore {
         data.roomId is string && data.roomId.size() >= 1 && data.roomId.size() <= 128 &&
         data.roomTitle is string && data.roomTitle.size() <= 100 &&
         data.seatId is string && data.seatId.size() >= 1 && data.seatId.size() <= 32 &&
-        data.seatNumber is int && data.seatNumber >= 1 && data.seatNumber <= 18 &&
+        data.seatNumber is int && data.seatNumber >= 1 && data.seatNumber <= 25 &&
         data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 64 &&
         data.backgrounded is bool &&
         data.leaseExpiresAtMillis is int && data.leaseExpiresAtMillis >= 0 &&
@@ -1997,14 +2228,14 @@ service cloud.firestore {
       );
     }
 
-    // 32. Dynamic Level 1–100 Configuration & Version History (CEO Write Only — Phase 3)
+    // 32. Dynamic Level 0–300 Configuration & Version History (CEO Write Only)
     match /levelConfigs/{docId} {
       allow get, list: if isSignedIn();
       allow create, update: if isValidId(docId) &&
         isCeo() &&
         incoming().version is int && incoming().version >= 1 &&
         incoming().curveMultiplier is int && incoming().curveMultiplier >= 1 &&
-        incoming().thresholds is list && incoming().thresholds.size() == 100 &&
+        incoming().thresholds is list && incoming().thresholds.size() >= 10 && incoming().thresholds.size() <= 301 &&
         incoming().thresholds[0] == 0 &&
         incoming().levelRewardsEnabled is bool &&
         incoming().updatedByUid == request.auth.uid &&
@@ -2017,7 +2248,7 @@ service cloud.firestore {
       allow create: if isValidId(versionId) &&
         isCeo() &&
         incoming().version is int && incoming().version >= 1 &&
-        incoming().thresholds is list && incoming().thresholds.size() == 100 &&
+        incoming().thresholds is list && incoming().thresholds.size() >= 10 && incoming().thresholds.size() <= 301 &&
         incoming().publishedByUid == request.auth.uid &&
         isValidTimestamp(incoming().createdAt);
       allow update, delete: if false;
@@ -2044,19 +2275,23 @@ service cloud.firestore {
         incoming().expiresAtMillis is int && incoming().expiresAtMillis >= 0 &&
         isValidTimestamp(incoming().updatedAt) && (
           isCeo() ||
-          (isOwner(memberUid) && incoming().grantedByCeo == false)
+          (isOwner(memberUid) && incoming().grantedByCeo == false && (
+            incoming().tier == 0 || (
+              exists(userDocPath(memberUid)) &&
+              getAfter(userDocPath(memberUid)).data.get('coinsBalance', 0) < get(userDocPath(memberUid)).data.get('coinsBalance', 0)
+            )
+          ))
         );
       allow delete: if isValidId(memberUid) && isCeo();
     }
 
     match /vipHistory/{recordId} {
-      allow get: if isValidId(recordId) && isSignedIn() && (existing().userId == request.auth.uid || hasPerm('permReports'));
-      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || hasPerm('permReports'));
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || hasPerm('permReports'));
       allow create: if isValidId(recordId) &&
         isNotBanned() &&
-        incoming().tier is int && incoming().tier >= 0 && incoming().tier <= 10 &&
+        n(incoming().tier, 0, 10) &&
         incoming().action in ['purchase', 'renew', 'ceo_grant', 'revoke', 'expire'] &&
-        incoming().coinsPaid is int && incoming().coinsPaid >= 0 &&
+        i0(incoming().coinsPaid) &&
         isValidTimestamp(incoming().createdAt) && (
           isCeo() ||
           (incoming().userId == request.auth.uid && incoming().action in ['purchase', 'renew'] && incoming().coinsPaid > 0)
@@ -2067,11 +2302,8 @@ service cloud.firestore {
     // 34. Separate Agent Earnings Wallets (Agent & Sub-Agency Management System)
     function isValidAgentWallet(d) {
       return s(d.agentUid, 1, 128) && s(d.agencyName, 0, 80) &&
-        d.totalEarnedCoins is int && d.totalEarnedCoins >= 0 &&
-        d.availableCoins is int && d.availableCoins >= 0 &&
-        d.pendingCoins is int && d.pendingCoins >= 0 &&
-        d.withdrawnCoins is int && d.withdrawnCoins >= 0 &&
-        d.todayEarnedCoins is int && d.todayEarnedCoins >= 0 &&
+        i0(d.totalEarnedCoins) && i0(d.availableCoins) &&
+        i0(d.pendingCoins) && i0(d.withdrawnCoins) && i0(d.todayEarnedCoins) &&
         optStr(d, 'todayDateKey', 16) && nonNeg(d, 'hostCommissionTotal') && nonNeg(d, 'subAgencyCommissionTotal') &&
         (!('createdAt' in d) || isValidTimestamp(d.createdAt)) &&
         isValidTimestamp(d.updatedAt);
@@ -2273,7 +2505,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         isValidTimestamp(incoming().updatedAt) && (
           (existing().agentUid == request.auth.uid && existing().status == 'pending_agent' &&
-            incoming().status in ['pending_ceo', 'rejected_by_agent'] &&
+            incoming().status in ['approved', 'pending_ceo', 'rejected_by_agent'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'agentDecisionNote', 'updatedAt'])) ||
           (isCeo() && incoming().status in ['approved', 'rejected_by_ceo'] &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'ceoDecisionNote', 'updatedAt']))
@@ -2303,52 +2535,32 @@ service cloud.firestore {
         incoming().status in ['pending', 'approved', 'paid', 'rejected'] &&
         isValidTimestamp(incoming().updatedAt) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'reviewNote', 'updatedAt']);
-      allow delete: if false;
     }
 
     // 41. Agent Ranking Configuration (CEO-Configurable S-F Thresholds; Read-Only for Agents)
     match /agentRankConfigs/{docId} {
       allow read: if isSignedIn();
-      allow create, update: if isValidId(docId) && isCeo() &&
-        incoming().keys().hasOnly(['rules', 'updatedByUid', 'updatedAt']) &&
-        incoming().rules is list && incoming().rules.size() >= 1 && incoming().rules.size() <= 10 &&
-        incoming().updatedByUid is string && isValidTimestamp(incoming().updatedAt);
-      allow delete: if false;
+      allow create, update: if isCeo() && incoming().rules is list && incoming().rules.size() >= 1 && incoming().rules.size() <= 10;
     }
 
     // 42. Monthly Agency Targets (CEO Assigned; Owner/CEO Scoped Read)
     match /agencyTargets/{agencyUid} {
       allow read: if isSignedIn() && (resource.data.agencyUid == request.auth.uid || hasPerm2('permAgencyManagement', 'permReports'));
-      allow create, update: if isValidId(agencyUid) && isCeo() &&
-        incoming().agencyUid == agencyUid &&
-        incoming().keys().hasOnly(['agencyUid', 'agencyName', 'monthKey', 'monthlyGiftingTargetCoins', 'activeHostsTarget', 'newHostsTarget', 'validHostsTarget', 'growthTargetPercent', 'assignedByUid', 'createdAt', 'updatedAt']) &&
-        incoming().monthlyGiftingTargetCoins is int && incoming().monthlyGiftingTargetCoins >= 1000 &&
-        incoming().activeHostsTarget is int && incoming().activeHostsTarget >= 1 &&
-        n(incoming().growthTargetPercent, 0, 500) &&
-        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
-      allow delete: if false;
+      allow create, update: if isCeo() && incoming().agencyUid == agencyUid && incoming().monthlyGiftingTargetCoins >= 1000 && i1(incoming().activeHostsTarget);
     }
 
     // 43. Agent Team Members (CEO-Assigned Granular Non-CEO Roles)
     function isValidAgentTeamMember(d) {
-      return s(d.agentUid, 1, 128) && s(d.agencyName, 1, 80) && s(d.userUid, 1, 128) &&
-        d.userUid != d.agentUid &&
+      return s(d.agentUid, 1, 128) && s(d.userUid, 1, 128) && d.userUid != d.agentUid &&
         d.role in ['agent_manager', 'agency_moderator', 'host_manager', 'recruitment_manager', 'finance_viewer'] &&
-        d.canManageHosts is bool && d.canManageRecruitment is bool &&
-        d.canViewFinance is bool && d.canViewSubAgencies is bool &&
-        d.canOpenDisputes is bool && d.active is bool &&
-        !(d.role == 'host_manager' && d.canViewFinance == true) &&
-        !(d.role == 'recruitment_manager' && d.canViewFinance == true) &&
-        !(d.role == 'finance_viewer' && d.canManageHosts == true) &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+        !(d.role in ['host_manager', 'recruitment_manager'] && d.canViewFinance == true) &&
+        !(d.role == 'finance_viewer' && d.canManageHosts == true);
     }
 
     match /agentTeamMembers/{memberId} {
       allow read: if isSignedIn() && (resource.data.agentUid == request.auth.uid || resource.data.userUid == request.auth.uid || isCeo());
-      allow create, update: if isValidId(memberId) && isCeo() &&
-        incoming().keys().hasOnly(['agentUid', 'agencyName', 'userUid', 'userName', 'userLalaId', 'role', 'canManageHosts', 'canManageRecruitment', 'canViewFinance', 'canViewSubAgencies', 'canOpenDisputes', 'active', 'assignedByCeoUid', 'createdAt', 'updatedAt']) &&
-        isValidAgentTeamMember(incoming());
-      allow delete: if isValidId(memberId) && isCeo();
+      allow create, update: if isCeo() && isValidAgentTeamMember(incoming());
+      allow delete: if isCeo();
     }
 
     // 44. Smart Notification Center (Agent & CEO Real-Time Alerts)
@@ -2358,29 +2570,19 @@ service cloud.firestore {
         incoming().read == false &&
         incoming().recipientRole in ['agent', 'ceo'] &&
         incoming().severity in ['info', 'success', 'warning', 'security'] &&
-        incoming().keys().hasOnly(['recipientUid', 'recipientRole', 'category', 'title', 'body', 'referenceId', 'severity', 'read', 'createdAtMillis', 'createdAt']) &&
         isValidTimestamp(incoming().createdAt);
       allow update: if isValidId(notifId) && isNotBanned() &&
         (existing().recipientUid == request.auth.uid || isCeo()) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['read']) &&
         incoming().read is bool;
-      allow delete: if isValidId(notifId) && isCeo();
+      allow delete: if isCeo();
     }
 
     // 45. Fraud Detection & Financial Protection Alerts (Strictly CEO-Only; Zero Auto-Confiscation)
     match /fraudAlerts/{alertId} {
       allow read: if isCeo();
-      allow create: if isValidId(alertId) && isCeo() &&
-        incoming().investigationStatus == 'open' &&
-        incoming().riskLevel in ['low', 'medium', 'high', 'critical'] &&
-        incoming().keys().hasOnly(['riskLevel', 'riskCategory', 'transactionRef', 'relatedUid', 'relatedName', 'agencyId', 'agencyName', 'riskReason', 'investigationStatus', 'ceoNote', 'reviewedByUid', 'detectedAtMillis', 'createdAt', 'updatedAt']) &&
-        isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
-      allow update: if isValidId(alertId) && isCeo() &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().investigationStatus in ['open', 'investigating', 'cleared', 'escalated', 'confirmed'] &&
-        isValidTimestamp(incoming().updatedAt) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['investigationStatus', 'ceoNote', 'reviewedByUid', 'updatedAt']);
-      allow delete: if false;
+      allow create: if isCeo() && incoming().investigationStatus == 'open' && incoming().riskLevel in ['low', 'medium', 'high', 'critical'];
+      allow update: if isCeo() && incoming().createdAt == existing().createdAt && incoming().investigationStatus in ['open', 'investigating', 'cleared', 'escalated', 'confirmed'];
     }
 
     // 46. Agent Support & Financial Dispute Tickets (with CEO-Only Internal Notes)
@@ -2407,7 +2609,6 @@ service cloud.firestore {
           (existing().agentUid == request.auth.uid && incoming().status == existing().status &&
             incoming().diff(existing()).affectedKeys().hasOnly(['lastReplyText', 'status', 'updatedAt']))
         );
-      allow delete: if false;
 
       match /replies/{replyId} {
         allow get: if isValidId(ticketId) && isValidId(replyId) && isSignedIn() && (isCeo() || (existing().ticketAgentUid == request.auth.uid && existing().internalOnly == false));
@@ -2420,25 +2621,13 @@ service cloud.firestore {
             (incoming().ticketAgentUid == request.auth.uid && incoming().senderRole == 'agent' && incoming().internalOnly == false &&
               get(/databases/$(database)/documents/agentSupportTickets/$(ticketId)).data.agentUid == request.auth.uid)
           );
-        allow update, delete: if false;
       }
     }
 
     // 47. Structured CEO Admin Audit Logs (Strictly Immutable, CEO-Only Write)
-    function isValidCeoStructuredAuditLog(d) {
-      return s(d.adminUid, 1, 128) && s(d.adminName, 1, 60) && s(d.actionType, 2, 60) &&
-        s(d.targetUid, 0, 128) && s(d.agencyId, 0, 128) &&
-        s(d.previousValue, 0, 200) && s(d.newValue, 0, 200) && s(d.reason, 1, 240) &&
-        d.createdAtMillis is int && d.createdAtMillis >= 0 && isValidTimestamp(d.createdAt);
-    }
-
     match /ceoAdminAuditLogs/{logId} {
       allow get, list: if hasPerm('permReports');
-      allow create: if isValidId(logId) && isCeo() &&
-        incoming().adminUid == request.auth.uid &&
-        incoming().keys().hasOnly(['adminUid', 'adminName', 'actionType', 'targetUid', 'agencyId', 'previousValue', 'newValue', 'reason', 'createdAtMillis', 'createdAt']) &&
-        isValidCeoStructuredAuditLog(incoming());
-      allow update, delete: if false;
+      allow create: if isCeo() && incoming().adminUid == request.auth.uid && s(incoming().actionType, 2, 60) && s(incoming().reason, 1, 240) && isValidTimestamp(incoming().createdAt);
     }
 
     // =========================================================================
@@ -2453,12 +2642,11 @@ service cloud.firestore {
       allow get, list: if isSignedIn();
       allow create, update: if configId == 'current' && isCeo() &&
         incoming().id == 'current' && incoming().updatedByUid == request.auth.uid &&
-        incoming().defaultRatePercent is int && incoming().defaultRatePercent >= 0 && incoming().defaultRatePercent <= 100 &&
+        n(incoming().defaultRatePercent, 0, 100) &&
         incoming().tiers is list && incoming().tiers.size() >= 1 && incoming().tiers.size() <= 20 &&
-        incoming().version is int && incoming().version >= 1 &&
+        i1(incoming().version) &&
         incoming().directSendReceiverPercent == 70 && incoming().directSendPlatformPercent == 30 &&
         incoming().teamRoleRates is map && isValidTimestamp(incoming().updatedAt);
-      allow delete: if false;
     }
 
     // 49. Monthly Agency Performance
@@ -2466,10 +2654,8 @@ service cloud.firestore {
       allow read: if isSignedIn() && (isCommissionStaff() || resource.data.agencyUid == request.auth.uid);
       allow create, update: if isCommissionStaff() &&
         incoming().id == perfId && incoming().agencyUid is string && incoming().monthKey is string &&
-        incoming().eligibleHostCoins is int && incoming().eligibleHostCoins >= 0 &&
-        incoming().commissionRatePercent is int && incoming().commissionRatePercent >= 0 && incoming().commissionRatePercent <= 100 &&
+        i0(incoming().eligibleHostCoins) && n(incoming().commissionRatePercent, 0, 100) &&
         isValidTimestamp(incoming().updatedAt);
-      allow delete: if false;
     }
 
     // 50. Monthly Host Performance
@@ -2477,9 +2663,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && (isCommissionStaff() || resource.data.agencyUid == request.auth.uid || resource.data.hostUid == request.auth.uid);
       allow create, update: if isCommissionStaff() &&
         incoming().id == perfId && incoming().agencyUid is string && incoming().hostUid is string &&
-        incoming().eligibleCoins is int && incoming().eligibleCoins >= 0 &&
-        isValidTimestamp(incoming().updatedAt);
-      allow delete: if false;
+        i0(incoming().eligibleCoins) && isValidTimestamp(incoming().updatedAt);
     }
 
     // 51. Monthly Agency Commission Statements (CEO write; never deleted)
@@ -2487,14 +2671,12 @@ service cloud.firestore {
       allow read: if isSignedIn() && (isCommissionStaff() || resource.data.agencyUid == request.auth.uid);
       allow create: if isCeo() &&
         incoming().id == stmtId && incoming().agencyUid is string && incoming().monthKey is string &&
-        incoming().netCommission is int && incoming().netCommission >= 0 &&
+        i0(incoming().netCommission) &&
         incoming().status in ['open', 'pending', 'approved', 'paid', 'reversed'] &&
         isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt);
       allow update: if isCeo() &&
         incoming().id == existing().id && incoming().monthKey == existing().monthKey && incoming().agencyUid == existing().agencyUid &&
-        incoming().netCommission is int && incoming().netCommission >= 0 &&
-        isValidTimestamp(incoming().updatedAt);
-      allow delete: if false;
+        i0(incoming().netCommission) && isValidTimestamp(incoming().updatedAt);
     }
 
     // 52. Separate Team Commission Statements (CEO-only write prevents self-rate tampering)
@@ -2503,9 +2685,7 @@ service cloud.firestore {
       allow create, update: if isCeo() &&
         incoming().id == stmtId && incoming().recipientUid is string &&
         incoming().accountingLedger == 'team_commission_separate' &&
-        incoming().earnedCommission is int && incoming().earnedCommission >= 0 &&
-        isValidTimestamp(incoming().updatedAt);
-      allow delete: if false;
+        i0(incoming().earnedCommission) && isValidTimestamp(incoming().updatedAt);
     }
 
     // 53. Audited Commission Adjustments & Reversals (Append-Only, CEO-Only Write)
@@ -2516,7 +2696,6 @@ service cloud.firestore {
         incoming().adjustmentType in ['adjustment', 'reversal'] &&
         incoming().reason is string && incoming().reason.size() >= 4 &&
         isValidTimestamp(incoming().createdAt);
-      allow update, delete: if false;
     }
 
     // 54. Idempotent Commission Payments (Create-Once by CEO; Immutable History)
@@ -2524,9 +2703,7 @@ service cloud.firestore {
       allow read: if isSignedIn() && (resource == null || hasPerm('permReports') || resource.data.agencyUid == request.auth.uid);
       allow create: if isCeo() &&
         incoming().id == payId && incoming().paidByUid == request.auth.uid &&
-        incoming().amount is int && incoming().amount > 0 &&
-        isValidTimestamp(incoming().createdAt);
-      allow update, delete: if false;
+        i1(incoming().amount) && isValidTimestamp(incoming().createdAt);
     }
 
     // 55. Immutable Commission Audit Logs (CEO-Only Write)
@@ -2536,22 +2713,21 @@ service cloud.firestore {
         incoming().id == logId && incoming().adminUid == request.auth.uid &&
         incoming().reason is string && incoming().reason.size() >= 1 &&
         isValidTimestamp(incoming().createdAt);
-      allow update, delete: if false;
     }
 
     // 56. Direct Coin Transfers (Strict 70/30 Formula Enforced in Rules; Immutable Create)
     match /directCoinTransfers/{txId} {
       allow read: if isSignedIn() && (resource == null || isCommissionStaff() || resource.data.senderUid == request.auth.uid || resource.data.receiverUid == request.auth.uid || resource.data.agencyUid == request.auth.uid);
       allow create: if isNotBanned() &&
+        isCallerNotCoinFrozen() &&
         incoming().id == txId && incoming().senderUid == request.auth.uid &&
         incoming().receiverUid is string && incoming().receiverUid != request.auth.uid &&
-        incoming().coinsSent is int && incoming().coinsSent > 0 &&
+        i1(incoming().coinsSent) &&
         incoming().receiverPercent == 70 && incoming().platformPercent == 30 &&
         incoming().receiverWithdrawalPoints == math.floor((incoming().coinsSent * 70) / 100) &&
         incoming().platformShareCoins == (incoming().coinsSent - incoming().receiverWithdrawalPoints) &&
         incoming().status == 'completed' && isValidTimestamp(incoming().createdAt);
       allow update: if isCeo() && incoming().id == existing().id && incoming().status == 'reversed';
-      allow delete: if false;
     }
 
     // 57. Immutable Host Withdrawal Diamond Ledger (1:1 Gift-to-Diamond Accounting, Idempotent by txId)
@@ -2571,10 +2747,13 @@ service cloud.firestore {
         incoming().hostUid != request.auth.uid &&
         incoming().coinsSpent is int && incoming().coinsSpent > 0 &&
         incoming().diamondsAwarded is int && incoming().diamondsAwarded > 0 &&
-        incoming().diamondsAwarded <= math.floor((incoming().coinsSpent * 99) / 100) &&
+        incoming().diamondsAwarded == expectedGiftDiamonds(incoming().coinsSpent, incoming().get('giftId', '')) &&
         incoming().status == 'credited' &&
-        isValidTimestamp(incoming().createdAt);
-      allow update, delete: if false;
+        isValidTimestamp(incoming().createdAt) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('coinsBalance', 0) >= 0 &&
+        getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('coinsBalance', 0) ==
+          (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('coinsBalance', 0) - incoming().coinsSpent);
     }
 
     // 58. Idempotency Marker for Gift Diamond Crediting (Create-Once, Never Modified)
@@ -2582,10 +2761,8 @@ service cloud.firestore {
       allow get: if isValidId(txId) && isSignedIn();
       allow list: if hasPerm('permReports');
       allow create: if isValidId(txId) && isNotBanned() &&
-        incoming().txId == txId &&
-        incoming().diamondsAwarded is int && incoming().diamondsAwarded > 0 &&
+        incoming().txId == txId && i1(incoming().diamondsAwarded) &&
         isValidTimestamp(incoming().processedAt);
-      allow update, delete: if false;
     }
 
     // 59. Immutable Coin Seller Inventory Ledger (CEO Add/Deduct & Seller Sale Transfers)
@@ -2597,13 +2774,10 @@ service cloud.firestore {
         hasPerm2('permCoinSellerManagement', 'permReports')
       );
       allow create: if isValidId(txId) && isNotBanned() &&
-        incoming().id == txId &&
-        incoming().sellerUid is string && incoming().sellerUid.size() >= 1 &&
-        incoming().amount is int && incoming().amount > 0 &&
-        incoming().previousStock is int && incoming().previousStock >= 0 &&
-        incoming().newStock is int && incoming().newStock >= 0 &&
+        incoming().id == txId && s(incoming().sellerUid, 1, 128) &&
+        i1(incoming().amount) && i0(incoming().previousStock) && i0(incoming().newStock) &&
         incoming().direction in ['add', 'deduct', 'sale_transfer'] &&
-        incoming().reason is string && incoming().reason.size() >= 1 && incoming().reason.size() <= 240 &&
+        s(incoming().reason, 1, 240) &&
         isValidTimestamp(incoming().createdAt) && (
           isCeo() ||
           (hasPerm('permCoinSellerManagement') && incoming().direction in ['add', 'deduct']) ||
@@ -2611,18 +2785,14 @@ service cloud.firestore {
             incoming().direction == 'sale_transfer' &&
             incoming().newStock == (incoming().previousStock - incoming().amount))
         );
-      allow update, delete: if false;
     }
 
     // 60. Official Badge Catalog (Signed-in Read, CEO Write)
     match /badgeCatalog/{badgeId} {
       allow get, list: if isSignedIn();
       allow create, update: if isValidId(badgeId) && isCeo() &&
-        incoming().id == badgeId &&
-        incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 60 &&
-        incoming().category is string && incoming().category.size() >= 1 && incoming().category.size() <= 40 &&
-        incoming().active is bool &&
-        isValidTimestamp(incoming().updatedAt);
+        incoming().id == badgeId && s(incoming().name, 1, 60) && s(incoming().category, 1, 40) &&
+        incoming().active is bool && isValidTimestamp(incoming().updatedAt);
       allow delete: if isValidId(badgeId) && isCeo();
     }
 
@@ -2630,10 +2800,8 @@ service cloud.firestore {
     match /frameCatalog/{frameId} {
       allow get, list: if isSignedIn();
       allow create, update: if isValidId(frameId) && isCeo() &&
-        incoming().id == frameId &&
-        incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 60 &&
-        incoming().active is bool &&
-        isValidTimestamp(incoming().updatedAt);
+        incoming().id == frameId && s(incoming().name, 1, 60) &&
+        incoming().active is bool && isValidTimestamp(incoming().updatedAt);
       allow delete: if isValidId(frameId) && isCeo();
     }
 
@@ -2642,31 +2810,21 @@ service cloud.firestore {
       allow get, list: if isSignedIn();
       allow create, update: if isValidId(userId) &&
         hasPerm2('permUserManagement', 'permCoinSellerManagement') &&
-        incoming().userId == userId &&
-        isValidTimestamp(incoming().updatedAt);
+        incoming().userId == userId && isValidTimestamp(incoming().updatedAt);
       allow delete: if isValidId(userId) && isCeo();
     }
 
     // 63. Strictly Immutable Admin Audit Logs (Every Administrative & Financial Operation)
-    function isValidAdminAuditLog(data) {
-      return data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
-        data.adminName is string && data.adminName.size() >= 1 && data.adminName.size() <= 60 &&
-        data.adminRole is string && data.adminRole.size() >= 1 && data.adminRole.size() <= 32 &&
-        data.actionType is string && data.actionType.size() >= 2 && data.actionType.size() <= 64 &&
-        data.affectedUserId is string && data.affectedUserId.size() <= 128 &&
-        data.financialOperation is bool &&
-        data.previousValue is string && data.previousValue.size() <= 400 &&
-        data.newValue is string && data.newValue.size() <= 400 &&
-        (!data.financialOperation || (data.previousValue.size() >= 1 && data.newValue.size() >= 1)) &&
-        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
-        isValidTimestamp(data.timestamp) &&
-        data.createdAtMillis is int && data.createdAtMillis >= 0 &&
-        optStr(data, 'targetResourceId', 128) &&
-        optStr(data, 'currency', 24) &&
-        optStr(data, 'receiptRef', 64) &&
-        (!('previousNumericValue' in data) || data.previousNumericValue is int) &&
-        (!('newNumericValue' in data) || data.newNumericValue is int) &&
-        (!('deltaAmount' in data) || data.deltaAmount is int);
+    function isValidAdminAuditLog(d) {
+      return s(d.adminUid, 1, 128) && s(d.adminName, 1, 60) && s(d.adminRole, 1, 32) &&
+        s(d.actionType, 2, 64) && s(d.affectedUserId, 0, 128) &&
+        d.financialOperation is bool && s(d.previousValue, 0, 400) && s(d.newValue, 0, 400) &&
+        (!d.financialOperation || (d.previousValue.size() >= 1 && d.newValue.size() >= 1)) &&
+        s(d.summary, 1, 400) && isValidTimestamp(d.timestamp) && i0(d.createdAtMillis) &&
+        optStr(d, 'targetResourceId', 128) && optStr(d, 'currency', 24) && optStr(d, 'receiptRef', 64) &&
+        (!('previousNumericValue' in d) || d.previousNumericValue is int) &&
+        (!('newNumericValue' in d) || d.newNumericValue is int) &&
+        (!('deltaAmount' in d) || d.deltaAmount is int);
     }
 
     match /admin_audit_logs/{logId} {
@@ -2674,11 +2832,6 @@ service cloud.firestore {
       allow create: if isValidId(logId) &&
         (isActiveStaff() || isActiveCoinSeller()) &&
         incoming().adminUid == request.auth.uid &&
-        incoming().keys().hasAll([
-          'adminUid', 'adminName', 'adminRole', 'actionType', 'affectedUserId',
-          'financialOperation', 'previousValue', 'newValue', 'summary',
-          'timestamp', 'createdAtMillis'
-        ]) &&
         incoming().keys().hasOnly([
           'adminUid', 'adminName', 'adminRole', 'actionType', 'affectedUserId',
           'targetResourceId', 'financialOperation', 'previousValue', 'newValue',
@@ -2686,7 +2839,6 @@ service cloud.firestore {
           'receiptRef', 'summary', 'timestamp', 'createdAtMillis'
         ]) &&
         isValidAdminAuditLog(incoming());
-      allow update, delete: if false;
     }
 
     // 64. Dynamic Virtual Items Library & Store Catalog (Custom PNG/GIF/WebP Frames, Entry Animations, Gifts, Bags, Unique IDs, Badges, Effects)
@@ -2697,12 +2849,13 @@ service cloud.firestore {
       );
       allow list: if isSignedIn();
       allow create, update: if isValidId(itemId) && isCeo() &&
-        incoming().itemId == itemId &&
-        incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 80 &&
-        incoming().itemType in ['profile_frame', 'id_frame', 'live_frame', 'entry_animation', 'gift', 'bag', 'unique_id', 'badge', 'effect', 'custom'] &&
-        incoming().assetUrl is string && incoming().assetUrl.size() >= 8 && incoming().assetUrl.size() <= 250000 &&
-        incoming().fileFormat in ['png', 'gif', 'webp'] &&
+        incoming().itemId == itemId && s(incoming().name, 1, 80) &&
+        isVirtualItemType(incoming().itemType) && s(incoming().assetUrl, 8, 250000) &&
+        isVirtualFileFormat(incoming().fileFormat) &&
         incoming().published is bool && incoming().archived is bool &&
+        (!('displayOrder' in incoming()) || n(incoming().displayOrder, 0, 100000)) &&
+        (!('minVipTier' in incoming()) || n(incoming().minVipTier, 0, 10)) &&
+        (!('status' in incoming()) || incoming().status in ['active', 'inactive', 'removed']) &&
         incoming().durationOptions is list && incoming().durationOptions.size() >= 1 && incoming().durationOptions.size() <= 20 &&
         isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) &&
         (request.method == 'create' || incoming().createdAt == existing().createdAt);
@@ -2713,43 +2866,37 @@ service cloud.firestore {
     match /virtual_item_counters/{prefix} {
       allow read: if isCeo();
       allow create, update: if isValidId(prefix) && isCeo() &&
-        incoming().prefix == prefix &&
-        incoming().nextSeq is int && incoming().nextSeq >= 1 &&
+        incoming().prefix == prefix && i1(incoming().nextSeq) &&
         isValidTimestamp(incoming().updatedAt) &&
         (request.method == 'create' || incoming().nextSeq > existing().nextSeq);
-      allow delete: if false;
     }
 
     // 66. User Virtual Items (Purchased Store Items & CEO-Assigned Frames/Entries/Gifts/Bags/Unique IDs/Badges/Effects)
     function canOwnerPurchaseVirtualItem(d) {
       let itemPath = /databases/$(database)/documents/virtual_items/$(d.itemId);
       let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
-      return d.userId == request.auth.uid &&
-        d.source == 'store_purchase' &&
-        d.coinsPaid > 0 &&
-        d.active == true &&
-        d.revoked == false &&
-        exists(itemPath) &&
-        get(itemPath).data.published == true &&
+      return d.userId == request.auth.uid && d.source == 'store_purchase' &&
+        d.coinsPaid > 0 && d.active == true && d.revoked == false &&
+        exists(itemPath) && get(itemPath).data.published == true &&
         get(itemPath).data.archived == false &&
+        get(itemPath).data.get('status', 'active') == 'active' &&
         exists(userPath) &&
+        get(userPath).data.get('vipTier', 0) >= get(itemPath).data.get('minVipTier', 0) &&
+        getAfter(userPath).data.coinsBalance >= 0 &&
         getAfter(userPath).data.coinsBalance == (get(userPath).data.coinsBalance - d.coinsPaid);
     }
 
     match /user_virtual_items/{assignmentId} {
       allow read: if isSignedIn() && (
-        resource == null ||
-        resource.data.userId == request.auth.uid ||
+        resource == null || resource.data.userId == request.auth.uid ||
         hasPerm2('permUserManagement', 'permReports')
       );
-      allow create: if isValidId(assignmentId) &&
-        isNotBanned() &&
+      allow create: if isValidId(assignmentId) && isNotBanned() &&
         incoming().assignmentId == assignmentId &&
         incoming().userId is string && incoming().itemId is string &&
-        incoming().itemType in ['profile_frame', 'id_frame', 'live_frame', 'entry_animation', 'gift', 'bag', 'unique_id', 'badge', 'effect', 'custom'] &&
-        incoming().fileFormat in ['png', 'gif', 'webp'] &&
+        isVirtualItemType(incoming().itemType) && isVirtualFileFormat(incoming().fileFormat) &&
         incoming().source in ['store_purchase', 'admin_grant', 'admin_paid'] &&
-        incoming().coinsPaid is int && incoming().coinsPaid >= 0 &&
+        i0(incoming().coinsPaid) &&
         incoming().permanent is bool && incoming().active is bool &&
         incoming().equipped is bool && incoming().revoked is bool &&
         isValidTimestamp(incoming().createdAt) && isValidTimestamp(incoming().updatedAt) && (
@@ -2768,6 +2915,8 @@ service cloud.firestore {
             existing().active == true &&
             existing().revoked == false &&
             (existing().permanent == true || existing().expiresAtMillis > request.time.toMillis()) &&
+            (incoming().equipped == false || existing().get('minVipTier', 0) == 0 ||
+              get(userDocPath(request.auth.uid)).data.get('vipTier', 0) >= existing().get('minVipTier', 0)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['equipped', 'updatedAt']))
         );
       allow delete: if isValidId(assignmentId) && isCeo();
@@ -2805,10 +2954,11 @@ service cloud.firestore {
         incoming().txId == txId &&
         incoming().transactionType in [
           'admin_credit', 'admin_deduct', 'seller_stock_credit', 'seller_stock_deduct',
-          'seller_transfer', 'user_transfer', 'live_gift', 'pk_gift', 'party_gift',
+          'seller_transfer', 'agency_coin_trade', 'user_transfer', 'live_gift', 'pk_gift', 'party_gift',
           'moment_gift', 'profile_gift', 'points_exchange', 'withdrawal_submit',
           'withdrawal_approved', 'withdrawal_paid', 'withdrawal_rejected_refund',
-          'store_purchase', 'promo_reward'
+          'store_purchase', 'promo_reward',
+          'coin_generation', 'diamond_generation', 'coin_recovery', 'diamond_recovery', 'recovered_balance_transfer'
         ] &&
         incoming().currency in ['COINS', 'DIAMONDS', 'MIXED'] &&
         incoming().status in ['completed', 'pending', 'approved', 'paid', 'refunded', 'rejected'] &&
@@ -2817,21 +2967,22 @@ service cloud.firestore {
         isValidTimestamp(incoming().createdAt) && (
           isCeo() ||
           (exists(staffRolePath(request.auth.uid)) && canStaffWriteEconomyLedger(get(staffRolePath(request.auth.uid)).data, incoming().transactionType)) ||
-          (incoming().transactionType == 'seller_transfer' && incoming().senderUid == request.auth.uid && isActiveCoinSeller()) ||
-          (incoming().transactionType in ['user_transfer', 'live_gift', 'pk_gift', 'party_gift', 'moment_gift', 'profile_gift', 'points_exchange', 'withdrawal_submit', 'store_purchase'] && incoming().senderUid == request.auth.uid)
+          (incoming().senderUid == request.auth.uid && isCallerNotCoinFrozen() && (
+            (incoming().transactionType == 'seller_transfer' && isActiveCoinSellerRaw()) ||
+            (incoming().transactionType == 'agency_coin_trade' && isApprovedAgentRaw()) ||
+            (incoming().transactionType in ['user_transfer', 'live_gift', 'pk_gift', 'party_gift', 'moment_gift', 'profile_gift', 'store_purchase'])
+          )) ||
+          (incoming().transactionType in ['points_exchange', 'withdrawal_submit'] && incoming().senderUid == request.auth.uid && isCallerNotDiamondFrozen())
         );
       allow update, delete: if false;
     }
 
     // 68. Encrypted Biometric Face Templates (AES-256-GCM payload; strictly isolated to owner + CEO)
     function isValidFaceTemplate(d) {
-      return d.templateId is string && d.templateId.size() >= 1 && d.templateId.size() <= 128 &&
-        d.ownerUid is string && d.ownerUid == d.templateId &&
-        d.ownerLalaId is string && d.ownerLalaId.size() >= 1 && d.ownerLalaId.size() <= 32 &&
-        d.ownerName is string && d.ownerName.size() >= 1 && d.ownerName.size() <= 80 &&
-        d.encryptedDescriptorBase64 is string && d.encryptedDescriptorBase64.size() >= 16 && d.encryptedDescriptorBase64.size() <= 4096 &&
-        d.descriptorIvBase64 is string && d.descriptorIvBase64.size() >= 8 && d.descriptorIvBase64.size() <= 128 &&
-        d.perceptualSignatureHash is string && d.perceptualSignatureHash.size() == 64 &&
+      return s(d.templateId, 1, 128) && d.ownerUid is string && d.ownerUid == d.templateId &&
+        s(d.ownerLalaId, 1, 32) && s(d.ownerName, 1, 80) &&
+        s(d.encryptedDescriptorBase64, 16, 4096) && s(d.descriptorIvBase64, 8, 128) &&
+        s(d.perceptualSignatureHash, 64, 64) &&
         d.featureVectorSummary is list && d.featureVectorSummary.size() == 16 &&
         d.active is bool && d.lockedByCeo is bool &&
         isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
@@ -2840,10 +2991,8 @@ service cloud.firestore {
     match /faceBiometricTemplates/{templateId} {
       allow get: if isValidId(templateId) && (isOwner(templateId) || isCeo());
       allow list: if isCeo();
-      allow create: if isValidId(templateId) &&
-        isNotBanned() &&
-        incoming().templateId == templateId &&
-        isValidFaceTemplate(incoming()) && (
+      allow create: if isValidId(templateId) && isNotBanned() &&
+        incoming().templateId == templateId && isValidFaceTemplate(incoming()) && (
           isCeo() ||
           (isOwner(templateId) && incoming().ownerUid == request.auth.uid && incoming().lockedByCeo == false &&
             (!exists(userDocPath(templateId)) || get(userDocPath(templateId)).data.get('faceRegistrationBlocked', false) == false))
@@ -2853,21 +3002,16 @@ service cloud.firestore {
 
     // 69. Privacy-Preserving Global One-Face-One-Account Index (hashes & quantized geometry only; zero photos/PII)
     function isValidFaceIndex(d) {
-      return d.ownerUid is string && d.ownerUid.size() >= 1 && d.ownerUid.size() <= 128 &&
-        d.ownerLalaId is string && d.ownerLalaId.size() >= 1 && d.ownerLalaId.size() <= 32 &&
-        d.ownerName is string && d.ownerName.size() >= 1 && d.ownerName.size() <= 80 &&
-        d.perceptualSignatureHash is string && d.perceptualSignatureHash.size() == 64 &&
+      return s(d.ownerUid, 1, 128) && s(d.ownerLalaId, 1, 32) && s(d.ownerName, 1, 80) &&
+        s(d.perceptualSignatureHash, 64, 64) &&
         d.featureVectorSummary is list && d.featureVectorSummary.size() == 16 &&
-        d.active is bool &&
-        isValidTimestamp(d.updatedAt);
+        d.active is bool && isValidTimestamp(d.updatedAt);
     }
 
     match /faceBiometricIndex/{ownerUid} {
       allow read: if isSignedIn();
-      allow create: if isValidId(ownerUid) &&
-        isNotBanned() &&
-        incoming().ownerUid == ownerUid &&
-        isValidFaceIndex(incoming()) && (
+      allow create: if isValidId(ownerUid) && isNotBanned() &&
+        incoming().ownerUid == ownerUid && isValidFaceIndex(incoming()) && (
           isCeo() ||
           (isOwner(ownerUid) &&
             (!exists(userDocPath(ownerUid)) || get(userDocPath(ownerUid)).data.get('faceRegistrationBlocked', false) == false))
@@ -2877,62 +3021,39 @@ service cloud.firestore {
 
     // 70. Face Verification Requests & CEO Manual Review Queue
     function isValidFaceRequest(d) {
-      return d.requestId is string && d.requestId.size() >= 4 && d.requestId.size() <= 128 &&
-        d.userId is string && d.userId.size() >= 1 && d.userId.size() <= 128 &&
-        d.userLalaId is string && d.userLalaId.size() >= 1 && d.userLalaId.size() <= 32 &&
-        d.userName is string && d.userName.size() >= 1 && d.userName.size() <= 80 &&
-        optStr(d, 'userEmail', 160) &&
-        d.userRole is string && d.userRole.size() >= 1 && d.userRole.size() <= 40 &&
+      return s(d.requestId, 4, 128) && s(d.userId, 1, 128) && s(d.userLalaId, 1, 32) && s(d.userName, 1, 80) &&
+        optStr(d, 'userEmail', 160) && s(d.userRole, 1, 40) &&
         d.requestType in ['initial_registration', 'face_replacement', 'duplicate_exception'] &&
         isValidFaceStatus(d.status) &&
-        optStr(d, 'profilePhotoUrl', 250000) &&
-        optStr(d, 'liveScanUrl', 250000) &&
-        optStr(d, 'biometricTemplateHash', 128) &&
-        optStr(d, 'encryptedDescriptorBase64', 4096) &&
-        optStr(d, 'descriptorIvBase64', 128) &&
-        optList(d, 'featureVectorSummary', 16) &&
-        optStr(d, 'duplicateMatchedUid', 128) &&
-        optStr(d, 'duplicateMatchedLalaId', 32) &&
-        optStr(d, 'duplicateMatchedName', 80) &&
-        optStr(d, 'reason', 320) &&
-        optStr(d, 'aiSummary', 320) &&
-        optStr(d, 'ceoDecisionByUid', 128) &&
-        optStr(d, 'ceoDecisionNote', 320) &&
-        optBool(d, 'antiSpoofPassed') &&
-        optBool(d, 'permanentlyBlocked') &&
-        isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
+        optStr(d, 'profilePhotoUrl', 250000) && optStr(d, 'liveScanUrl', 250000) &&
+        optStr(d, 'biometricTemplateHash', 128) && optStr(d, 'encryptedDescriptorBase64', 4096) &&
+        optStr(d, 'descriptorIvBase64', 128) && optList(d, 'featureVectorSummary', 16) &&
+        optStr(d, 'duplicateMatchedUid', 128) && optStr(d, 'duplicateMatchedLalaId', 32) &&
+        optStr(d, 'duplicateMatchedName', 80) && optStr(d, 'reason', 320) &&
+        optStr(d, 'aiSummary', 320) && optStr(d, 'ceoDecisionByUid', 128) &&
+        optStr(d, 'ceoDecisionNote', 320) && optBool(d, 'antiSpoofPassed') &&
+        optBool(d, 'permanentlyBlocked') && isValidTimestamp(d.createdAt) && isValidTimestamp(d.updatedAt);
     }
 
     match /faceVerificationRequests/{requestId} {
       allow get: if isValidId(requestId) && isSignedIn() && (
         isCeo() || (resource != null && existing().userId == request.auth.uid)
       );
-      allow list: if isSignedIn() && (
-        isCeo() || resource.data.userId == request.auth.uid
-      );
-      allow create: if isValidId(requestId) &&
-        isNotBanned() &&
-        incoming().requestId == requestId &&
-        incoming().userId == request.auth.uid &&
-        incoming().get('permanentlyBlocked', false) == false &&
-        !('ceoDecisionByUid' in incoming()) &&
+      allow list: if isSignedIn() && (isCeo() || resource.data.userId == request.auth.uid);
+      allow create: if isValidId(requestId) && isNotBanned() &&
+        incoming().requestId == requestId && incoming().userId == request.auth.uid &&
+        incoming().get('permanentlyBlocked', false) == false && !('ceoDecisionByUid' in incoming()) &&
         isValidFaceRequest(incoming()) && (
           isCeo() ||
           incoming().status in ['pending_verification', 'processing', 'duplicate_detected', 'ceo_approval_required'] ||
-          (incoming().status == 'verified' &&
-            incoming().requestType == 'initial_registration' &&
-            !exists(faceTemplatePath(request.auth.uid)) &&
-            existsAfter(faceTemplatePath(request.auth.uid)))
+          (incoming().status == 'verified' && incoming().requestType == 'initial_registration' &&
+            !exists(faceTemplatePath(request.auth.uid)) && existsAfter(faceTemplatePath(request.auth.uid)))
         );
-      allow update: if isValidId(requestId) &&
-        isNotBanned() &&
-        incoming().requestId == existing().requestId &&
-        incoming().userId == existing().userId &&
-        incoming().createdAt == existing().createdAt &&
-        isValidFaceRequest(incoming()) && (
+      allow update: if isValidId(requestId) && isNotBanned() &&
+        incoming().requestId == existing().requestId && incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && isValidFaceRequest(incoming()) && (
           isCeo() ||
-          (existing().userId == request.auth.uid &&
-            existing().status == 'duplicate_detected' &&
+          (existing().userId == request.auth.uid && existing().status == 'duplicate_detected' &&
             incoming().status == 'ceo_approval_required' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reason', 'updatedAt']))
         );
@@ -2941,9 +3062,7 @@ service cloud.firestore {
 
     // 71. Immutable Face Verification Audit Logs (Create-Only)
     function isValidFaceLog(d) {
-      return d.logId is string && d.logId.size() >= 4 && d.logId.size() <= 128 &&
-        d.targetUid is string && d.targetUid.size() >= 1 && d.targetUid.size() <= 128 &&
-        d.actorUid is string && d.actorUid.size() >= 1 && d.actorUid.size() <= 128 &&
+      return s(d.logId, 4, 128) && s(d.targetUid, 1, 128) && s(d.actorUid, 1, 128) &&
         d.actorRole in ['user', 'system', 'ceo'] &&
         d.action in [
           'scan_verified', 'duplicate_rejected', 'replacement_requested',
@@ -2951,10 +3070,8 @@ service cloud.firestore {
           'ceo_approved', 'ceo_rejected_blocked', 'ceo_account_suspended'
         ] &&
         isValidFaceStatus(d.statusAfter) &&
-        optStr(d, 'requestId', 128) &&
-        optStr(d, 'duplicateMatchedUid', 128) &&
-        optStr(d, 'details', 360) &&
-        isValidTimestamp(d.createdAt);
+        optStr(d, 'requestId', 128) && optStr(d, 'duplicateMatchedUid', 128) &&
+        optStr(d, 'details', 360) && isValidTimestamp(d.createdAt);
     }
 
     match /faceVerificationLogs/{logId} {
@@ -2969,7 +3086,6 @@ service cloud.firestore {
             incoming().actorRole in ['user', 'system'] &&
             incoming().action in ['scan_verified', 'duplicate_rejected', 'replacement_requested', 'exception_requested', 'spoof_rejected'])
         );
-      allow update, delete: if false;
     }
 
     // 72–83. LALA LIVE Platform Policy System (Zero-Trust, Compact Bytecode)
@@ -2980,41 +3096,37 @@ service cloud.firestore {
     match /platform_policy_configs/{configId} {
       allow read: if isSignedIn();
       allow create, update: if isCeo() &&
-        incoming().version is int && incoming().version >= 1 &&
+        i1(incoming().version) &&
         incoming().status in ['draft', 'approved', 'active'] &&
         incoming().agentLevels is list && incoming().agentLevels.size() == 5 &&
         incoming().giftDistribution is map;
-      allow delete: if false;
     }
 
     match /policy_audit_logs/{logId} {
-      allow read: if isCeo() || hasPerm('permReports');
-      allow create: if isCeo() && incoming().policyVersion is int && incoming().policyVersion >= 1;
-      allow update, delete: if false;
+      allow read: if hasPerm('permReports');
+      allow create: if isCeo() && i1(incoming().policyVersion);
     }
 
     match /exchange_transactions/{txId} {
       allow read: if isOwnerOrCeo(resource.data.userId) || hasPerm('permReports');
       allow create: if isNotBanned() &&
+        isCallerNotDiamondFrozen() &&
+        isCallerNotCoinFrozen() &&
         incoming().userId == request.auth.uid &&
-        incoming().gemsSpent is int && incoming().gemsSpent > 0 &&
-        incoming().coinsCredited is int && incoming().coinsCredited > 0 &&
+        i1(incoming().gemsSpent) && i1(incoming().coinsCredited) &&
         incoming().coinsCredited <= incoming().gemsSpent &&
         incoming().targetWalletType in ['user_coins', 'agency_tradable_coins'] &&
         incoming().status == 'completed';
-      allow update, delete: if false;
     }
 
     match /withdrawal_point_ledger/{entryId} {
       allow read: if isOwnerOrCeo(resource.data.userId) || hasPerm('permReports');
       allow create: if isNotBanned() && (incoming().userId == request.auth.uid || isCeo());
-      allow update, delete: if false;
     }
 
     match /task_progress/{docId} {
       allow read: if isOwnerOrCeo(resource.data.userId);
       allow create, update: if isNotBanned() && (incoming().userId == request.auth.uid || isCeo());
-      allow delete: if false;
     }
 
     match /task_claims/{claimId} {
@@ -3024,39 +3136,33 @@ service cloud.firestore {
         incoming().rewardAmount is int && incoming().rewardAmount >= 0 &&
         incoming().rewardCurrency in ['COINS', 'GEMS', 'POINTS'] &&
         incoming().status == 'claimed';
-      allow update, delete: if false;
     }
 
     match /golden_host_applications/{appId} {
       allow read: if isOwnerOrCeo(resource.data.hostUid) || resource.data.agencyUid == request.auth.uid || hasPerm('permHostManagement');
       allow create: if isNotBanned() && incoming().hostUid == request.auth.uid && incoming().status == 'pending';
-      allow update: if (isCeo() || hasPerm('permHostManagement')) && incoming().status in ['pending', 'approved', 'rejected'];
-      allow delete: if false;
+      allow update: if hasPerm('permHostManagement') && incoming().status in ['pending', 'approved', 'rejected'];
     }
 
     match /referrals/{referralId} {
       allow read: if isSignedIn() && (resource.data.inviterUid == request.auth.uid || resource.data.inviteeUid == request.auth.uid || isCeo());
       allow create: if isNotBanned() && incoming().inviteeUid == request.auth.uid && incoming().inviterUid is string && incoming().inviterUid != incoming().inviteeUid;
       allow update: if isCeo();
-      allow delete: if false;
     }
 
     match /referral_rewards/{rewardId} {
       allow read: if isSignedIn() && (resource.data.inviterUid == request.auth.uid || resource.data.inviteeUid == request.auth.uid || isCeo());
       allow create: if isCeo();
-      allow update, delete: if false;
     }
 
     match /host_violations/{violationId} {
-      allow read: if isSignedIn() && (resource.data.hostUid == request.auth.uid || resource.data.agencyUid == request.auth.uid || isCeo() || hasPerm('permHostManagement'));
-      allow create: if (isCeo() || hasPerm('permHostManagement')) && incoming().severity in ['warning', 'minor', 'major', 'ban'];
-      allow update, delete: if false;
+      allow read: if isSignedIn() && (resource.data.hostUid == request.auth.uid || resource.data.agencyUid == request.auth.uid || hasPerm('permHostManagement'));
+      allow create: if hasPerm('permHostManagement') && incoming().severity in ['warning', 'minor', 'major', 'fine', 'suspend', 'ban'];
     }
 
     match /bd_contracts/{uid} {
       allow read: if isOwnerOrCeo(uid);
       allow create, update: if isCeo();
-      allow delete: if false;
     }
 
     match /leaderboard_claims/{claimId} {
@@ -3065,7 +3171,188 @@ service cloud.firestore {
         incoming().userId == request.auth.uid &&
         incoming().rewardGems is int && incoming().rewardGems > 0 && incoming().rewardGems <= 5000000 &&
         incoming().status == 'claimed';
-      allow update, delete: if false;
+    }
+
+    match /platform_media_config/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isCeo();
+    }
+
+    match /permission_audit_logs/{logId} {
+      allow read: if hasPerm2('permReports', 'permAuditLogs');
+      allow write: if isCeo();
+    }
+
+    // 84. Server-Verified Card Payment Orders (Stripe Checkout) — STRICTLY SERVER-ONLY WRITES
+    match /card_payment_orders/{orderId} {
+      allow read: if isOwnerOrCeo(resource.data.userId) || hasPerm('permReports');
+    }
+
+    // 85. Real-Time PK Invitations & Random PK Matchmaking Queue
+    match /pkInvitations/{inviteId} {
+      allow read: if isSignedIn();
+      allow create: if isValidId(inviteId) &&
+        isNotBanned() &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().mode in ['random', 'friends', 'team'] &&
+        incoming().status in ['pending', 'searching'];
+      allow update: if isValidId(inviteId) &&
+        isNotBanned() &&
+        (existing().fromUid == request.auth.uid ||
+          existing().targetUid == request.auth.uid ||
+          existing().mode == 'random' ||
+          isCeo()) &&
+        incoming().status in ['pending', 'searching', 'accepted', 'declined', 'cancelled', 'ended'];
+      allow delete: if isValidId(inviteId) &&
+        isNotBanned() &&
+        (existing().fromUid == request.auth.uid || existing().targetUid == request.auth.uid || isCeo());
+    }
+
+    // 86. Centralized Coin Packages (Phase 5)
+    match /coinPackages/{pkgId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isValidId(pkgId) && hasPerm('permCoinManagement') &&
+        s(incoming().label, 2, 64) && i1(incoming().coins) && i0(incoming().bonusCoins) &&
+        i0(incoming().priceUsdCents) && incoming().active is bool && n(incoming().sortOrder, 0, 999) &&
+        incoming().updatedByUid == request.auth.uid && isValidTimestamp(incoming().updatedAt);
+      allow delete: if isValidId(pkgId) && hasPerm('permCoinManagement');
+    }
+
+    // 87. Centralized Configuration Version History (Immutable Snapshots — Phase 5)
+    match /configVersions/{versionId} {
+      allow read: if hasPerm('permReports');
+      allow create: if isValidId(versionId) && isActiveStaff() &&
+        incoming().actorUid == request.auth.uid && i1(incoming().version) &&
+        s(incoming().domain, 2, 48) && s(incoming().summary, 1, 280) &&
+        isValidTimestamp(incoming().createdAt);
+    }
+
+    // 88. Agency Badges (Agency submits -> CEO/Admin approves -> public only when approved)
+    match /agency_badges/{agencyUid} {
+      allow read: if isOwnerOrCeo(agencyUid) || (isSignedIn() && resource != null && resource.data.status == 'approved');
+      allow create, update: if isCeo() || (isOwner(agencyUid) && incoming().agencyUid == agencyUid && s(incoming().badgeText, 2, 20) && incoming().status == 'pending' && n(incoming().modificationsThisMonth, 1, 2));
+      allow delete: if isCeo();
+    }
+
+    // 89. Add-Host Invitations (Agency invites Host ID -> Host Accepts or Rejects)
+    match /host_invites/{inviteId} {
+      allow read: if isSignedIn() && (resource == null || resource.data.agencyUid == request.auth.uid || resource.data.hostUid == request.auth.uid || isCeo());
+      allow create: if isSignedIn() && incoming().agencyUid == request.auth.uid && incoming().hostUid is string && incoming().hostUid != request.auth.uid && incoming().status == 'pending';
+      allow update: if isCeo() || (isSignedIn() && existing().status == 'pending' && ((existing().hostUid == request.auth.uid && incoming().status in ['accepted', 'rejected']) || (existing().agencyUid == request.auth.uid && incoming().status == 'cancelled')));
+      allow delete: if isCeo();
+    }
+
+    // 90. Immutable Single-Claim Agent Referral Attributions
+    match /referral_attributions/{userUid} {
+      allow read: if isOwnerOrCeo(userUid) || (isSignedIn() && (resource.data.referrerAgentUid == request.auth.uid || resource.data.parentAgencyUid == request.auth.uid));
+      allow create: if isOwner(userUid) && incoming().userUid == userUid && incoming().referrerAgentUid is string && incoming().referrerAgentUid != userUid;
+    }
+
+    // --- PROJECT 7: OWNER-ONLY FINANCIAL SECURITY, FREEZE, INVESTIGATION, RECOVERY & APPEND-ONLY AUDIT ---
+
+    // 91-96. Owner Financial Security (STRICTLY CEO-ONLY; default-deny delete; audit immutable)
+    match /financialFreezeRecords/{freezeId} {
+      allow read: if isCeo() || (isSignedIn() && resource != null && resource.data.targetUid == request.auth.uid);
+      allow create, update: if isCeo();
+    }
+    match /financialInvestigations/{caseId} {
+      allow read, create, update: if isCeo();
+    }
+    match /financialRecoveryRecords/{recoveryId} {
+      allow read, create, update: if isCeo();
+    }
+    match /financialRecoveryPool/{poolId} {
+      allow read, create, update: if isCeo();
+    }
+    match /suspiciousTransactions/{alertId} {
+      allow read, create, update: if isCeo();
+    }
+    match /ownerFinancialAuditLogs/{auditId} {
+      allow read, create: if isCeo();
+    }
+
+    // 97. FRUIT ROLLER Multiplayer Game (Provably Auditable, Immutable Rounds & Idempotent Payouts)
+    match /fruitRollerConfig/{docId} {
+      allow read: if isSignedIn();
+      allow create, update: if hasPerm('permAppSettings');
+    }
+    match /fruitRollerRounds/{roundId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && incoming().roundId == roundId && incoming().winningFruitIds is list && incoming().winningFruitIds.size() >= 1;
+    }
+    match /fruitRollerBets/{betId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && incoming().uid == request.auth.uid && i1(incoming().amount);
+    }
+    match /fruitRollerPayouts/{payoutId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && incoming().uid == request.auth.uid && i0(incoming().payoutCoins);
+    }
+    match /fruitRollerPlayers/{uid} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(uid) || isCeo();
+      allow delete: if isCeo();
+    }
+    match /fruitRollerLeaderboard/{uid} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(uid) || isCeo();
+      allow delete: if isCeo();
+    }
+    match /fruitRollerAuditLogs/{logId} {
+      allow read: if hasPerm2('permAuditLogs', 'permAppSettings');
+      allow create: if hasPerm('permAppSettings');
+    }
+
+    // 98. P2P Payroll Payout Agent System (CEO-Authorized Country-Routed Withdrawals)
+    match /payrollConfig/{docId} {
+      allow read: if isSignedIn();
+      allow create, update: if isValidId(docId) && isCeo();
+      allow delete: if false;
+    }
+
+    match /payrollAgents/{agentUid} {
+      allow read: if isOwner(agentUid) || hasPerm('permWithdrawalManagement');
+      allow create, delete: if isValidId(agentUid) && isCeo();
+      allow update: if isValidId(agentUid) && isNotBanned() && (
+        isCeo() ||
+        (isOwner(agentUid) && existing().active == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['onlineGrabbing', 'updatedAt'])) ||
+        (existing().active == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['totalGemIncome', 'totalPlatformRewards', 'completedOrdersCount', 'updatedAt']) &&
+          incoming().totalGemIncome >= existing().totalGemIncome &&
+          incoming().completedOrdersCount >= existing().completedOrdersCount)
+      );
+    }
+
+    match /payrollOrders/{orderId} {
+      allow read: if isSignedIn() && (
+        hasPerm('permWithdrawalManagement') ||
+        resource.data.hostUid == request.auth.uid ||
+        resource.data.payrollUid == request.auth.uid ||
+        isActivePayrollAgent()
+      );
+      allow create: if isValidId(orderId) && isNotBanned() &&
+        (incoming().hostUid == request.auth.uid || isCeo()) &&
+        incoming().status == 'available' &&
+        incoming().grossGems is int && incoming().grossGems > 0;
+      allow update: if isValidId(orderId) && isNotBanned() && (
+        hasPerm('permWithdrawalManagement') ||
+        (existing().status == 'available' && incoming().status == 'to_pay' &&
+          incoming().payrollUid == request.auth.uid && isActivePayrollAgent()) ||
+        (existing().payrollUid == request.auth.uid && existing().status == 'to_pay' &&
+          incoming().status in ['host_confirming', 'issue']) ||
+        (existing().hostUid == request.auth.uid && existing().status == 'host_confirming' &&
+          incoming().status in ['completed', 'issue'])
+      );
+      allow delete: if isValidId(orderId) && isCeo();
+    }
+
+    // 99. Sub-Agent Registration Inbox Verification Codes (OTP sent to new agency creator's Inbox)
+    match /agencyVerificationCodes/{targetUid} {
+      allow get: if isValidId(targetUid) && isSignedIn() && (isOwner(targetUid) || existing().sponsorAgentUid == request.auth.uid || isCeo());
+      allow list: if isCeo();
+      allow create, update: if canWriteAgencyOtp(targetUid, incoming());
+      allow delete: if isValidId(targetUid) && (isOwner(targetUid) || isCeo());
     }
   }
 }
