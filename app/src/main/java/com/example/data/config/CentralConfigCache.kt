@@ -63,6 +63,17 @@ class CentralConfigCache(context: Context) {
             put("separateRewardWallet", settings.separateRewardWallet)
             put("allowMultiAgency", settings.allowMultiAgency)
             put("callsEnabled", settings.callsEnabled)
+            put("audioCallsEnabled", settings.audioCallsEnabled)
+            put("videoCallsEnabled", settings.videoCallsEnabled)
+            put("audioCallCoinsPerMin", settings.audioCallCoinsPerMin)
+            put("videoCallCoinsPerMin", settings.videoCallCoinsPerMin)
+            put("callBillingMode", settings.callBillingMode)
+            put("callReceiverRewardPercent", settings.callReceiverRewardPercent)
+            put("callMinWealthLevel", settings.callMinWealthLevel)
+            put("callMutualFriendsOnly", settings.callMutualFriendsOnly)
+            put("callMaxDurationMinutes", settings.callMaxDurationMinutes)
+            put("pkDefaultDurationSeconds", settings.pkDefaultDurationSeconds)
+            put("pkGiftScoreMultiplier", settings.pkGiftScoreMultiplier)
             put("partyRoomsEnabled", settings.partyRoomsEnabled)
             put("requireFaceVerificationForLive", settings.requireFaceVerificationForLive)
             put("requireProfileAndCoverForLive", settings.requireProfileAndCoverForLive)
@@ -118,6 +129,17 @@ class CentralConfigCache(context: Context) {
                 separateRewardWallet = obj.optBoolean("separateRewardWallet", true),
                 allowMultiAgency = obj.optBoolean("allowMultiAgency", false),
                 callsEnabled = obj.optBoolean("callsEnabled", true),
+                audioCallsEnabled = obj.optBoolean("audioCallsEnabled", true),
+                videoCallsEnabled = obj.optBoolean("videoCallsEnabled", true),
+                audioCallCoinsPerMin = obj.optInt("audioCallCoinsPerMin", 50).coerceIn(0, 100_000),
+                videoCallCoinsPerMin = obj.optInt("videoCallCoinsPerMin", 100).coerceIn(0, 100_000),
+                callBillingMode = obj.optString("callBillingMode", "per_minute").takeIf { it in setOf("per_minute", "per_call") } ?: "per_minute",
+                callReceiverRewardPercent = obj.optInt("callReceiverRewardPercent", 50).coerceIn(0, 90),
+                callMinWealthLevel = obj.optInt("callMinWealthLevel", 0).coerceIn(0, 100),
+                callMutualFriendsOnly = obj.optBoolean("callMutualFriendsOnly", false),
+                callMaxDurationMinutes = obj.optInt("callMaxDurationMinutes", 60).coerceIn(1, 240),
+                pkDefaultDurationSeconds = obj.optInt("pkDefaultDurationSeconds", 300).coerceIn(60, 1800),
+                pkGiftScoreMultiplier = obj.optDouble("pkGiftScoreMultiplier", 1.0).coerceIn(0.1, 10.0),
                 partyRoomsEnabled = obj.optBoolean("partyRoomsEnabled", true),
                 requireFaceVerificationForLive = obj.optBoolean("requireFaceVerificationForLive", true),
                 requireProfileAndCoverForLive = obj.optBoolean("requireProfileAndCoverForLive", false),

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.OutlinedFlag
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.VideoCall
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -128,6 +130,7 @@ internal fun MessageInboxBody(
     onOpenEventCenter: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenPartyTab: () -> Unit,
+    onOpenVideoMatchHub: () -> Unit = {},
     onInspectUserProfile: (PublicProfile) -> Unit = {}
 ) {
     var inboxTab by remember { mutableIntStateOf(0) } // 0 = Message, 1 = Friends
@@ -234,14 +237,13 @@ internal fun MessageInboxBody(
         unreadOnlyFilter,
         mutualFriendUids,
         currentUid,
-        resolvedProfilesByUid,
-        missingPeerUids
+        resolvedProfilesByUid
     ) {
         val q = searchQuery.trim().lowercase()
         conversations.filter { conv ->
             val peerUid = conv.participantUids.firstOrNull { it != currentUid }
-            // Hide ghost/deleted/inactive direct accounts whose public profile no longer exists
-            if (!conv.isGroup && (peerUid.isNullOrBlank() || peerUid in missingPeerUids)) {
+            // Hide only invalid self-chats or legacy fake peer_ placeholder threads
+            if (!conv.isGroup && (peerUid.isNullOrBlank() || peerUid.startsWith("peer_"))) {
                 return@filter false
             }
             val livePeer = peerUid?.let { resolvedProfilesByUid[it] }
@@ -255,6 +257,25 @@ internal fun MessageInboxBody(
                 liveId.lowercase().contains(q) ||
                 conv.lastMessage.lowercase().contains(q)
             matchesTab && matchesUnread && matchesSearch
+        }
+    }
+
+    val onlineNowProfiles = remember(allPublicProfiles, currentUid) {
+        allPublicProfiles
+            .filter { it.userId.isNotBlank() && it.userId != currentUid }
+            .filter { com.example.data.chat.ChatDeliveryStateMachine.isEffectivelyOnline(it) }
+            .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            .take(30)
+    }
+
+    val inboxQuickPeople = remember(onlineNowProfiles, allPublicProfiles, currentUid) {
+        if (onlineNowProfiles.isNotEmpty()) {
+            onlineNowProfiles
+        } else {
+            allPublicProfiles
+                .filter { it.userId.isNotBlank() && it.userId != currentUid }
+                .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                .take(20)
         }
     }
 
@@ -356,7 +377,7 @@ internal fun MessageInboxBody(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 10.dp, top = 12.dp, bottom = 8.dp),
+                        .padding(start = 18.dp, end = 12.dp, top = 16.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
@@ -454,6 +475,41 @@ internal fun MessageInboxBody(
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
+
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(activeBrand.accentPrimary, activeBrand.accentSecondary)
+                                )
+                            )
+                            .clickable(onClick = onOpenVideoMatchHub)
+                            .testTag("msg_open_live_match_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.VideoCall,
+                                contentDescription = "1-on-1 Live Match",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Match",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
 
                     IconButton(
                         onClick = onOpenSettings,
@@ -593,11 +649,32 @@ internal fun MessageInboxBody(
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = user.displayName.ifBlank { "Lala User" },
-                                        color = inboxInkDark,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
+                                    val userOnline = com.example.data.chat.ChatDeliveryStateMachine.isEffectivelyOnline(user)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = user.displayName.ifBlank { "Lala User" },
+                                            color = inboxInkDark,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(if (userOnline) Color(0xFF22C55E) else Color(0xFF94A3B8))
+                                        )
+                                        Text(
+                                            text = if (userOnline) "Online" else "Offline",
+                                            color = if (userOnline) Color(0xFF16A34A) else inboxInkSub,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                     Text(
                                         text = "ID: ${user.lalaId.ifBlank { user.userId.take(8) }}",
                                         color = inboxInkSub,
@@ -765,6 +842,122 @@ internal fun MessageInboxBody(
                                 thickness = 0.8.dp,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                             )
+                        }
+
+                        // Real-time Online IDs Strip (shows real online users with IDs, or recent real users with live status)
+                        if (inboxQuickPeople.isNotEmpty()) {
+                            item(key = "msg_online_ids_strip") {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 8.dp)
+                                        .testTag("inbox_online_ids_strip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (onlineNowProfiles.isNotEmpty()) Color(0xFF22C55E) else Color(0xFF94A3B8)
+                                                    )
+                                            )
+                                            Text(
+                                                text = if (onlineNowProfiles.isNotEmpty()) {
+                                                    "Online Now (${onlineNowProfiles.size})"
+                                                } else {
+                                                    "Active Users"
+                                                },
+                                                color = inboxInkDark,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold)
+                                            )
+                                        }
+                                        Text(
+                                            text = "Tap to message",
+                                            color = inboxInkSub,
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    LazyRow(
+                                        contentPadding = PaddingValues(horizontal = 14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        items(inboxQuickPeople, key = { "online_${it.userId}" }) { person ->
+                                            val isOnlineNow = com.example.data.chat.ChatDeliveryStateMachine.isEffectivelyOnline(person)
+                                            val cleanNumericId = person.lalaId.replace(Regex("[^0-9]"), "").ifBlank { person.lalaId.ifBlank { person.userId.take(6) } }
+                                            Surface(
+                                                shape = RoundedCornerShape(16.dp),
+                                                color = activeBrand.cardSurface,
+                                                border = androidx.compose.foundation.BorderStroke(
+                                                    0.9.dp,
+                                                    if (isOnlineNow) Color(0xFF22C55E).copy(alpha = 0.45f) else activeBrand.cardBorder
+                                                ),
+                                                modifier = Modifier
+                                                    .width(86.dp)
+                                                    .clickable {
+                                                        onStartChatWithProfile(person) { opened ->
+                                                            onOpenConversationObj(opened)
+                                                        }
+                                                    }
+                                                    .testTag("inbox_online_user_${person.userId}")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Box {
+                                                        FramedUserAvatar(
+                                                            avatarUri = person.avatarUri,
+                                                            displayName = person.displayName,
+                                                            frameId = person.equippedFrameId,
+                                                            frameAssetUrl = person.equippedFrameUrl,
+                                                            frameScale = person.equippedFrameScale,
+                                                            size = 44.dp,
+                                                            userLevel = person.wealthLevel.coerceAtLeast(person.userLevel),
+                                                            vipTier = person.vipTier
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomEnd)
+                                                                .size(11.dp)
+                                                                .clip(CircleShape)
+                                                                .background(if (isOnlineNow) Color(0xFF22C55E) else Color(0xFF94A3B8))
+                                                                .border(1.8.dp, activeBrand.cardSurface, CircleShape)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = person.displayName.ifBlank { "Creator" },
+                                                        color = inboxInkDark,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "ID $cleanNumericId",
+                                                        color = if (isOnlineNow) Color(0xFF16A34A) else inboxInkSub,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -950,7 +1143,26 @@ internal fun MessageInboxBody(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                        if (!conv.isGroup && !livePeerLalaId.isNullOrBlank()) {
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "ID:$livePeerLalaId",
+                                                color = inboxInkSub,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                        if (!conv.isGroup) {
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = if (isPeerOnlineNow) "Online" else "Offline",
+                                                color = if (isPeerOnlineNow) Color(0xFF16A34A) else inboxInkSub,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = formatInboxRelativeTime(conv.updatedAt ?: conv.createdAt),
                                             color = inboxInkSub,

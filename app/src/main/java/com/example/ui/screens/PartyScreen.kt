@@ -516,19 +516,6 @@ fun PartyScreen(
                     }
                 }
 
-                // 2.5. Real-Time Active Now Users & Live Party Hosts Strip
-                if (activePartyUsers.isNotEmpty() && selectedChip != 2) {
-                    item(key = "party_active_users_strip") {
-                        DiscoveryActiveUsersStrip(
-                            users = activePartyUsers,
-                            liveRoomByHostUid = livePartyRoomByHostUid,
-                            liveCount = allActivePartyRooms.size,
-                            onOpenRoom = onOpenRoom,
-                            onSelectUser = onStartChatWithProfile
-                        )
-                    }
-                }
-
                 // 3. Dedicated Event Posters Section when Event tab is active
                 if (selectedChip == 2) {
                     if (allActiveEventPosters.isNotEmpty()) {

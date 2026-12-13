@@ -18,7 +18,13 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.GppBad
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Explore
@@ -59,8 +65,14 @@ import com.example.data.level.LevelConfig
 import com.example.data.media.MediaUploadState
 import com.example.live.LiveSessionForegroundService
 import com.example.ui.auth.LoginScreen
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import com.example.notifications.AppForegroundTracker
 import com.example.notifications.FcmTokenRepository
 import com.example.notifications.LalaNotificationChannels
@@ -150,6 +162,9 @@ private sealed interface OverlayRoute {
     data object AdminPanel : OverlayRoute
     data object PayrollOrders : OverlayRoute
     data class OwnerCoinsAndId(val initialTab: Int = 0) : OverlayRoute
+    data object VideoMatchHub : OverlayRoute
+    data object GuardianCenter : OverlayRoute
+    data object SupportFund : OverlayRoute
 }
 
 class MainActivity : ComponentActivity() {
@@ -461,6 +476,7 @@ private fun LalaLiveAppRoot(
                 onExternalAuthSuccess = {
                     authBusy = false
                     authError = null
+                    AuthManager.markExplicitSignOut(context, false)
                     currentUser = Firebase.auth.currentUser
                 },
                 legalPolicy = liveLegalPolicy
@@ -516,6 +532,9 @@ private fun LalaLiveAppRoot(
                 key = "payroll_${signedInUser.uid}"
             )
             val prefs by mainVm.preferences.collectAsStateWithLifecycle()
+            val needsProfileOnboarding by mainVm.needsProfileOnboarding.collectAsStateWithLifecycle()
+            val onboardingSaving by mainVm.onboardingSaving.collectAsStateWithLifecycle()
+            val onboardingProfile by mainVm.userProfile.collectAsStateWithLifecycle()
             val publishedVirtualItems by virtualStoreVm.storeItems.collectAsStateWithLifecycle()
             val virtualItemsMap = remember(publishedVirtualItems) {
                 publishedVirtualItems.associateBy { it.itemId }
@@ -525,48 +544,71 @@ private fun LalaLiveAppRoot(
                 androidx.compose.runtime.CompositionLocalProvider(
                     com.example.ui.components.LocalVirtualItemsCatalog provides virtualItemsMap
                 ) {
-                    AuthenticatedLalaApp(
-                        mainVm = mainVm,
-                        enterpriseVm = enterpriseVm,
-                        socialVm = socialVm,
-                        agentVm = agentVm,
-                        commissionVm = commissionVm,
-                        virtualStoreVm = virtualStoreVm,
-                        faceVerifyVm = faceVerifyVm,
-                        policyVm = policyVm,
-                        centralConfigVm = centralConfigVm,
-                        agencyCenterVm = agencyCenterVm,
-                        payrollVm = payrollVm,
-                        restoreLiveRoomNonce = restoreLiveRoomNonce,
-                        pendingNotificationTap = pendingNotificationTap,
-                        pendingCallIntentAction = pendingCallIntentAction,
-                        pendingAgencySponsorDeepLink = pendingAgencySponsorDeepLink,
-                        appResumedNonce = appResumedNonce,
-                        onConsumeNotificationTap = onConsumeNotificationTap,
-                        onConsumeCallIntentAction = onConsumeCallIntentAction,
-                        onConsumeAgencySponsorDeepLink = onConsumeAgencySponsorDeepLink,
-                        onLiveRoomOpenChanged = onLiveRoomOpenChanged,
-                        onSignOut = {
-                            explicitSignOut = true
-                            val signingOutUid = signedInUser.uid
-                            AppForegroundTracker.setActiveUserUid(null)
-                            runCatching { LiveSessionForegroundService.stop(context) }
-                            mainVm.suspendSessionForBanOrSignOut(stopProfileListener = true)
-                            enterpriseVm.stopAllListeners()
-                            socialVm.stopAllListeners()
-                            virtualStoreVm.bindSession(null, false)
-                            centralConfigVm.stopAll()
-                            scope.launch {
-                                kotlinx.coroutines.withTimeoutOrNull(1_500L) {
-                                    runCatching { socialVm.setOnlinePresence(false) }
-                                    runCatching { FcmTokenRepository.unregisterCurrentDeviceToken(context, signingOutUid) }
-                                }
-                                AuthManager.signOut(credentialManager, scope) {
-                                    currentUser = null
+                    if (needsProfileOnboarding) {
+                        com.example.ui.auth.ProfileOnboardingScreen(
+                            initialDisplayName = onboardingProfile?.displayName
+                                ?: signedInUser.displayName.orEmpty(),
+                            initialCountryCode = onboardingProfile?.countryCode ?: "PK",
+                            initialAvatarUri = onboardingProfile?.avatarUri
+                                ?: signedInUser.photoUrl?.toString(),
+                            isSaving = onboardingSaving,
+                            onCompleteSetup = { name, countryCode, countryName, avatarUri ->
+                                mainVm.completeProfileOnboarding(
+                                    displayName = name,
+                                    countryCode = countryCode,
+                                    countryName = countryName,
+                                    pickedAvatarUri = avatarUri
+                                )
+                            }
+                        )
+                    } else {
+                        AuthenticatedLalaApp(
+                            mainVm = mainVm,
+                            enterpriseVm = enterpriseVm,
+                            socialVm = socialVm,
+                            agentVm = agentVm,
+                            commissionVm = commissionVm,
+                            virtualStoreVm = virtualStoreVm,
+                            faceVerifyVm = faceVerifyVm,
+                            policyVm = policyVm,
+                            centralConfigVm = centralConfigVm,
+                            agencyCenterVm = agencyCenterVm,
+                            payrollVm = payrollVm,
+                            restoreLiveRoomNonce = restoreLiveRoomNonce,
+                            pendingNotificationTap = pendingNotificationTap,
+                            pendingCallIntentAction = pendingCallIntentAction,
+                            pendingAgencySponsorDeepLink = pendingAgencySponsorDeepLink,
+                            appResumedNonce = appResumedNonce,
+                            onConsumeNotificationTap = onConsumeNotificationTap,
+                            onConsumeCallIntentAction = onConsumeCallIntentAction,
+                            onConsumeAgencySponsorDeepLink = onConsumeAgencySponsorDeepLink,
+                            onLiveRoomOpenChanged = onLiveRoomOpenChanged,
+                            onSignOut = {
+                                explicitSignOut = true
+                                AuthManager.markExplicitSignOut(context, true)
+                                val signingOutUid = signedInUser.uid
+                                AppForegroundTracker.setActiveUserUid(null)
+                                runCatching { LiveSessionForegroundService.stop(context) }
+                                mainVm.suspendSessionForBanOrSignOut(stopProfileListener = true)
+                                enterpriseVm.stopAllListeners()
+                                socialVm.stopAllListeners()
+                                virtualStoreVm.bindSession(null, false)
+                                centralConfigVm.stopAll()
+                                scope.launch {
+                                    try {
+                                        kotlinx.coroutines.withTimeoutOrNull(700L) {
+                                            runCatching { socialVm.setOnlinePresence(false) }
+                                            runCatching { FcmTokenRepository.unregisterCurrentDeviceToken(context, signingOutUid) }
+                                        }
+                                    } finally {
+                                        AuthManager.signOut(credentialManager, scope, context) {
+                                            currentUser = null
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -817,6 +859,7 @@ private fun AuthenticatedLalaApp(
     val fcmScope = rememberCoroutineScope()
     var activeForegroundPush by remember { mutableStateOf<LalaNotificationPayload?>(null) }
     var pendingOpenConvId by remember { mutableStateOf<String?>(null) }
+    var pendingOpenConversation by remember { mutableStateOf<com.example.data.Conversation?>(null) }
     var notifPermissionRequested by remember(mainVm.uid) { mutableStateOf(false) }
     val pendingTap by pendingNotificationTap.collectAsStateWithLifecycle()
 
@@ -1061,6 +1104,24 @@ private fun AuthenticatedLalaApp(
             return@Box
         }
 
+        AnimatedContent(
+            targetState = topOverlay,
+            contentKey = { route -> route?.let { it::class.simpleName } ?: "main_shell" },
+            transitionSpec = {
+                val openingOverlay = targetState != null && initialState == null
+                val closingOverlay = targetState == null && initialState != null
+                when {
+                    openingOverlay -> (fadeIn(tween(210)) + slideInHorizontally(tween(230)) { it / 7 }) togetherWith
+                        (fadeOut(tween(160)))
+                    closingOverlay -> (fadeIn(tween(180))) togetherWith
+                        (fadeOut(tween(170)) + slideOutHorizontally(tween(190)) { it / 7 })
+                    else -> (fadeIn(tween(200)) + slideInHorizontally(tween(220)) { it / 10 }) togetherWith
+                        (fadeOut(tween(160)))
+                }
+            },
+            label = "lala_overlay_transition"
+        ) { currentOverlay ->
+        val topOverlay = currentOverlay
         if (topOverlay != null) {
             when (topOverlay) {
                 is OverlayRoute.GoLive -> {
@@ -1165,8 +1226,11 @@ private fun AuthenticatedLalaApp(
                         onPushOverlay = ::pushOverlay,
                         onReplaceTopOverlay = ::replaceTopOverlay,
                         onPopOverlay = ::popOverlay,
-                        onOpenMessagesTab = { convId ->
-                            if (convId != null) pendingOpenConvId = convId
+                        onOpenMessagesTab = { conv ->
+                            if (conv != null) {
+                                pendingOpenConvId = conv.id
+                                pendingOpenConversation = conv
+                            }
                             overlayStack = emptyList()
                             currentTab = MainTab.MESSAGE
                         }
@@ -1398,15 +1462,21 @@ private fun AuthenticatedLalaApp(
                     )
                 }
                 OverlayRoute.Vip -> {
-                    LaunchedEffect(Unit) { mainVm.ensureLevelVipStreamsStarted() }
+                    LaunchedEffect(Unit) {
+                        mainVm.ensureLevelVipStreamsStarted()
+                        mainVm.refreshVipStealthPref()
+                    }
                     val vipConfig by mainVm.vipConfig.collectAsStateWithLifecycle()
                     val myVipMembership by mainVm.myVipMembership.collectAsStateWithLifecycle()
                     val vipHistory by mainVm.vipHistory.collectAsStateWithLifecycle()
+                    val vipStealthEntry by mainVm.vipStealthEntry.collectAsStateWithLifecycle()
                     VipMembershipCenterScreen(
                         profile = profile,
                         vipConfig = vipConfig,
                         membership = myVipMembership,
                         vipHistory = vipHistory,
+                        stealthEntryEnabled = vipStealthEntry,
+                        onToggleStealthEntry = mainVm::setVipStealthEntry,
                         onPurchaseOrRenew = mainVm::purchaseOrRenewVip,
                         onBack = ::popOverlay
                     )
@@ -1947,19 +2017,19 @@ private fun AuthenticatedLalaApp(
                             initialTab = topOverlay.initialTab,
                             onBack = ::popOverlay,
                             onOpenChatWithUser = { target ->
-                                mainVm.startConversation(target.displayName, target.lalaId, "Hi ${target.displayName}!") { convId ->
-                                    mainVm.openConversation(convId)
+                                mainVm.startDirectChatWithProfile(target) { conv ->
+                                    pendingOpenConvId = conv.id
+                                    pendingOpenConversation = conv
+                                    mainVm.openConversation(conv.id)
+                                    overlayStack = emptyList()
+                                    currentTab = MainTab.MESSAGE
                                 }
-                                overlayStack = emptyList()
-                                currentTab = MainTab.MESSAGE
                             },
                             onStartAudioCall = { target ->
-                                if (appSettings.callsEnabled) socialVm.initiateCall(me, target.userId, target.displayName, "audio")
-                                else mainVm.notify("Calling is currently paused by CEO")
+                                socialVm.initiateCall(me, target.userId, target.displayName, "audio", appSettings)
                             },
                             onStartVideoCall = { target ->
-                                if (appSettings.callsEnabled) socialVm.initiateCall(me, target.userId, target.displayName, "video")
-                                else mainVm.notify("Calling is currently paused by CEO")
+                                socialVm.initiateCall(me, target.userId, target.displayName, "video", appSettings)
                             },
                             onSendGiftToUser = { target -> pushOverlay(OverlayRoute.GiftCenter(initialRecipient = target)) },
                             onBlockUser = { target -> mainVm.blockUser(target.userId, target.displayName, target.lalaId) },
@@ -2060,10 +2130,10 @@ private fun AuthenticatedLalaApp(
                         onBack = ::popOverlay,
                         onCallback = { peerUid, peerName, callType ->
                             val me = profile
-                            if (me != null && appSettings.callsEnabled) {
-                                socialVm.initiateCall(me, peerUid, peerName, callType)
+                            if (me != null) {
+                                socialVm.initiateCall(me, peerUid, peerName, callType, appSettings)
                             } else {
-                                mainVm.notify("Calling is unavailable right now")
+                                mainVm.notify("Profile is loading, please try again")
                             }
                         }
                     )
@@ -2142,6 +2212,64 @@ private fun AuthenticatedLalaApp(
                             onBack = ::popOverlay
                         )
                     }
+                }
+                OverlayRoute.VideoMatchHub -> {
+                    ChametCallHubScreen(
+                        currentUid = mainVm.uid,
+                        myCoins = effectiveCoins,
+                        appSettings = appSettings,
+                        publicProfiles = publicProfiles,
+                        onStartVideoCall = { target ->
+                            val me = profile
+                            if (me != null) socialVm.initiateCall(me, target.userId, target.displayName, "video", appSettings)
+                            else mainVm.notify("Profile is loading, please try again")
+                        },
+                        onStartAudioCall = { target ->
+                            val me = profile
+                            if (me != null) socialVm.initiateCall(me, target.userId, target.displayName, "audio", appSettings)
+                            else mainVm.notify("Profile is loading, please try again")
+                        },
+                        onOpenDirectChat = { target ->
+                            mainVm.startDirectChatWithProfile(target) { conv ->
+                                pendingOpenConvId = conv.id
+                                pendingOpenConversation = conv
+                                overlayStack = emptyList()
+                                currentTab = MainTab.MESSAGE
+                            }
+                        },
+                        onOpenCallHistory = { pushOverlay(OverlayRoute.CallHistory) },
+                        onOpenCoinRecharge = { pushOverlay(OverlayRoute.Wallet("Coins")) },
+                        onBack = ::popOverlay
+                    )
+                }
+                OverlayRoute.GuardianCenter -> {
+                    GuardianCenterScreen(
+                        myProfile = profile,
+                        myCoins = effectiveCoins,
+                        publicProfiles = publicProfiles,
+                        onPurchaseGuardian = { tierId, tierTitle, costCoins, targetHost ->
+                            mainVm.purchaseGuardianTier(tierId, tierTitle, costCoins, targetHost)
+                        },
+                        onOpenRecharge = { pushOverlay(OverlayRoute.Wallet("Coins")) },
+                        onBack = ::popOverlay
+                    )
+                }
+                OverlayRoute.SupportFund -> {
+                    SupportFundScreen(
+                        myProfile = profile,
+                        myAgent = myAgent,
+                        onSubmitGrantApplication = { grantTitle, reason ->
+                            mainVm.createSupportTicket(
+                                category = "Other",
+                                issueDetail = "Support Fund • ${grantTitle.take(45)}",
+                                description = reason,
+                                reportedUserId = null
+                            ) {
+                                mainVm.notify("Support Fund application submitted to CEO Desk!")
+                            }
+                        },
+                        onBack = ::popOverlay
+                    )
                 }
             }
         } else {
@@ -2245,7 +2373,16 @@ private fun AuthenticatedLalaApp(
                                     onSelectTab = { currentTab = it },
                                     onPushOverlay = ::pushOverlay,
                                     pendingOpenConvId = pendingOpenConvId,
-                                    onConsumedPendingOpenConv = { pendingOpenConvId = null }
+                                    pendingOpenConversation = pendingOpenConversation,
+                                    onOpenDirectConversation = { conv ->
+                                        pendingOpenConvId = conv.id
+                                        pendingOpenConversation = conv
+                                        currentTab = MainTab.MESSAGE
+                                    },
+                                    onConsumedPendingOpenConv = {
+                                        pendingOpenConvId = null
+                                        pendingOpenConversation = null
+                                    }
                                 )
                             }
                             val unverifiedProfile = profile
@@ -2351,7 +2488,16 @@ private fun AuthenticatedLalaApp(
                                     onSelectTab = { currentTab = it },
                                     onPushOverlay = ::pushOverlay,
                                     pendingOpenConvId = pendingOpenConvId,
-                                    onConsumedPendingOpenConv = { pendingOpenConvId = null }
+                                    pendingOpenConversation = pendingOpenConversation,
+                                    onOpenDirectConversation = { conv ->
+                                        pendingOpenConvId = conv.id
+                                        pendingOpenConversation = conv
+                                        currentTab = MainTab.MESSAGE
+                                    },
+                                    onConsumedPendingOpenConv = {
+                                        pendingOpenConvId = null
+                                        pendingOpenConversation = null
+                                    }
                                 )
                             }
                             val unverifiedPhoneProfile = profile
@@ -2379,6 +2525,7 @@ private fun AuthenticatedLalaApp(
                     }
                 }
             }
+        }
         }
 
         if (topOverlay == null &&
@@ -2438,6 +2585,8 @@ private fun AuthenticatedLalaApp(
             activeCall = activeCall,
             incomingRingingCall = incomingRingingCall,
             topOverlay = topOverlay,
+            effectiveCoins = effectiveCoins,
+            publicProfiles = publicProfiles,
             latestGiftEffect = latestGiftEffect,
             socialMediaUploadState = socialMediaUploadState,
             coverUploadState = coverUploadState,
@@ -2464,6 +2613,8 @@ private fun BoxScope.GlobalLalaOverlays(
     activeCall: com.example.data.CallSession?,
     incomingRingingCall: com.example.data.CallSession?,
     topOverlay: OverlayRoute?,
+    effectiveCoins: Long,
+    publicProfiles: List<PublicProfile>,
     latestGiftEffect: com.example.viewmodel.GiftAnimationEvent?,
     socialMediaUploadState: MediaUploadState,
     coverUploadState: MediaUploadState,
@@ -2485,10 +2636,18 @@ private fun BoxScope.GlobalLalaOverlays(
         ActiveCallScreen(
             call = call,
             myUid = mainVm.uid,
+            myCoinsBalance = effectiveCoins,
             onEndCall = { seconds ->
                 mainVm.leaveZegoCall(call.id)
                 socialVm.endActiveCall(seconds)
+                mainVm.refreshUserProfileAndWallet()
             },
+            onOpenInCallGift = { peerUid, peerName ->
+                val target = publicProfiles.firstOrNull { it.userId == peerUid }
+                    ?: PublicProfile(userId = peerUid, displayName = peerName)
+                onPushOverlay(OverlayRoute.GiftCenter(initialRecipient = target))
+            },
+            onQuickTopUpCoins = { onPushOverlay(OverlayRoute.Wallet("Coins")) },
             zegoState = zegoState,
             onJoinZegoCall = mainVm::joinZegoForCall,
             onLeaveZegoCall = mainVm::leaveZegoCall,
@@ -2499,7 +2658,20 @@ private fun BoxScope.GlobalLalaOverlays(
             onSetMicMuted = mainVm::setZegoMicMuted,
             onSetSpeakerRoute = mainVm::setZegoSpeakerRoute,
             onSetCameraEnabled = mainVm::setZegoCameraEnabled,
-            onSwitchCamera = mainVm::switchZegoCamera
+            onSwitchCamera = mainVm::switchZegoCamera,
+            onChargeCallInterval = { activeSession, minIdx ->
+                socialVm.chargeActiveCallInterval(
+                    call = activeSession,
+                    minuteIndex = minIdx,
+                    onBalanceExhausted = {
+                        mainVm.leaveZegoCall(activeSession.id)
+                        mainVm.refreshUserProfileAndWallet()
+                    },
+                    onCoinsCharged = {
+                        mainVm.refreshUserProfileAndWallet()
+                    }
+                )
+            }
         )
     }
 
@@ -2657,6 +2829,8 @@ private fun MainTabContent(
     onSelectTab: (MainTab) -> Unit,
     onPushOverlay: (OverlayRoute) -> Unit,
     pendingOpenConvId: String? = null,
+    pendingOpenConversation: com.example.data.Conversation? = null,
+    onOpenDirectConversation: (com.example.data.Conversation) -> Unit = {},
     onConsumedPendingOpenConv: () -> Unit = {}
 ) {
     val toggleFollowAction: (com.example.data.PublicProfile) -> Unit = { target ->
@@ -2668,8 +2842,8 @@ private fun MainTabContent(
     val startChatAction: (com.example.data.PublicProfile) -> Unit = { target ->
         mainVm.startDirectChatWithProfile(target) { conv ->
             mainVm.openConversation(conv.id)
+            onOpenDirectConversation(conv)
         }
-        onSelectTab(MainTab.MESSAGE)
     }
 
     val navContext = LocalContext.current
@@ -2706,14 +2880,41 @@ private fun MainTabContent(
         }
     }
 
+    val blockedUsers by mainVm.blockedUsers.collectAsStateWithLifecycle()
+    val blockedUidSet = remember(blockedUsers) {
+        blockedUsers.mapNotNull { b -> b.targetUserId.ifBlank { b.id }.takeIf { it.isNotBlank() } }.toSet()
+    }
+    val visiblePublicProfiles = remember(publicProfiles, blockedUidSet) {
+        if (blockedUidSet.isEmpty()) publicProfiles
+        else publicProfiles.filter { it.userId !in blockedUidSet }
+    }
+    val visibleRooms = remember(publicRooms, blockedUidSet) {
+        if (blockedUidSet.isEmpty()) publicRooms
+        else publicRooms.filter { it.hostUid !in blockedUidSet }
+    }
+    val visiblePosts = remember(squarePosts, blockedUidSet) {
+        if (blockedUidSet.isEmpty()) squarePosts
+        else squarePosts.filter { it.authorUid !in blockedUidSet }
+    }
+    val visibleConversations = remember(conversations, blockedUidSet, mainVm.uid) {
+        if (blockedUidSet.isEmpty()) conversations
+        else conversations.filter { conv ->
+            if (conv.isGroup) true
+            else {
+                val peerUid = conv.participantUids.firstOrNull { it != mainVm.uid }.orEmpty()
+                peerUid !in blockedUidSet
+            }
+        }
+    }
+
     when (currentTab) {
         MainTab.EXPLORE -> ExploreScreen(
             currentUid = mainVm.uid,
-            rooms = publicRooms,
+            rooms = visibleRooms,
             appSettings = appSettings,
             promoBanners = activeBanners,
-            publicProfiles = publicProfiles,
-            posts = squarePosts,
+            publicProfiles = visiblePublicProfiles,
+            posts = visiblePosts,
             followingUids = followingUids,
             onBannerClick = handleGlobalBannerClick,
             onBannerImpression = enterpriseVm::trackBannerImpression,
@@ -2733,11 +2934,11 @@ private fun MainTabContent(
 
         MainTab.PARTY -> PartyScreen(
             currentUid = mainVm.uid,
-            rooms = publicRooms,
+            rooms = visibleRooms,
             preferences = prefs,
             promoBanners = activeBanners,
-            publicProfiles = publicProfiles,
-            posts = squarePosts,
+            publicProfiles = visiblePublicProfiles,
+            posts = visiblePosts,
             followingUids = followingUids,
             onBannerClick = handleGlobalBannerClick,
             onBannerImpression = enterpriseVm::trackBannerImpression,
@@ -2768,12 +2969,12 @@ private fun MainTabContent(
             val isSendingMomentGift by socialVm.isSendingGift.collectAsStateWithLifecycle()
             SquareScreen(
             currentUid = mainVm.uid,
-            posts = squarePosts,
+            posts = visiblePosts,
             activeComments = activePostComments,
             followingUids = followingUids,
-            publicProfiles = publicProfiles,
+            publicProfiles = visiblePublicProfiles,
             promoBanners = activeBanners,
-            rooms = publicRooms,
+            rooms = visibleRooms,
             giftCatalog = giftCatalog,
             effectiveCoins = effectiveCoins,
             isSendingGift = isSendingMomentGift,
@@ -2825,6 +3026,7 @@ private fun MainTabContent(
                     onPushOverlay(OverlayRoute.LiveRoomView(room))
                 }
             },
+            onRefresh = mainVm::refreshSquarePosts,
             onOpenRanking = { onPushOverlay(OverlayRoute.Ranking) }
         )
         }
@@ -2839,8 +3041,8 @@ private fun MainTabContent(
                 notifications = notifications,
                 officialAnnouncements = officialAnnouncements,
                 readAnnouncementIds = prefs.readAnnouncementIds,
-                allPublicProfiles = publicProfiles,
-                conversations = conversations,
+                allPublicProfiles = visiblePublicProfiles,
+                conversations = visibleConversations,
                 activeMessages = activeDirectMessages,
                 messageNotificationsEnabled = prefs.messageNotifications,
                 onMarkNotificationRead = mainVm::markNotificationRead,
@@ -2849,7 +3051,9 @@ private fun MainTabContent(
                 onEmptyMessageList = mainVm::emptyMessageList,
                 onDeleteConversations = mainVm::deleteConversations,
                 onToggleMessageNotifications = mainVm::setMessageNotifications,
-                onStartChatWithProfile = mainVm::startDirectChatWithProfile,
+                onStartChatWithProfile = { target, onOpened ->
+                    mainVm.startDirectChatWithProfile(target, onOpened = onOpened)
+                },
                 onCreateGroupChat = mainVm::createGroupChat,
                 onOpenConversation = mainVm::openConversation,
                 onSendDirectMessage = { conv, text -> mainVm.sendDirectMessage(conv, text) },
@@ -2870,15 +3074,16 @@ private fun MainTabContent(
                 onMarkRead = { conv, unreadIds -> socialVm.markRead(conv.id, conv.participantUids, unreadIds) },
                 onStartAudioCall = { peerUid, peerName ->
                     val me = profile
-                    if (me != null && appSettings.callsEnabled) socialVm.initiateCall(me, peerUid, peerName, "audio")
-                    else mainVm.notify("Audio calling is currently unavailable")
+                    if (me != null) socialVm.initiateCall(me, peerUid, peerName, "audio", appSettings)
+                    else mainVm.notify("Profile is loading, please try again")
                 },
                 onStartVideoCall = { peerUid, peerName ->
                     val me = profile
-                    if (me != null && appSettings.callsEnabled) socialVm.initiateCall(me, peerUid, peerName, "video")
-                    else mainVm.notify("Video calling is currently unavailable")
+                    if (me != null) socialVm.initiateCall(me, peerUid, peerName, "video", appSettings)
+                    else mainVm.notify("Profile is loading, please try again")
                 },
                 onBlockUser = mainVm::blockUser,
+                onClearChat = mainVm::clearChat,
                 onReportUser = { uid, reason -> mainVm.submitSafetyReport("user", uid, reason, null) },
                 onNavigateAnnouncementTarget = { target ->
                     when (target) {
@@ -2893,6 +3098,7 @@ private fun MainTabContent(
                 },
                 onOpenHelpCenter = { onPushOverlay(OverlayRoute.HelpCenter) },
                 initialOpenConvId = pendingOpenConvId,
+                initialOpenConversation = pendingOpenConversation,
                 onConsumedInitialOpenConv = onConsumedPendingOpenConv,
                 mutualFriendUids = socialVm.friendUids(),
                 newFollowersCount = socialVm.followerUids().size,
@@ -2900,7 +3106,8 @@ private fun MainTabContent(
                 onOpenFriendsList = { onPushOverlay(OverlayRoute.SocialHub(initialTab = 2)) },
                 onOpenEventCenter = { onPushOverlay(OverlayRoute.EventCenter) },
                 onOpenSettings = { onPushOverlay(OverlayRoute.Settings) },
-                onOpenPartyTab = { onSelectTab(MainTab.PARTY) }
+                onOpenPartyTab = { onSelectTab(MainTab.PARTY) },
+                onOpenVideoMatchHub = { onPushOverlay(OverlayRoute.VideoMatchHub) }
             )
         }
 
@@ -2939,6 +3146,8 @@ private fun MainTabContent(
                 },
                 onOpenProfileDetail = { onPushOverlay(OverlayRoute.ProfileDetail) },
                 onOpenEditData = { onPushOverlay(OverlayRoute.EditProfileData) },
+                onSelectThemePreset = mainVm::setThemePreset,
+                onToggleDarkMode = mainVm::setDarkMode,
                 onNavigate = { dest ->
                     when (dest) {
                         ProfileDestination.SETTINGS -> onPushOverlay(OverlayRoute.Settings)
@@ -2950,6 +3159,9 @@ private fun MainTabContent(
                     ProfileDestination.WALLET_COINS -> onPushOverlay(OverlayRoute.Wallet("Coins"))
                     ProfileDestination.WALLET_POINTS -> onPushOverlay(OverlayRoute.HostDiamondWallet)
                     ProfileDestination.VIP -> onPushOverlay(OverlayRoute.Vip)
+                    ProfileDestination.GUARDIAN -> onPushOverlay(OverlayRoute.GuardianCenter)
+                    ProfileDestination.SUPPORT_FUND -> onPushOverlay(OverlayRoute.SupportFund)
+                    ProfileDestination.VIDEO_MATCH -> onPushOverlay(OverlayRoute.VideoMatchHub)
                     ProfileDestination.LEVEL -> onPushOverlay(OverlayRoute.LevelGallery)
                     ProfileDestination.AGENT_CENTER -> onPushOverlay(OverlayRoute.AgentCenter("Make Money"))
                     ProfileDestination.AGENT_ADD_HOST -> onPushOverlay(OverlayRoute.AgentCenter("AddHost"))
@@ -3134,10 +3346,13 @@ private fun LiveRoomOverlayHost(
     onPushOverlay: (OverlayRoute) -> Unit,
     onReplaceTopOverlay: (OverlayRoute) -> Unit,
     onPopOverlay: () -> Unit,
-    onOpenMessagesTab: (String?) -> Unit
+    onOpenMessagesTab: (com.example.data.Conversation?) -> Unit
 ) {
     val pkInvitations by mainVm.pkInvitations.collectAsStateWithLifecycle()
     val activeRandomPkSearchId by mainVm.activeRandomPkSearchId.collectAsStateWithLifecycle()
+    val activePkBattle by mainVm.activePkBattle.collectAsStateWithLifecycle()
+    val pkBattleHistory by mainVm.pkBattleHistory.collectAsStateWithLifecycle()
+    val pkWinnerAnnouncement by mainVm.pkWinnerAnnouncement.collectAsStateWithLifecycle()
     val liveRoomSyncError by mainVm.liveRoomSyncError.collectAsStateWithLifecycle()
     val activeRoomSnapshot by mainVm.activeRoomSnapshot.collectAsStateWithLifecycle()
     val activeRoomViewers by mainVm.activeRoomViewers.collectAsStateWithLifecycle()
@@ -3261,15 +3476,25 @@ private fun LiveRoomOverlayHost(
         giftStatusBanner = giftStatusBanner,
         pkInvitations = pkInvitations,
         activeRandomPkSearchId = activeRandomPkSearchId,
+        activePkBattle = activePkBattle,
+        pkBattleHistory = pkBattleHistory,
+        pkWinnerAnnouncement = pkWinnerAnnouncement,
+        defaultPkDurationSeconds = appSettings.pkDefaultDurationSeconds,
         followedUids = followingUidSet,
         onInitiateRandomPk = { dur -> mainVm.initiateRandomPkMatch(liveObj, dur) },
         onCancelRandomPk = { mainVm.cancelRandomPkMatch() },
         onSendPkInvite = { targetRoom, mode, dur -> mainVm.sendPkInviteToRoom(liveObj, targetRoom, mode, dur) },
+        onSendPkInviteById = { query, mode, dur -> mainVm.sendPkInviteByLalaId(liveObj, query, mode, dur) },
+        onCancelPkInvite = { inviteId -> mainVm.cancelOutgoingPkInvite(inviteId) },
         onRespondPkInvite = { inv, accept -> mainVm.respondToPkInvite(inv, liveObj, accept) },
+        onMutePkOpponentAudio = { muted -> mainVm.setPkOpponentAudioMuted(muted) },
+        onPkTimerExpired = { mainVm.endActivePkBattle(liveObj, reason = "timer_expired") },
+        onDismissPkWinnerAnnouncement = { mainVm.dismissPkWinnerAnnouncement() },
         onToggleFollowUser = { target -> profile?.let { socialVm.toggleFollow(it, target) } },
         onOpenDirectChatWithUser = { target ->
             mainVm.startDirectChatWithProfile(target) { conv ->
-                onOpenMessagesTab(conv.id)
+                mainVm.openConversation(conv.id)
+                onOpenMessagesTab(conv)
             }
         },
         unreadMessagesCount = unreadMsgsCount,
@@ -3299,10 +3524,9 @@ private fun LiveRoomOverlayHost(
             onPopOverlay()
         },
         onInviteFriend = { friend ->
-            mainVm.startConversation(
-                friend.displayName,
-                friend.lalaId,
-                "🎉 Join my Live Room \"${liveObj.title}\" on Lala Live!"
+            mainVm.startDirectChatWithProfile(
+                target = friend,
+                initialMessage = "🎉 Join my Live Room \"${liveObj.title}\" on Lala Live!"
             ) {}
             mainVm.notify("Invitation sent to ${friend.displayName}")
         },

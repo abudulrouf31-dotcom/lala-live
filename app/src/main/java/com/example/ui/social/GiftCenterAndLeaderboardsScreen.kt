@@ -24,7 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -45,6 +48,7 @@ import android.media.ToneGenerator
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -311,9 +315,23 @@ fun GiftCenterFullScreen(
     var selectedGift by remember { mutableStateOf<GiftCenterItem?>(null) }
     var quantity by remember { mutableIntStateOf(1) }
     val isSendingGift by socialVm.isSendingGift.collectAsState()
+    val selfRecipient = remember(myProfile) {
+        PublicProfile(
+            userId = myProfile.userId,
+            lalaId = myProfile.lalaId,
+            displayName = "${myProfile.displayName.ifBlank { "Me" }} (Self)",
+            avatarUri = myProfile.avatarUri,
+            countryCode = myProfile.countryCode,
+            countryName = myProfile.countryName,
+            userLevel = myProfile.userLevel,
+            wealthLevel = myProfile.wealthLevel,
+            charmLevel = myProfile.charmLevel,
+            vipTier = myProfile.vipTier
+        )
+    }
     var selectedRecipient by remember {
         mutableStateOf(
-            initialRecipient ?: publicProfiles.firstOrNull { it.userId != myProfile.userId }
+            initialRecipient ?: publicProfiles.firstOrNull { it.userId != myProfile.userId } ?: selfRecipient
         )
     }
     val context = LocalContext.current
@@ -332,7 +350,7 @@ fun GiftCenterFullScreen(
         delay(200L)
         GlobalUserSearchStore.searchUsersPaginated(context, q, pageSize = 12)
             .onSuccess { page ->
-                val matches = page.users.filter { it.userId != myProfile.userId }
+                val matches = page.users
                 searchedRecipients = matches
                 val exactId = CeoAdminEconomyEngine.normalizeQuery(q).digitsOnly
                 val exactHit = if (exactId.isNotEmpty()) {
@@ -358,26 +376,57 @@ fun GiftCenterFullScreen(
         socialVm.computeLeaderboard(rankingPeriod, showSendersBoard)
     }
 
+    val brand = LocalLalaBrand.current
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(lalaScreenCanvasBrush())
+    ) {
     Scaffold(
-        containerColor = MidnightObsidian,
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text("LALA LIVE Gift Center", color = OnDarkPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(
-                            "Coins: ${myProfile.coinsBalance} • Diamonds: ${myProfile.effectiveWithdrawalDiamonds()} 💎",
-                            color = ChampagneGold,
-                            fontSize = 12.sp
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(brand.accentPrimary, brand.gold)
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CardGiftcard,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text("LALA LIVE Gift Center", color = brand.inkPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                            Text(
+                                "Coins: ${myProfile.coinsBalance} • Diamonds: ${myProfile.effectiveWithdrawalDiamonds()} 💎",
+                                color = brand.gold,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        }
                     }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("gift_center_back_btn")) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = OnDarkPrimary)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = brand.inkPrimary)
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = DeepVioletSurface)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = brand.cardSurface.copy(alpha = 0.92f))
             )
         }
     ) { padding ->
@@ -389,8 +438,8 @@ fun GiftCenterFullScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 TabRow(
                     selectedTabIndex = activeSection,
-                    containerColor = DeepVioletSurface,
-                    contentColor = ChampagneGold
+                    containerColor = brand.cardSurface,
+                    contentColor = brand.accentPrimary
                 ) {
                     listOf("12 Categories", "Rankings", "History & Convert").forEachIndexed { idx, title ->
                         Tab(
@@ -399,8 +448,8 @@ fun GiftCenterFullScreen(
                             text = {
                                 Text(
                                     title,
-                                    color = if (activeSection == idx) ChampagneGold else OnDarkSecondary,
-                                    fontWeight = if (activeSection == idx) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (activeSection == idx) brand.accentPrimary else brand.inkSecondary,
+                                    fontWeight = if (activeSection == idx) FontWeight.ExtraBold else FontWeight.Medium,
                                     fontSize = 13.sp
                                 )
                             }
@@ -440,12 +489,12 @@ fun GiftCenterFullScreen(
                                 }
                             },
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = ChampagneGold,
-                                unfocusedBorderColor = VelvetOutlineDark,
-                                focusedTextColor = OnDarkPrimary,
-                                unfocusedTextColor = OnDarkPrimary,
-                                focusedContainerColor = VelvetCardDark,
-                                unfocusedContainerColor = VelvetCardDark
+                                focusedBorderColor = brand.accentPrimary,
+                                unfocusedBorderColor = brand.cardBorder,
+                                focusedTextColor = brand.inkPrimary,
+                                unfocusedTextColor = brand.inkPrimary,
+                                focusedContainerColor = brand.cardSurface,
+                                unfocusedContainerColor = brand.cardSurface
                             ),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
@@ -454,8 +503,8 @@ fun GiftCenterFullScreen(
                                 .testTag("gift_center_recipient_id_search")
                         )
 
-                        val candidates = remember(publicProfiles, searchedRecipients, recipientSearchQuery, myProfile.userId) {
-                            val local = publicProfiles.filter { it.userId != myProfile.userId }
+                        val candidates = remember(publicProfiles, searchedRecipients, recipientSearchQuery, selfRecipient) {
+                            val local = (listOf(selfRecipient) + publicProfiles.filter { it.userId != selfRecipient.userId })
                             val q = recipientSearchQuery.trim()
                             if (q.isBlank()) local
                             else GlobalUserSearchStore.rankPublicProfilesByQuery(
@@ -473,8 +522,9 @@ fun GiftCenterFullScreen(
                             item {
                                 Text(
                                     "Send To:",
-                                    color = OnDarkMuted,
+                                    color = brand.inkMuted,
                                     fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(top = 8.dp)
                                 )
                             }
@@ -491,10 +541,10 @@ fun GiftCenterFullScreen(
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = RoyalViolet,
+                                        selectedContainerColor = brand.accentPrimary,
                                         selectedLabelColor = Color.White,
-                                        containerColor = VelvetCardDark,
-                                        labelColor = OnDarkSecondary
+                                        containerColor = brand.cardSurface,
+                                        labelColor = brand.inkSecondary
                                     )
                                 )
                             }
@@ -508,17 +558,19 @@ fun GiftCenterFullScreen(
                             items(SocialEconomyCatalogs.giftCategories) { cat ->
                                 val active = cat == selectedCategory
                                 Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (active) ChampagneGold else VelvetCardDark,
-                                    border = BorderStroke(1.dp, if (active) ChampagneGold else VelvetOutlineDark),
-                                    modifier = Modifier.clickable { selectedCategory = cat }
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) brand.accentPrimary else brand.cardSurface,
+                                    border = BorderStroke(1.dp, if (active) brand.gold else brand.cardBorder),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { selectedCategory = cat }
                                 ) {
                                     Text(
                                         cat,
-                                        color = if (active) MidnightObsidian else OnDarkSecondary,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) Color.White else brand.inkSecondary,
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
                                         fontSize = 12.sp,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
                                     )
                                 }
                             }
@@ -527,21 +579,22 @@ fun GiftCenterFullScreen(
                         // Distribution Ratio Transparency Banner
                         Surface(
                             shape = RoundedCornerShape(14.dp),
-                            color = VelvetCardDark,
-                            border = BorderStroke(1.dp, VelvetOutlineDark),
+                            color = brand.subtleSurface,
+                            border = BorderStroke(1.dp, brand.cardBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 8.dp)
                         ) {
                             Text(
                                 "Gift Split: ${appSettings.receiverRewardPercent}% Receiver Reward • ${appSettings.platformSharePercent}% Platform Share • +${appSettings.defaultAgencyCommission}% Separate Agency Commission",
-                                color = SkyCyan,
+                                color = brand.accentPrimary,
+                                fontWeight = FontWeight.Medium,
                                 fontSize = 11.sp,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                             )
                         }
 
-                        // Gifts Grid
+                        // Luminous Gifts Grid
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -551,37 +604,109 @@ fun GiftCenterFullScreen(
                         ) {
                             items(categoryGifts, key = { it.id }) { gift ->
                                 val isSelected = selectedGift?.id == gift.id
+                                val cardScale by animateFloatAsState(
+                                    targetValue = if (isSelected) 1.025f else 1f,
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    label = "gift_card_scale"
+                                )
+                                val tierTint = when {
+                                    gift.coinCost >= 50000 -> Color(0xFFF59E0B)
+                                    gift.coinCost >= 10000 -> brand.accentSecondary
+                                    gift.coinCost >= 1000 -> brand.accentPrimary
+                                    else -> Color(0xFF0EA5E9)
+                                }
                                 Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = if (isSelected) VelvetCardElevated else VelvetCardDark,
-                                    border = BorderStroke(if (isSelected) 2.dp else 1.dp, if (isSelected) ChampagneGold else VelvetOutlineDark),
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = if (isSelected) brand.subtleSurface else brand.cardSurface,
+                                    border = BorderStroke(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) brand.gold else brand.cardBorder
+                                    ),
+                                    shadowElevation = if (isSelected) 6.dp else 1.dp,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .scale(cardScale)
+                                        .clip(RoundedCornerShape(20.dp))
                                         .clickable { selectedGift = gift }
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(gift.emoji, fontSize = 36.sp)
-                                        Text(
-                                            gift.name,
-                                            color = OnDarkPrimary,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (!gift.effectLabel.isNullOrBlank()) {
-                                            Text(gift.effectLabel, color = ElectricViolet, fontSize = 11.sp, maxLines = 1)
+                                    Box(modifier = Modifier.fillMaxWidth()) {
+                                        if (isSelected) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = brand.gold,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(8.dp)
+                                                    .size(20.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = "Selected",
+                                                    tint = Color(0xFF1A102B),
+                                                    modifier = Modifier.padding(3.dp)
+                                                )
+                                            }
                                         }
-                                        Text(
-                                            "${gift.coinCost} Coins",
-                                            color = ChampagneGold,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 13.sp
-                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(64.dp)
+                                                    .clip(RoundedCornerShape(18.dp))
+                                                    .background(
+                                                        Brush.radialGradient(
+                                                            listOf(
+                                                                tierTint.copy(alpha = 0.28f),
+                                                                tierTint.copy(alpha = 0.06f)
+                                                            )
+                                                        )
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        tierTint.copy(alpha = 0.35f),
+                                                        RoundedCornerShape(18.dp)
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(gift.emoji, fontSize = 34.sp)
+                                            }
+                                            Text(
+                                                gift.name,
+                                                color = brand.inkPrimary,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 13.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (!gift.effectLabel.isNullOrBlank()) {
+                                                Text(
+                                                    gift.effectLabel,
+                                                    color = tierTint,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = brand.gold.copy(alpha = 0.16f),
+                                                border = BorderStroke(0.8.dp, brand.gold.copy(alpha = 0.45f))
+                                            ) {
+                                                Text(
+                                                    "🪙 ${gift.coinCost}",
+                                                    color = if (brand.isDark) brand.gold else Color(0xFFB45309),
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 12.sp,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -589,26 +714,32 @@ fun GiftCenterFullScreen(
 
                         // Bottom Send Dock
                         Surface(
-                            color = DeepVioletSurface,
-                            border = BorderStroke(1.dp, VelvetOutlineDark),
+                            color = brand.cardSurface,
+                            border = BorderStroke(1.dp, brand.cardBorder),
+                            shadowElevation = 6.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .navigationBarsPadding()
                                     .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 listOf(1, 10, 66, 99).forEach { q ->
+                                    val pickedQty = quantity == q
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = if (quantity == q) RoyalViolet else VelvetCardDark,
-                                        modifier = Modifier.clickable { quantity = q }
+                                        color = if (pickedQty) brand.accentPrimary else brand.subtleSurface,
+                                        border = BorderStroke(1.dp, if (pickedQty) brand.gold else brand.cardBorder),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { quantity = q }
                                     ) {
                                         Text(
                                             "x$q",
-                                            color = Color.White,
+                                            color = if (pickedQty) Color.White else brand.inkPrimary,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
@@ -633,14 +764,15 @@ fun GiftCenterFullScreen(
                                         }
                                     },
                                     enabled = gift != null && recipient != null && !isSendingGift,
-                                    colors = ButtonDefaults.buttonColors(containerColor = ChampagneGold, contentColor = MidnightObsidian),
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = brand.accentPrimary, contentColor = Color.White),
                                     modifier = Modifier.testTag("gift_center_send_btn")
                                 ) {
                                     if (isSendingGift) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(16.dp),
                                             strokeWidth = 2.dp,
-                                            color = MidnightObsidian
+                                            color = Color.White
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         Text("Sending...", fontWeight = FontWeight.ExtraBold)
@@ -791,7 +923,7 @@ fun GiftCenterFullScreen(
                             }
 
                             item {
-                                Text("Recent Gift History (${transactions.size})", color = OnDarkPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Text("Recent Gift History (${transactions.size})", color = brand.inkPrimary, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
                             }
                             val myHistory = transactions.filter { it.senderUid == myProfile.userId || it.receiverUid == myProfile.userId }
                             if (myHistory.isEmpty()) {
@@ -803,8 +935,8 @@ fun GiftCenterFullScreen(
                                     val isSent = tx.senderUid == myProfile.userId
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
-                                        color = VelvetCardDark,
-                                        border = BorderStroke(1.dp, VelvetOutlineDark)
+                                        color = brand.cardSurface,
+                                        border = BorderStroke(1.dp, brand.cardBorder)
                                     ) {
                                         Row(
                                             modifier = Modifier
@@ -818,13 +950,13 @@ fun GiftCenterFullScreen(
                                                 Text(
                                                     if (isSent) "Sent ${tx.giftName} x${tx.quantity} to ${tx.receiverName}"
                                                     else "Received ${tx.giftName} x${tx.quantity} from ${tx.senderName}",
-                                                    color = OnDarkPrimary,
+                                                    color = brand.inkPrimary,
                                                     fontWeight = FontWeight.SemiBold,
                                                     fontSize = 13.sp
                                                 )
                                                 Text(
                                                     "Receiver +${tx.receiverRewardPoints} pts • Platform ${tx.platformShareCoins} • Agency +${tx.agencyCommissionPoints} (${tx.agencyCommissionRate}%)",
-                                                    color = OnDarkMuted,
+                                                    color = brand.inkMuted,
                                                     fontSize = 11.sp
                                                 )
                                             }
@@ -849,4 +981,6 @@ fun GiftCenterFullScreen(
             )
         }
     }
+    }
 }
+

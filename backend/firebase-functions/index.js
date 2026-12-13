@@ -79,6 +79,8 @@ const {
   detectSuspiciousTransactions,
   buildOwnerFinancialAuditRecord,
 } = require("./financialSecurity.logic");
+const { createPkBattleFunctions } = require("./pkBattle");
+const { createLiveStreamingFunctions } = require("./liveStreaming");
 
 admin.initializeApp();
 
@@ -6260,6 +6262,30 @@ exports.ownerUpdateInvestigationCase = onCall(
     return { ok: true, caseId: cleanCaseId, status };
   }
 );
+
+// ============================================================================
+// SERVER-AUTHORITATIVE PK BATTLE SYSTEM (Random PK, Direct Invite, Live Scores,
+// ZegoCloud Stream Pairing, Timer Authority, Cleanup & Crash Recovery)
+// ============================================================================
+const pkBattleFunctions = createPkBattleFunctions({
+  db,
+  databaseId: DATABASE_ID,
+  requireActiveAccount,
+  isVerifiedCeoToken,
+});
+Object.assign(exports, pkBattleFunctions);
+
+// ============================================================================
+// SERVER-AUTHORITATIVE AUDIO & VIDEO LIVE STREAMING + ZEGOCLOUD TOKEN04 SYSTEM
+// ============================================================================
+const liveStreamingFunctions = createLiveStreamingFunctions({
+  db,
+  requireActiveAccount,
+  dispatchFcmToUsers,
+  buildHostLivePushPayload,
+});
+Object.assign(exports, liveStreamingFunctions);
+
 
 
 

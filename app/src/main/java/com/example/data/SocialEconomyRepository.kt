@@ -170,6 +170,14 @@ class SocialEconomyRepository(context: Context) {
                 val list = snap?.documents?.mapNotNull {
                     it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }?.sortedByDescending { it.online } ?: emptyList()
+                if (snap?.metadata?.isFromCache == false) {
+                    val myUidNow = auth.currentUser?.uid
+                    list.firstOrNull { it.userId == myUidNow && it.online }?.updatedAt?.seconds
+                        ?.takeIf { it > 0L }
+                        ?.let { freshSec ->
+                            com.example.data.live.LiveRoomLifecycleEngine.calibrateServerClockOffset(freshSec * 1000L)
+                        }
+                }
                 trySend(list)
             }
         awaitClose { reg.remove() }
@@ -806,6 +814,7 @@ class SocialEconomyRepository(context: Context) {
                 "giftsCount" to 0,
                 "giftCoinsTotal" to 0,
                 "visibility" to visibility,
+                "feedVersion" to 2,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -825,6 +834,24 @@ class SocialEconomyRepository(context: Context) {
 
     // --- 4. ENHANCED MESSAGING (PHOTO, VIDEO, VOICE, STICKER, TYPING, READ RECEIPTS, DELETE) ---
 
+    private fun safeBlockDocId(targetUid: String): String =
+        targetUid.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80)
+
+    private suspend fun isBlockedBetween(myUid: String, peerUid: String): Boolean {
+        val a = myUid.trim()
+        val b = peerUid.trim()
+        if (a.isBlank() || b.isBlank() || a == b) return false
+        val iBlocked = runCatching {
+            db.collection("users").document(a).collection("blockedUsers")
+                .document(safeBlockDocId(b)).get().await().exists()
+        }.getOrDefault(false)
+        if (iBlocked) return true
+        return runCatching {
+            db.collection("users").document(b).collection("blockedUsers")
+                .document(safeBlockDocId(a)).get().await().exists()
+        }.getOrDefault(false)
+    }
+
     suspend fun sendRichDirectMessage(
         convId: String,
         participantUids: List<String>,
@@ -835,6 +862,12 @@ class SocialEconomyRepository(context: Context) {
         audioDurationSec: Int = 0
     ): Result<Unit> {
         val myUid = uid()
+        if (participantUids.size == 2) {
+            val peerUid = participantUids.firstOrNull { it != myUid }.orEmpty()
+            if (peerUid.isNotBlank() && isBlockedBetween(myUid, peerUid)) {
+                return Result.failure(IllegalStateException("Message blocked: user is in Blacklist."))
+            }
+        }
         val safeMsgType = msgType.trim().lowercase().takeIf {
             it in setOf("text", "image", "video", "voice", "sticker")
         } ?: "text"
@@ -954,59 +987,273 @@ class SocialEconomyRepository(context: Context) {
         me: UserProfile,
         calleeUid: String,
         calleeName: String,
-        callType: String
+        callType: String,
+        appSettings: AppSettings = AppSettings(),
+        isMutualFriend: Boolean = false
     ): Result<CallSession> {
         val myUid = uid()
+        val cleanCalleeUid = calleeUid.trim()
+        val normalizedType = if (callType.equals("video", ignoreCase = true)) "video" else "audio"
+        if (cleanCalleeUid.isBlank() || cleanCalleeUid == myUid || cleanCalleeUid.startsWith("peer_")) {
+            return Result.failure(IllegalArgumentException("Cannot place a call to this user ID."))
+        }
+        if (isBlockedBetween(myUid, cleanCalleeUid)) {
+            return Result.failure(IllegalStateException("Call blocked: user is in Blacklist."))
+        }
+        // Admin Calling Security Checks
+        if (!appSettings.callsEnabled) {
+            return Result.failure(IllegalStateException("Calling is currently disabled by Admin security policy."))
+        }
+        if (normalizedType == "audio" && !appSettings.audioCallsEnabled) {
+            return Result.failure(IllegalStateException("Audio calling is currently paused by Admin."))
+        }
+        if (normalizedType == "video" && !appSettings.videoCallsEnabled) {
+            return Result.failure(IllegalStateException("Video calling is currently paused by Admin."))
+        }
+        if (appSettings.callMutualFriendsOnly && !isMutualFriend && !me.role.equals("ceo", ignoreCase = true)) {
+            return Result.failure(IllegalStateException("Admin security requires mutual friendship to place calls."))
+        }
+        val myLevel = maxOf(me.wealthLevel, me.userLevel)
+        if (appSettings.callMinWealthLevel > 0 && myLevel < appSettings.callMinWealthLevel && !me.role.equals("ceo", ignoreCase = true)) {
+            return Result.failure(IllegalStateException("Level ${appSettings.callMinWealthLevel}+ is required by Admin security to place calls."))
+        }
+        if (me.coinFreezeActive || me.completeFinancialFreeze) {
+            return Result.failure(IllegalStateException("Your coin balance is currently frozen and cannot be used for calls."))
+        }
+
+        val rate = if (normalizedType == "video") {
+            appSettings.videoCallCoinsPerMin.coerceIn(0, 100_000)
+        } else {
+            appSettings.audioCallCoinsPerMin.coerceIn(0, 100_000)
+        }
+        val billingMode = appSettings.callBillingMode.takeIf { it in setOf("per_minute", "per_call") } ?: "per_minute"
+        val recvPct = appSettings.callReceiverRewardPercent.coerceIn(0, 90)
+        val maxMinutes = appSettings.callMaxDurationMinutes.coerceIn(1, 240)
+
         val callId = "call_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         return safeCall(OperationType.CREATE, "callSessions/$callId") {
-            val participants = listOf(myUid, calleeUid)
+            // Re-verify live balance from Firestore before ringing so 0-coin callers cannot bypass billing
+            if (rate > 0) {
+                val userSnap = db.collection("users").document(myUid).get().await()
+                val liveCoins = userSnap.getLong("coinsBalance") ?: me.coinsBalance
+                val frozen = userSnap.getBoolean("coinFreezeActive") == true ||
+                    userSnap.getBoolean("completeFinancialFreeze") == true
+                if (frozen) {
+                    throw IllegalStateException("Your coins are currently frozen and cannot be used for calling.")
+                }
+                if (liveCoins < rate.toLong()) {
+                    val unitLabel = if (billingMode == "per_call") "per call" else "per minute"
+                    throw IllegalStateException(
+                        "Insufficient coins! ${if (normalizedType == "video") "Video" else "Audio"} call costs $rate Coins $unitLabel (Balance: $liveCoins)."
+                    )
+                }
+            }
+
+            val participants = listOf(myUid, cleanCalleeUid)
+            val safeCalleeName = calleeName.trim().ifBlank { "Lala User" }.take(60)
+            val safeCallerName = me.displayName.trim().ifBlank { "Creator" }.take(60)
             db.collection("callSessions").document(callId).set(
                 mapOf(
                     "participantUids" to participants,
                     "callerUid" to myUid,
-                    "callerName" to me.displayName.take(60),
-                    "calleeUid" to calleeUid,
-                    "calleeName" to calleeName.take(60),
-                    "callType" to callType,
+                    "callerName" to safeCallerName,
+                    "calleeUid" to cleanCalleeUid,
+                    "calleeName" to safeCalleeName,
+                    "callType" to normalizedType,
                     "status" to "ringing",
                     "durationSeconds" to 0,
+                    "coinsPerMinute" to rate,
+                    "billingMode" to billingMode,
+                    "receiverRewardPercent" to recvPct,
+                    "maxDurationMinutes" to maxMinutes,
+                    "billedMinutes" to 0,
+                    "totalCoinsCharged" to 0L,
+                    "receiverDiamondsAwarded" to 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            val callLabel = if (callType.equals("video", ignoreCase = true)) "Video Call" else "Audio Call"
+            val callLabel = if (normalizedType == "video") "Video Call" else "Audio Call"
             sendSocialNotification(
-                targetUid = calleeUid,
+                targetUid = cleanCalleeUid,
                 category = "video_call_request",
                 title = "Incoming $callLabel Request",
-                body = "${me.displayName} requested a $callLabel with you on LALA LIVE.",
-                deterministicId = "call_${callId}"
+                body = "$safeCallerName is calling you ($callLabel) on LALA LIVE.",
+                deterministicId = "call_$callId"
             )
             CallSession(
                 id = callId,
                 participantUids = participants,
                 callerUid = myUid,
-                callerName = me.displayName,
-                calleeUid = calleeUid,
-                calleeName = calleeName,
-                callType = callType,
-                status = "ringing"
+                callerName = safeCallerName,
+                calleeUid = cleanCalleeUid,
+                calleeName = safeCalleeName,
+                callType = normalizedType,
+                status = "ringing",
+                coinsPerMinute = rate,
+                billingMode = billingMode,
+                receiverRewardPercent = recvPct,
+                maxDurationMinutes = maxMinutes
             )
+        }
+    }
+
+    /**
+     * Atomically deducts call coins from the caller (idempotent per minuteIndex) and credits the
+     * Admin-configured receiver diamond share. Prevents double-billing and overdrafts.
+     */
+    suspend fun chargeCallInterval(
+        call: CallSession,
+        minuteIndex: Int
+    ): Result<CallBillingTickResult> {
+        val myUid = uid()
+        if (call.id.isBlank() || call.callerUid != myUid || minuteIndex < 1) {
+            return Result.failure(IllegalArgumentException("Invalid call billing request"))
+        }
+        val callRef = db.collection("callSessions").document(call.id)
+        val callerRef = db.collection("users").document(myUid)
+        val calleeRef = db.collection("users").document(call.calleeUid)
+        val billingKey = "${call.id}_m$minuteIndex"
+
+        return safeCall(OperationType.UPDATE, "callSessions/${call.id}") {
+            val tick = db.runTransaction { tx ->
+                val callSnap = tx.get(callRef)
+                if (!callSnap.exists()) throw IllegalStateException("Call session not found")
+                val status = callSnap.getString("status") ?: "ended"
+                if (status != "active") {
+                    val alreadyBilled = (callSnap.getLong("billedMinutes") ?: 0L).toInt()
+                    val alreadyCharged = callSnap.getLong("totalCoinsCharged") ?: 0L
+                    val alreadyDiamonds = callSnap.getLong("receiverDiamondsAwarded") ?: 0L
+                    return@runTransaction CallBillingTickResult(0L, 0L, alreadyBilled, alreadyCharged, alreadyDiamonds, false)
+                }
+                val billedSoFar = (callSnap.getLong("billedMinutes") ?: 0L).toInt()
+                val mode = callSnap.getString("billingMode") ?: call.billingMode
+                val rate = (callSnap.getLong("coinsPerMinute") ?: call.coinsPerMinute.toLong()).coerceAtLeast(0L)
+                val recvPct = (callSnap.getLong("receiverRewardPercent") ?: call.receiverRewardPercent.toLong()).coerceIn(0L, 90L)
+                val prevCharged = callSnap.getLong("totalCoinsCharged") ?: 0L
+                val prevDiamonds = callSnap.getLong("receiverDiamondsAwarded") ?: 0L
+
+                // Idempotency guard: never charge the same minute twice, and only charge once in per_call mode
+                if (billedSoFar >= minuteIndex || (mode == "per_call" && billedSoFar >= 1)) {
+                    return@runTransaction CallBillingTickResult(0L, 0L, billedSoFar, prevCharged, prevDiamonds, false)
+                }
+
+                val callerSnap = tx.get(callerRef)
+                val liveCoins = callerSnap.getLong("coinsBalance") ?: 0L
+                val callerFrozen = callerSnap.getBoolean("coinFreezeActive") == true ||
+                    callerSnap.getBoolean("completeFinancialFreeze") == true
+
+                if (rate == 0L) {
+                    tx.update(
+                        callRef,
+                        mapOf(
+                            "billedMinutes" to minuteIndex,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    return@runTransaction CallBillingTickResult(0L, liveCoins, minuteIndex, prevCharged, prevDiamonds, false)
+                }
+
+                if (callerFrozen || liveCoins < rate) {
+                    return@runTransaction CallBillingTickResult(0L, liveCoins, billedSoFar, prevCharged, prevDiamonds, true)
+                }
+
+                val newCallerCoins = (liveCoins - rate).coerceAtLeast(0L)
+                val rewardDiamonds = (rate * recvPct) / 100L
+                val newTotalCharged = prevCharged + rate
+                val newTotalDiamonds = prevDiamonds + rewardDiamonds
+
+                // Read callee doc before any writes if receiver share > 0
+                val calleeSnap = if (rewardDiamonds > 0L && call.calleeUid.isNotBlank() && call.calleeUid != myUid) {
+                    tx.get(calleeRef)
+                } else null
+
+                tx.update(
+                    callerRef,
+                    mapOf(
+                        "coinsBalance" to newCallerCoins,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.update(
+                    callRef,
+                    mapOf(
+                        "billedMinutes" to minuteIndex,
+                        "totalCoinsCharged" to newTotalCharged,
+                        "receiverDiamondsAwarded" to newTotalDiamonds,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                if (calleeSnap != null && calleeSnap.exists() && rewardDiamonds > 0L && calleeSnap.getBoolean("completeFinancialFreeze") != true) {
+                    val oldWd = calleeSnap.getLong("withdrawalDiamonds")
+                        ?: calleeSnap.getLong("rewardPointsBalance")
+                        ?: 0L
+                    val oldReward = calleeSnap.getLong("rewardPointsBalance") ?: oldWd
+                    val oldEarned = calleeSnap.getLong("totalEarnedDiamonds") ?: oldWd
+                    tx.update(
+                        calleeRef,
+                        mapOf(
+                            "withdrawalDiamonds" to (oldWd + rewardDiamonds),
+                            "rewardPointsBalance" to (oldReward + rewardDiamonds),
+                            "totalEarnedDiamonds" to (oldEarned + rewardDiamonds),
+                            "lastCallBillingKey" to billingKey,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                CallBillingTickResult(
+                    chargedCoins = rate,
+                    remainingCoins = newCallerCoins,
+                    billedMinutes = minuteIndex,
+                    totalCoinsCharged = newTotalCharged,
+                    receiverDiamondsAwarded = newTotalDiamonds,
+                    insufficientBalance = false
+                )
+            }.await()
+
+            // Record immutable wallet transaction receipt for caller (and receiver if rewarded)
+            if (tick.chargedCoins > 0L) {
+                val callKind = if (call.callType == "video") "Video Call" else "Audio Call"
+                val unitLabel = if (call.billingMode == "per_call") "Flat Fee" else "Min $minuteIndex"
+                runCatching {
+                    db.collection("users").document(myUid)
+                        .collection("walletTransactions")
+                        .document("call_$billingKey")
+                        .set(
+                            mapOf(
+                                "userId" to myUid,
+                                "type" to "video_call",
+                                "direction" to "expense",
+                                "title" to "$callKind with ${call.calleeName} ($unitLabel)".take(120),
+                                "accountType" to "Coins account",
+                                "targetId" to call.calleeUid.take(64),
+                                "amount" to tick.chargedCoins,
+                                "balanceAfter" to tick.remainingCoins,
+                                "status" to "completed",
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                }
+            }
+            tick
         }
     }
 
     suspend fun updateCallStatus(
         call: CallSession,
         newStatus: String,
-        durationSeconds: Int = call.durationSeconds
+        durationSeconds: Int = call.durationSeconds,
+        endedByUid: String? = null,
+        endReason: String? = null
     ): Result<Unit> = safeCall(OperationType.UPDATE, "callSessions/${call.id}") {
-        db.collection("callSessions").document(call.id).update(
-            mapOf(
-                "status" to newStatus,
-                "durationSeconds" to durationSeconds.coerceAtLeast(0),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
+        val updates = mutableMapOf<String, Any>(
+            "status" to newStatus,
+            "durationSeconds" to durationSeconds.coerceAtLeast(0),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        endedByUid?.takeIf { it.isNotBlank() }?.let { updates["endedByUid"] = it.take(128) }
+        endReason?.takeIf { it.isNotBlank() }?.let { updates["endReason"] = it.take(120) }
+        db.collection("callSessions").document(call.id).update(updates).await()
         if (newStatus == "missed") {
             sendSocialNotification(
                 targetUid = call.calleeUid,
@@ -1208,9 +1455,10 @@ class SocialEconomyRepository(context: Context) {
             return Result.failure(IllegalStateException("Please sign in to send gifts."))
         }
         val cleanReceiverUid = receiverUid.trim()
-        if (cleanReceiverUid.isBlank() || cleanReceiverUid == myUid) {
-            return Result.failure(IllegalArgumentException("Cannot send gifts to yourself."))
+        if (cleanReceiverUid.isBlank()) {
+            return Result.failure(IllegalArgumentException("Select a valid recipient to send a gift."))
         }
+        val isSelfGift = cleanReceiverUid == myUid
         if (quantity !in 1..WalletEconomyCalculator.MAX_GIFT_QUANTITY) {
             return Result.failure(
                 IllegalArgumentException("Gift quantity must be between 1 and ${WalletEconomyCalculator.MAX_GIFT_QUANTITY}.")
@@ -1354,40 +1602,68 @@ class SocialEconomyRepository(context: Context) {
                 updatedSenderTotalGifted = nextTotalGifted
                 updatedSenderLevel = nextLevel
 
-                // Deduct 100% gift coins from sender atomically (guaranteed >= 0)
-                tx.update(
-                    senderRef,
-                    mapOf(
-                        "coinsBalance" to computed.senderBalanceAfter,
-                        "totalGiftedCoins" to nextTotalGifted,
-                        "userLevel" to nextLevel,
-                        "wealthLevel" to nextLevel,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-
                 // Credit configured % Host Diamonds (70% default) + Reward Points + Charm Level
                 val diamondsDelta = computed.receiverRewardPoints.toLong()
                 val platformShareLong = computed.platformShareCoins.toLong()
-                val estNextWd = prevEstimatedDiamonds + diamondsDelta
+                val basePrevDiamonds = if (isSelfGift) {
+                    (senderSnap.getLong("withdrawalDiamonds")
+                        ?: senderSnap.getLong("rewardPointsBalance")
+                        ?: prevEstimatedDiamonds).coerceAtLeast(0L)
+                } else prevEstimatedDiamonds
+                val basePrevCharm = if (isSelfGift) {
+                    (senderSnap.getLong("charmLevel")?.toInt() ?: prevKnownCharmLevel).coerceAtLeast(1)
+                } else prevKnownCharmLevel
+                val estNextWd = basePrevDiamonds + diamondsDelta
                 receiverNewDiamonds = estNextWd
                 val computedCharmLevel = com.example.data.level.LevelProgressionEngine
                     .calculateCharmProgress(estNextWd, charmThresholds)
                     .level
-                val estNextCharmLevel = maxOf(prevKnownCharmLevel, computedCharmLevel)
+                val estNextCharmLevel = maxOf(basePrevCharm, computedCharmLevel)
 
-                tx.update(
-                    receiverRef,
-                    mapOf(
-                        "withdrawalDiamonds" to FieldValue.increment(diamondsDelta),
-                        "rewardPointsBalance" to FieldValue.increment(diamondsDelta),
-                        "totalEarnedDiamonds" to FieldValue.increment(diamondsDelta),
-                        "receivedGiftsCount" to FieldValue.increment(computed.quantity.toLong()),
-                        "charmLevel" to estNextCharmLevel,
-                        "lastGiftDiamondTxId" to txId,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                if (isSelfGift) {
+                    // Atomic single-doc self-gift update: deduct 100% coins and credit exact 70% diamonds in one write
+                    tx.update(
+                        senderRef,
+                        mapOf(
+                            "coinsBalance" to computed.senderBalanceAfter,
+                            "totalGiftedCoins" to nextTotalGifted,
+                            "userLevel" to nextLevel,
+                            "wealthLevel" to nextLevel,
+                            "withdrawalDiamonds" to FieldValue.increment(diamondsDelta),
+                            "rewardPointsBalance" to FieldValue.increment(diamondsDelta),
+                            "totalEarnedDiamonds" to FieldValue.increment(diamondsDelta),
+                            "receivedGiftsCount" to FieldValue.increment(computed.quantity.toLong()),
+                            "charmLevel" to estNextCharmLevel,
+                            "lastGiftDiamondTxId" to txId,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
+                } else {
+                    // Deduct 100% gift coins from sender atomically (guaranteed >= 0)
+                    tx.update(
+                        senderRef,
+                        mapOf(
+                            "coinsBalance" to computed.senderBalanceAfter,
+                            "totalGiftedCoins" to nextTotalGifted,
+                            "userLevel" to nextLevel,
+                            "wealthLevel" to nextLevel,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+
+                    tx.update(
+                        receiverRef,
+                        mapOf(
+                            "withdrawalDiamonds" to FieldValue.increment(diamondsDelta),
+                            "rewardPointsBalance" to FieldValue.increment(diamondsDelta),
+                            "totalEarnedDiamonds" to FieldValue.increment(diamondsDelta),
+                            "receivedGiftsCount" to FieldValue.increment(computed.quantity.toLong()),
+                            "charmLevel" to estNextCharmLevel,
+                            "lastGiftDiamondTxId" to txId,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
 
                 tx.set(
                     diamondLedgerRef,
@@ -1407,7 +1683,7 @@ class SocialEconomyRepository(context: Context) {
                         "diamondsAwarded" to diamondsDelta,
                         "platformShareCoins" to platformShareLong,
                         "conversionPercent" to serverReceiverPct,
-                        "previousDiamonds" to prevEstimatedDiamonds,
+                        "previousDiamonds" to basePrevDiamonds,
                         "newDiamonds" to estNextWd,
                         "sourceType" to cleanSourceType,
                         "status" to "credited",
@@ -1586,19 +1862,14 @@ class SocialEconomyRepository(context: Context) {
                             "wishProgress" to FieldValue.increment(split.quantity.toLong()),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        if (room.pkActive) {
-                            roomUpdates["pkScoreHost"] = FieldValue.increment(split.totalCoins.toLong())
-                        }
                         roomRef.update(roomUpdates).await()
-                        val oppRoomId = room.pkOpponentRoomId
-                        if (room.pkActive && !oppRoomId.isNullOrBlank() && oppRoomId != roomId) {
+                        // PK battle scores are updated strictly server-side from verified giftTransactions/{txId}
+                        // via syncPkScoreOnGiftCreated trigger + idempotent updatePkGiftScore Cloud Function.
+                        val activePkId = room.pkBattleId?.takeIf { it.isNotBlank() }
+                        if (room.pkActive && activePkId != null) {
                             runCatching {
-                                db.collection("liveRooms").document(oppRoomId).update(
-                                    mapOf(
-                                        "pkScoreOpponent" to FieldValue.increment(split.totalCoins.toLong()),
-                                        "updatedAt" to FieldValue.serverTimestamp()
-                                    )
-                                ).await()
+                                com.example.data.pk.PkBattleRepository(appContext)
+                                    .updatePkGiftScore(activePkId, txId)
                             }
                         }
                         // Increment diamond gift counter under the recipient's active seat

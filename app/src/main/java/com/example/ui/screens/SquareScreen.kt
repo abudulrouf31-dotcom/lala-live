@@ -1,7 +1,17 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -48,6 +58,7 @@ import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +86,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,20 +153,77 @@ fun SquareScreen(
     onToggleFollow: (PublicProfile) -> Unit = {},
     onStartChatWithProfile: (PublicProfile) -> Unit = {},
     onOpenRoom: (LiveRoom) -> Unit = {},
+    onRefresh: () -> Unit = {},
     onOpenRanking: () -> Unit
 ) {
     @Suppress("UNUSED_EXPRESSION")
     promoBanners; onBannerClick; onBannerImpression; bannerAudienceContext; onOpenRanking
 
+    val context = LocalContext.current
     var selectedFeedTab by remember { mutableIntStateOf(1) } // 0 Follow, 1 Popular
     var showSearchOverlay by remember { mutableStateOf(false) }
     var showComposer by remember { mutableStateOf(false) }
+    var composerInitialMediaType by remember { mutableStateOf("text") }
+    var composerInitialUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var fabExpanded by remember { mutableStateOf(false) }
     var commentsPost by remember { mutableStateOf<SquarePost?>(null) }
     var giftTargetPost by remember { mutableStateOf<SquarePost?>(null) }
     var shareTargetPost by remember { mutableStateOf<SquarePost?>(null) }
     var previewPhotoUri by remember { mutableStateOf<String?>(null) }
     var previewVideoData by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    val directCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val captured = pendingCameraUri
+        pendingCameraUri = null
+        if (success && captured != null) {
+            composerInitialMediaType = "image"
+            composerInitialUris = listOf(captured)
+            showComposer = true
+        }
+    }
+
+    val launchDirectCamera: () -> Unit = {
+        runCatching {
+            val captureUri = createMomentCameraCaptureUri(context)
+            pendingCameraUri = captureUri
+            directCameraLauncher.launch(captureUri)
+        }.onFailure {
+            Toast.makeText(context, "Unable to open camera on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchDirectCamera()
+        } else {
+            Toast.makeText(context, "Camera permission is required to take a photo", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val directPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 3)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            composerInitialMediaType = "image"
+            composerInitialUris = uris.take(3)
+            showComposer = true
+        }
+    }
+
+    val directVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            composerInitialMediaType = "video"
+            composerInitialUris = listOf(uri)
+            showComposer = true
+        }
+    }
 
     val profileByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
 
@@ -195,6 +264,8 @@ fun SquareScreen(
     if (showComposer) {
         PostMomentsScreen(
             publicProfiles = publicProfiles,
+            initialMediaType = composerInitialMediaType,
+            initialPickedUris = composerInitialUris,
             onPublish = { topic, content, mediaType, uris, vis ->
                 if (onPublishMediaPost != null && (uris.isNotEmpty() || mediaType == "reel")) {
                     onPublishMediaPost(topic, content, mediaType, uris, vis)
@@ -202,7 +273,11 @@ fun SquareScreen(
                     onPublishPost(content, topic.ifBlank { null }, mediaType, vis)
                 }
             },
-            onBack = { showComposer = false }
+            onBack = {
+                showComposer = false
+                composerInitialMediaType = "text"
+                composerInitialUris = emptyList()
+            }
         )
         return
     }
@@ -268,6 +343,29 @@ fun SquareScreen(
                                     .background(Brush.horizontalGradient(listOf(accent, brand.gold)))
                             )
                         }
+                    }
+                }
+
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("moments_refresh_btn")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(brand.cardSurface)
+                            .border(1.dp, brand.cardBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Refresh Moments",
+                            tint = brand.inkPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
                     }
                 }
 
@@ -396,7 +494,7 @@ fun SquareScreen(
                     .padding(end = 16.dp, bottom = 18.dp),
                 contentAlignment = Alignment.BottomEnd
             ) {
-                // Top-left Pink Video FAB
+                // Top-left Pink Video FAB — opens video upload picker directly
                 AnimatedVisibility(
                     visible = fabExpanded,
                     enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
@@ -411,14 +509,16 @@ fun SquareScreen(
                             .size(52.dp)
                             .clickable {
                                 fabExpanded = false
-                                showComposer = true
+                                directVideoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                )
                             }
                             .testTag("moments_fab_video")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Outlined.Movie,
-                                contentDescription = "Post Video",
+                                contentDescription = "Upload Video",
                                 tint = Color.White,
                                 modifier = Modifier.size(24.dp)
                             )
@@ -426,7 +526,7 @@ fun SquareScreen(
                     }
                 }
 
-                // Mid-left Orange Gallery FAB
+                // Mid-left Orange Gallery FAB — opens picture upload picker directly
                 AnimatedVisibility(
                     visible = fabExpanded,
                     enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
@@ -441,14 +541,16 @@ fun SquareScreen(
                             .size(52.dp)
                             .clickable {
                                 fabExpanded = false
-                                showComposer = true
+                                directPhotoPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
                             }
                             .testTag("moments_fab_gallery")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Outlined.PhotoLibrary,
-                                contentDescription = "Post Photo",
+                                contentDescription = "Upload Photo",
                                 tint = Color.White,
                                 modifier = Modifier.size(23.dp)
                             )
@@ -456,7 +558,7 @@ fun SquareScreen(
                     }
                 }
 
-                // Bottom-left Indigo Camera FAB
+                // Bottom-left Indigo Camera FAB — opens device camera directly
                 AnimatedVisibility(
                     visible = fabExpanded,
                     enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
@@ -471,7 +573,15 @@ fun SquareScreen(
                             .size(52.dp)
                             .clickable {
                                 fabExpanded = false
-                                showComposer = true
+                                val granted = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (granted) {
+                                    launchDirectCamera()
+                                } else {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                }
                             }
                             .testTag("moments_fab_camera")
                     ) {

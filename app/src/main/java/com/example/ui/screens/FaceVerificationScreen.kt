@@ -184,7 +184,18 @@ fun FaceVerificationScreen(
 
     val context = LocalContext.current
     val currentStatus = FaceVerificationStatus.fromCode(profile?.faceVerificationStatus)
-    val isCurrentlyVerified = profile?.hasActiveBlueTick() == true
+    val hasVerifiedRecord = remember(myRequests) {
+        myRequests.any { it.status.equals("verified", ignoreCase = true) }
+    }
+    val isCurrentlyVerified = profile?.hasActiveBlueTick() == true ||
+        currentStatus == FaceVerificationStatus.VERIFIED ||
+        hasVerifiedRecord
+
+    val localVerifiedFaceFile = remember(profile?.userId, uiState) {
+        val uid = profile?.userId?.takeIf { it.isNotBlank() }
+        if (uid != null) java.io.File(context.filesDir, "verified_face_$uid.jpg").takeIf { it.exists() }
+        else null
+    }
 
     var step by remember { mutableStateOf(FaceVerifyStep.OVERVIEW) }
     var biometricConsentAccepted by remember { mutableStateOf(false) }
@@ -326,73 +337,195 @@ fun FaceVerificationScreen(
                         }
                     }
 
-                    // Identity Status Header Card
-                    item {
-                        IdentityStatusHeaderCard(
-                            profile = profile,
-                            currentStatus = currentStatus,
-                            isVerified = isCurrentlyVerified
-                        )
-                    }
-
-                    // Step Progress Indicator
-                    item {
-                        VerificationStepProgressBar(activeStep = activeStep)
-                    }
-
-                    when (activeStep) {
-                        FaceVerifyStep.OVERVIEW -> {
-                            item {
-                                OverviewConsentCard(
-                                    profile = profile,
-                                    isCurrentlyVerified = isCurrentlyVerified,
-                                    currentStatus = currentStatus,
-                                    consentAccepted = biometricConsentAccepted,
-                                    onConsentChanged = { biometricConsentAccepted = it },
-                                    replacementReason = replacementReason,
-                                    onReplacementReasonChanged = { replacementReason = it },
-                                    onStartFirstRegistration = {
-                                        isReplacementMode = false
-                                        liveNeutralBitmap = null
-                                        liveChallengeBitmap = null
-                                        scanStage = 0
-                                        cameraError = null
-                                        onResetUiState()
-                                        if (!hasCameraPermission) {
-                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    // When already verified and on OVERVIEW, display clean "Verified • Done" card with user's face photo + checkmark (no scanner!)
+                    if (isCurrentlyVerified && activeStep == FaceVerifyStep.OVERVIEW) {
+                        item {
+                            val verifiedPhotoModel: Any? = localVerifiedFaceFile
+                                ?: myRequests.firstOrNull { it.status.equals("verified", ignoreCase = true) }
+                                    ?.profilePhotoUrl?.takeIf { it.isNotBlank() }
+                                ?: profile?.avatarUri?.takeIf { it.isNotBlank() }
+                            Surface(
+                                shape = RoundedCornerShape(22.dp),
+                                color = Color(0xFF0E1D28),
+                                border = BorderStroke(1.3.dp, Color(0xFF22C55E).copy(alpha = 0.65f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("face_verified_done_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.BottomEnd) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(124.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF1E293B))
+                                                .border(3.dp, Color(0xFF22C55E), CircleShape),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (verifiedPhotoModel != null) {
+                                                coil.compose.AsyncImage(
+                                                    model = verifiedPhotoModel,
+                                                    contentDescription = "Verified Face Photo",
+                                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Default.FaceRetouchingNatural,
+                                                    contentDescription = "Verified Face",
+                                                    tint = Color(0xFF22C55E),
+                                                    modifier = Modifier.size(56.dp)
+                                                )
+                                            }
                                         }
-                                        step = FaceVerifyStep.LIVE_SCAN
-                                    },
-                                    onStartReplacementRequest = {
-                                        isReplacementMode = true
-                                        liveNeutralBitmap = null
-                                        liveChallengeBitmap = null
-                                        scanStage = 0
-                                        cameraError = null
-                                        onResetUiState()
-                                        if (!hasCameraPermission) {
-                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFF22C55E),
+                                            border = BorderStroke(2.5.dp, Color(0xFF0E1D28)),
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Default.CheckCircle,
+                                                    contentDescription = "Verified",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
-                                        step = FaceVerifyStep.LIVE_SCAN
                                     }
-                                )
-                            }
 
-                            if (myRequests.isNotEmpty()) {
-                                item {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xFF22C55E).copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, Color(0xFF22C55E).copy(alpha = 0.5f))
+                                    ) {
+                                        Text(
+                                            text = "VERIFIED • DONE",
+                                            color = Color(0xFF4ADE80),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Black,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                                        )
+                                    }
+
                                     Text(
-                                        text = "My Verification History",
+                                        text = "Face Verification Completed",
                                         color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(top = 4.dp)
+                                        fontSize = 19.sp,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
-                                }
-                                items(myRequests, key = { it.id.ifBlank { it.requestId } }) { req ->
-                                    UserVerificationRequestHistoryCard(request = req)
+                                    Text(
+                                        text = "Your real-person identity is verified and locked to ${profile?.displayName?.ifBlank { "your account" } ?: "your account"} (ID: ${profile?.lalaId ?: "—"}). No further scan is needed.",
+                                        color = Color(0xFFCBD5E1),
+                                        fontSize = 13.sp,
+                                        textAlign = TextAlign.Center,
+                                        lineHeight = 19.sp
+                                    )
+
+                                    Button(
+                                        onClick = onBack,
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("face_verified_done_back_btn")
+                                    ) {
+                                        Text("Done", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                                    }
                                 }
                             }
                         }
+
+                        if (myRequests.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Verification Record",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            items(myRequests, key = { it.id.ifBlank { it.requestId } }) { req ->
+                                UserVerificationRequestHistoryCard(request = req)
+                            }
+                        }
+                    } else {
+                        // Identity Status Header Card
+                        item {
+                            IdentityStatusHeaderCard(
+                                profile = profile,
+                                currentStatus = currentStatus,
+                                isVerified = isCurrentlyVerified
+                            )
+                        }
+
+                        // Step Progress Indicator
+                        item {
+                            VerificationStepProgressBar(activeStep = activeStep)
+                        }
+
+                        when (activeStep) {
+                            FaceVerifyStep.OVERVIEW -> {
+                                item {
+                                    OverviewConsentCard(
+                                        profile = profile,
+                                        isCurrentlyVerified = isCurrentlyVerified,
+                                        currentStatus = currentStatus,
+                                        consentAccepted = biometricConsentAccepted,
+                                        onConsentChanged = { biometricConsentAccepted = it },
+                                        replacementReason = replacementReason,
+                                        onReplacementReasonChanged = { replacementReason = it },
+                                        onStartFirstRegistration = {
+                                            isReplacementMode = false
+                                            liveNeutralBitmap = null
+                                            liveChallengeBitmap = null
+                                            scanStage = 0
+                                            cameraError = null
+                                            onResetUiState()
+                                            if (!hasCameraPermission) {
+                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                            step = FaceVerifyStep.LIVE_SCAN
+                                        },
+                                        onStartReplacementRequest = {
+                                            isReplacementMode = true
+                                            liveNeutralBitmap = null
+                                            liveChallengeBitmap = null
+                                            scanStage = 0
+                                            cameraError = null
+                                            onResetUiState()
+                                            if (!hasCameraPermission) {
+                                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                            }
+                                            step = FaceVerifyStep.LIVE_SCAN
+                                        }
+                                    )
+                                }
+
+                                if (myRequests.isNotEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "My Verification History",
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                    }
+                                    items(myRequests, key = { it.id.ifBlank { it.requestId } }) { req ->
+                                        UserVerificationRequestHistoryCard(request = req)
+                                    }
+                                }
+                            }
 
                         FaceVerifyStep.LIVE_SCAN -> {
                             item {
@@ -421,6 +554,12 @@ fun FaceVerificationScreen(
                                         val me = profile
                                         val neutralBmp = liveNeutralBitmap
                                         if (me != null && neutralBmp != null) {
+                                            runCatching {
+                                                val outFile = java.io.File(context.filesDir, "verified_face_${me.userId}.jpg")
+                                                java.io.FileOutputStream(outFile).use { fos ->
+                                                    neutralBmp.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+                                                }
+                                            }
                                             onSubmitVerification(
                                                 me,
                                                 null,
@@ -478,6 +617,7 @@ fun FaceVerificationScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             }

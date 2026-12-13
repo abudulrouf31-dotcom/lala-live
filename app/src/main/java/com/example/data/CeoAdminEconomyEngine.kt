@@ -452,9 +452,6 @@ object CeoAdminEconomyEngine {
         if (senderUid.isBlank() || receiverUid.isBlank()) {
             return Result.failure(IllegalArgumentException("Invalid gift sender or receiver."))
         }
-        if (senderUid == receiverUid) {
-            return Result.failure(IllegalArgumentException("Cannot send gifts to yourself."))
-        }
         if (coinsSpent <= 0L) {
             return Result.failure(IllegalArgumentException("Gift amount must be greater than 0."))
         }

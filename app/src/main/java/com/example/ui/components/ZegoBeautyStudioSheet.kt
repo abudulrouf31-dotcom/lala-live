@@ -11,7 +11,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.CenterFocusStrong
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.NightlightRound
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -193,7 +200,7 @@ fun ZegoBeautyStudioSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Add ZEGO_APP_ID and ZEGO_APP_SIGN (or ZEGO_TOKEN_SERVER_URL) in AI Studio Secrets to render real-time GPU beauty filters on camera. Your settings here are saved automatically.",
+                            text = "Add ZEGO_APP_ID in AI Studio Secrets and deploy Firebase Cloud Function generateZegoToken to render real-time GPU beauty filters on camera. Your settings here are saved automatically.",
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,
                             color = Color(0xFFFEF3C7)

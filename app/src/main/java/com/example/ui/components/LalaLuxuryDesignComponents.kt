@@ -733,26 +733,27 @@ fun LalaRoyalBottomNavBar(
 
     Surface(
         color = brand.navBarBg,
-        shadowElevation = if (brand.isDark) 0.dp else 8.dp,
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+        shadowElevation = if (brand.isDark) 6.dp else 12.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
                 .background(brand.navBarBg)
+                .border(
+                    width = 0.8.dp,
+                    color = brand.navBarBorder.copy(alpha = 0.85f),
+                    shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+                )
                 .navigationBarsPadding()
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(brand.navBarBorder)
-            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 6.dp),
+                    .height(56.dp)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { idx, tab ->
@@ -760,7 +761,7 @@ fun LalaRoyalBottomNavBar(
                     val interaction = remember { MutableInteractionSource() }
                     val pressed by interaction.collectIsPressedAsState()
                     val scale by animateFloatAsState(
-                        targetValue = if (pressed) 0.92f else 1f,
+                        targetValue = if (pressed) 0.90f else 1f,
                         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
                         label = "nav_scale_$idx"
                     )
@@ -785,8 +786,8 @@ fun LalaRoyalBottomNavBar(
                         Box(contentAlignment = Alignment.Center) {
                             Box(
                                 modifier = Modifier
-                                    .width(50.dp)
-                                    .height(30.dp)
+                                    .width(46.dp)
+                                    .height(26.dp)
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(if (selected) activePillBg else Color.Transparent),
                                 contentAlignment = Alignment.Center
@@ -795,39 +796,50 @@ fun LalaRoyalBottomNavBar(
                                     imageVector = if (selected) tab.activeIcon else tab.icon,
                                     contentDescription = tab.label,
                                     tint = if (selected) activeAccent else inactiveInk,
-                                    modifier = Modifier.size(if (selected) 23.dp else 22.dp)
+                                    modifier = Modifier.size(if (selected) 21.5.dp else 20.dp)
                                 )
                             }
                             if (tab.badgeCount > 0) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .offset(x = 2.dp, y = (-3).dp)
-                                        .defaultMinSize(minWidth = 18.dp, minHeight = 16.dp)
+                                        .offset(x = 3.dp, y = (-3).dp)
+                                        .defaultMinSize(minWidth = 17.dp, minHeight = 15.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(Color(0xFFEF4444))
                                         .border(1.5.dp, brand.navBarBg, RoundedCornerShape(999.dp))
-                                        .padding(horizontal = 4.5.dp),
+                                        .padding(horizontal = 4.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = if (tab.badgeCount > 99) "99+" else "${tab.badgeCount}",
                                         color = Color.White,
-                                        fontSize = 9.5.sp,
+                                        fontSize = 9.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         lineHeight = 10.sp
                                     )
                                 }
                             }
                         }
-                        Spacer(Modifier.height(3.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = tab.label,
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
                             color = if (selected) activeAccent else inactiveInk,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
                             maxLines = 1
                         )
+                        if (selected) {
+                            Spacer(Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(14.dp)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(activeAccent)
+                            )
+                        }
                     }
                 }
             }

@@ -572,24 +572,38 @@ class FruitRollerViewModel(application: Application) : AndroidViewModel(applicat
 
                         viewModelScope.launch {
                             val roundToSettle = _uiState.value.activeRoundResult ?: effectiveRound
-                            repository.settleUserRoundAtomic(
-                                profile = profile,
-                                round = roundToSettle,
-                                userRoundBets = myRoundBets,
-                                config = state.config
-                            ).onSuccess { confirmed ->
-                                val newBal = confirmed.walletBalanceAfter
-                                _uiState.update { st ->
-                                    st.copy(
-                                        liveWalletCoins = if (!roundToSettle.stagingTestMode && newBal != null) newBal else st.liveWalletCoins,
-                                        stagingTestBalance = if (roundToSettle.stagingTestMode && newBal != null) newBal else st.stagingTestBalance,
-                                        lastSettlement = if (window.roundId == observedRoundId) confirmed else st.lastSettlement,
-                                        showWinOverlay = if (window.roundId == observedRoundId) true else st.showWinOverlay
-                                    )
+                            var attempt = 0
+                            var settled = false
+                            var lastErr: Throwable? = null
+                            while (attempt < 3 && !settled) {
+                                attempt++
+                                val res = repository.settleUserRoundAtomic(
+                                    profile = profile,
+                                    round = roundToSettle,
+                                    userRoundBets = myRoundBets,
+                                    config = state.config
+                                )
+                                res.onSuccess { confirmed ->
+                                    settled = true
+                                    val newBal = confirmed.walletBalanceAfter
+                                    _uiState.update { st ->
+                                        st.copy(
+                                            liveWalletCoins = if (!roundToSettle.stagingTestMode && newBal != null) newBal else st.liveWalletCoins,
+                                            stagingTestBalance = if (roundToSettle.stagingTestMode && newBal != null) newBal else st.stagingTestBalance,
+                                            lastSettlement = if (window.roundId == observedRoundId) confirmed else st.lastSettlement,
+                                            showWinOverlay = if (window.roundId == observedRoundId) true else st.showWinOverlay,
+                                            errorBanner = null
+                                        )
+                                    }
+                                }.onFailure { err ->
+                                    lastErr = err
+                                    if (attempt < 3) delay(1_200L * attempt)
                                 }
-                            }.onFailure { err ->
+                            }
+                            if (!settled && lastErr != null) {
+                                settledRoundIds.remove(window.roundId)
                                 _uiState.update {
-                                    it.copy(errorBanner = "Settlement sync retry: ${err.message.orEmpty().take(70)}")
+                                    it.copy(errorBanner = "Settlement sync retrying: ${lastErr?.message.orEmpty().take(70)}")
                                 }
                             }
                         }
@@ -902,6 +916,7 @@ class FruitRollerViewModel(application: Application) : AndroidViewModel(applicat
             var failedMsg: String? = null
             for ((fruitId, amt) in betsByFruit) {
                 val slot = state.config.fruits.firstOrNull { it.id == fruitId } ?: continue
+                val existingBeforeThisBet = _uiState.value.userBetsByFruit[fruitId] ?: 0L
                 pendingOptimisticByFruit[fruitId] = (pendingOptimisticByFruit[fruitId] ?: 0L) + amt
                 recomputeMergedRoundBets()
                 val res = repository.placeBetAtomic(
@@ -910,7 +925,7 @@ class FruitRollerViewModel(application: Application) : AndroidViewModel(applicat
                     window = window,
                     slot = slot,
                     amount = amt,
-                    existingUserBetOnFruitThisRound = _uiState.value.userBetsByFruit[fruitId] ?: 0L,
+                    existingUserBetOnFruitThisRound = existingBeforeThisBet,
                     existingUserDailyBetTotal = runningDaily
                 )
                 if (window.roundId == observedRoundId) {

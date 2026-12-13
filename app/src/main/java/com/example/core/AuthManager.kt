@@ -66,6 +66,25 @@ object AuthManager {
         throw lastError ?: IllegalStateException("Google Sign-In failed due to network error.")
     }
 
+    private const val PREFS_AUTH = "lala_auth_prefs"
+    private const val KEY_EXPLICIT_SIGNED_OUT = "user_signed_out_explicitly"
+
+    fun markExplicitSignOut(context: Context, signedOut: Boolean) {
+        runCatching {
+            context.getSharedPreferences(PREFS_AUTH, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_EXPLICIT_SIGNED_OUT, signedOut)
+                .apply()
+        }
+    }
+
+    fun isExplicitlySignedOut(context: Context): Boolean {
+        return runCatching {
+            context.getSharedPreferences(PREFS_AUTH, Context.MODE_PRIVATE)
+                .getBoolean(KEY_EXPLICIT_SIGNED_OUT, false)
+        }.getOrDefault(false)
+    }
+
     fun attemptAutoSignIn(
         context: Context,
         credentialManager: CredentialManager?,
@@ -73,6 +92,10 @@ object AuthManager {
         onUnauthenticated: () -> Unit,
         scope: CoroutineScope
     ) {
+        if (isExplicitlySignedOut(context)) {
+            onUnauthenticated()
+            return
+        }
         if (runCatching { Firebase.auth.currentUser }.getOrNull() != null) {
             onAuthSuccess()
             return
@@ -168,10 +191,17 @@ object AuthManager {
 
         scope.launch {
             try {
+                // Ensure any cached credential selection is flushed so the user can choose any Gmail account
+                if (isExplicitlySignedOut(context)) {
+                    kotlinx.coroutines.withTimeoutOrNull(900L) {
+                        runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+                    }
+                }
                 val cred = credentialManager.getCredential(activity, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     signInWithGoogleTokenResilient(token)
+                    markExplicitSignOut(context, false)
                     onAuthSuccess()
                 } else {
                     onAuthError("Unexpected credential type received.")
@@ -427,17 +457,24 @@ object AuthManager {
     fun signOut(
         credentialManager: CredentialManager?,
         scope: CoroutineScope,
+        context: Context? = null,
         onSignOutComplete: () -> Unit = {}
     ) {
+        if (context != null) {
+            markExplicitSignOut(context, true)
+        }
+        // Immediately sign out Firebase Auth synchronously so UI never stays stuck logged in
+        runCatching { Firebase.auth.signOut() }
+        onSignOutComplete()
+        // Clear CredentialManager state with a bounded timeout in the background so next sign-in opens Gmail chooser
         scope.launch {
             withContext(NonCancellable) {
-                try {
-                    credentialManager?.clearCredentialState(ClearCredentialStateRequest())
-                } catch (e: Throwable) {
-                    Log.w(TAG, "Failed to clear credential state: ${e.message}")
-                } finally {
-                    runCatching { Firebase.auth.signOut() }
-                    onSignOutComplete()
+                kotlinx.coroutines.withTimeoutOrNull(2_000L) {
+                    try {
+                        credentialManager?.clearCredentialState(ClearCredentialStateRequest())
+                    } catch (e: Throwable) {
+                        Log.w(TAG, "Failed to clear credential state: ${e.message}")
+                    }
                 }
             }
         }

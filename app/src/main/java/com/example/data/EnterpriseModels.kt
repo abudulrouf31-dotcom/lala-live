@@ -328,6 +328,17 @@ data class AppSettings(
     val separateRewardWallet: Boolean = true,
     val allowMultiAgency: Boolean = false,
     val callsEnabled: Boolean = true,
+    val audioCallsEnabled: Boolean = true,
+    val videoCallsEnabled: Boolean = true,
+    val audioCallCoinsPerMin: Int = 50,
+    val videoCallCoinsPerMin: Int = 100,
+    val callBillingMode: String = "per_minute", // "per_minute" or "per_call"
+    val callReceiverRewardPercent: Int = 50, // 0..90% diamonds/points awarded to receiver
+    val callMinWealthLevel: Int = 0, // Security: minimum wealth level required to place calls (0 = all)
+    val callMutualFriendsOnly: Boolean = false, // Security: restrict calling to mutual friends only
+    val callMaxDurationMinutes: Int = 60, // Security: safety cutoff cap in minutes
+    val pkDefaultDurationSeconds: Int = 300, // Server-authoritative PK default battle duration (60..1800s)
+    val pkGiftScoreMultiplier: Double = 1.0, // Server-authoritative PK gift-to-score multiplier (0.1..10.0x)
     val partyRoomsEnabled: Boolean = true,
     val requireFaceVerificationForLive: Boolean = true,
     val requireProfileAndCoverForLive: Boolean = false,

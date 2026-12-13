@@ -1087,17 +1087,23 @@ object VipEngine {
     const val MIN_VIP_TIER = 1
     const val MAX_VIP_TIER = 10
 
+    fun frameIdForTier(tier: Int): String = "vip_frame_${tier.coerceIn(MIN_VIP_TIER, MAX_VIP_TIER)}"
+    fun entryEffectIdForTier(tier: Int): String = "vip_entry_${tier.coerceIn(MIN_VIP_TIER, MAX_VIP_TIER)}"
+
+    fun supportsStealthEntry(vipTier: Int): Boolean = vipTier >= 9
+    fun hasAntiKickImmunity(vipTier: Int): Boolean = vipTier >= 10
+
     fun defaultTiers(): List<VipTierConfig> = listOf(
-        VipTierConfig(1, "VIP 1 • Star", 1_200, 30, "Star VIP", 0xFFCD7F32, listOf("VIP 1 profile crest", "Highlighted room join notice", "Priority support queue")),
-        VipTierConfig(2, "VIP 2 • Silver", 2_500, 30, "Silver VIP", 0xFF94A3B8, listOf("All VIP 1 perks", "Exclusive Silver chat frame", "5% Store privilege discount")),
-        VipTierConfig(3, "VIP 3 • Gold", 5_000, 30, "Gold VIP", 0xFFF59E0B, listOf("All VIP 2 perks", "Golden room entrance ribbon", "Visitor stealth mode")),
-        VipTierConfig(4, "VIP 4 • Platinum", 9_000, 30, "Platinum VIP", 0xFFE2E8F0, listOf("All VIP 3 perks", "Priority seat request badge", "10% Store privilege discount")),
-        VipTierConfig(5, "VIP 5 • Emerald", 15_000, 30, "Emerald VIP", 0xFF10B981, listOf("All VIP 4 perks", "Emerald entrance animation", "Custom room chat bubble")),
-        VipTierConfig(6, "VIP 6 • Sapphire", 25_000, 30, "Sapphire VIP", 0xFF3B82F6, listOf("All VIP 5 perks", "Global room megaphone x3/day", "Anti-mute protection in public chat")),
-        VipTierConfig(7, "VIP 7 • Ruby", 40_000, 30, "Ruby VIP", 0xFFE11D48, listOf("All VIP 6 perks", "Ruby royal entrance ride", "Dedicated VIP host concierge")),
-        VipTierConfig(8, "VIP 8 • Diamond", 65_000, 30, "Diamond VIP", 0xFF06B6D4, listOf("All VIP 7 perks", "Diamond halo avatar frame", "Rare ID reservation access")),
-        VipTierConfig(9, "VIP 9 • Imperial", 100_000, 30, "Imperial VIP", 0xFF8B5CF6, listOf("All VIP 8 perks", "Imperial Dragon stage entrance", "24/7 Executive VIP desk")),
-        VipTierConfig(10, "VIP 10 • Sovereign", 180_000, 30, "Sovereign VIP", 0xFFFFD700, listOf("All VIP 9 perks", "Sovereign Crown global spotlight", "Custom animated profile theme"))
+        VipTierConfig(1, "VIP 1", 1_200, 30, "VIP 1", 0xFFCD7F32, listOf("VIP 1 Star Crest Frame (Auto-Equipped)", "VIP 1 Starlight Room Arrival Banner", "Priority Customer Support")),
+        VipTierConfig(2, "VIP 2", 2_500, 30, "VIP 2", 0xFF94A3B8, listOf("VIP 2 Silver Halo Frame (Auto-Equipped)", "VIP 2 Silver Mist Room Entry", "5% Store Privilege Discount")),
+        VipTierConfig(3, "VIP 3", 5_000, 30, "VIP 3", 0xFFF59E0B, listOf("VIP 3 Animated Golden Aureole Frame", "VIP 3 Golden Ribbon Entrance", "Highlighted Room Chat Name")),
+        VipTierConfig(4, "VIP 4", 9_000, 30, "VIP 4", 0xFF38BDF8, listOf("VIP 4 Platinum Crown Frame", "VIP 4 Platinum Wave Arrival", "Priority Party Seat Request • 10% Store Off")),
+        VipTierConfig(5, "VIP 5", 15_000, 30, "VIP 5", 0xFF10B981, listOf("VIP 5 Emerald Gemstone Frame", "VIP 5 Emerald Aurora Entrance", "Custom Luxury Room Chat Bubble")),
+        VipTierConfig(6, "VIP 6", 25_000, 30, "VIP 6", 0xFF3B82F6, listOf("VIP 6 Royal Sapphire Frame", "VIP 6 Sapphire Comet Arrival", "Anti-Mute Shield in Public Chat • Megaphone x3/day")),
+        VipTierConfig(7, "VIP 7", 40_000, 30, "VIP 7", 0xFFE11D48, listOf("VIP 7 Ruby Monarch Frame", "VIP 7 Ruby Supercar Stage Arrival", "Dedicated VIP Host Concierge")),
+        VipTierConfig(8, "VIP 8", 65_000, 30, "VIP 8", 0xFF06B6D4, listOf("VIP 8 Diamond Prism Frame", "VIP 8 Diamond Phoenix Arrival", "Rare Numeric ID Reservation Access")),
+        VipTierConfig(9, "VIP 9", 100_000, 30, "VIP 9", 0xFF8B5CF6, listOf("VIP 9 Imperial Dragon Frame & Full Arrival", "Stealth / Hidden Room Entry (Invisible Mode)", "24/7 Executive VIP Desk")),
+        VipTierConfig(10, "VIP 10", 180_000, 30, "VIP 10", 0xFFFFD700, listOf("VIP 10 Sovereign Emperor Frame & Crown Arrival", "Anti-Kick Immunity (Cannot be kicked from rooms)", "Stealth / Hidden Room Entry + Sovereign Spotlight"))
     )
 
     fun isActive(membership: VipMembership?, nowMillis: Long): Boolean {

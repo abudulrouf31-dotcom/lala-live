@@ -346,28 +346,71 @@ object RankingAlgorithmEngine {
             }
 
             RankingCategory.COUNTRY -> {
-                validGiftTxs
-                    .groupBy { tx ->
-                        val hostProf = profileMap[tx.receiverUid]
-                        CountryCatalog.findByCodeOrName(
-                            hostProf?.countryCode?.ifBlank { hostProf.countryName.orEmpty() }
-                        )?.isoCode ?: "GLOBAL"
+                val byCountry = validGiftTxs.groupBy { tx ->
+                    val hostProf = profileMap[tx.receiverUid]
+                    val senderProf = profileMap[tx.senderUid]
+                    val rawCountry = hostProf?.countryCode?.ifBlank { hostProf.countryName.orEmpty() }
+                        ?.ifBlank { senderProf?.countryCode?.ifBlank { senderProf.countryName.orEmpty() }.orEmpty() }
+                    CountryCatalog.findByCodeOrName(rawCountry)?.isoCode ?: "GLOBAL"
+                }
+
+                val fromTxs = byCountry.mapNotNull { (iso, txs) ->
+                    if (!CountryCatalog.matchesFilter(iso, selectedCountry)) return@mapNotNull null
+                    val info = CountryCatalog.findByCodeOrName(iso)
+                    val totalCoins = txs.sumOf { it.coinsSpent.toLong() }
+                    val totalDiamonds = txs.sumOf {
+                        if (it.receiverRewardPoints > 0) it.receiverRewardPoints.toLong()
+                        else (it.coinsSpent.toLong() * 70L) / 100L
                     }
-                    .mapNotNull { (iso, txs) ->
-                        if (!CountryCatalog.matchesFilter(iso, selectedCountry)) return@mapNotNull null
-                        val info = CountryCatalog.findByCodeOrName(iso)
-                        RankedEntry(
-                            uid = "country_$iso",
-                            name = info?.name ?: "Global",
-                            lalaId = iso,
-                            countryCodeOrName = iso,
-                            score = txs.sumOf { it.coinsSpent.toLong() },
-                            subtitle = "${txs.size} room gifts in $periodTab",
-                            scoreUnit = "Coins"
-                        )
+                    val activeHosts = txs.mapNotNull { it.receiverUid.takeIf(String::isNotBlank) }.distinct().size
+                    val topReceiver = txs.groupBy { it.receiverName.ifBlank { profileMap[it.receiverUid]?.displayName.orEmpty() } }
+                        .filterKeys { it.isNotBlank() }
+                        .maxByOrNull { (_, list) -> list.sumOf { it.coinsSpent.toLong() } }
+                        ?.key
+                    val detailParts = buildList {
+                        add("${txs.size} gifts")
+                        add("${formatCompact(totalDiamonds)} Gems")
+                        if (activeHosts > 0) add("$activeHosts hosts")
+                        if (!topReceiver.isNullOrBlank()) add("Top: $topReceiver")
                     }
-                    .distinctBy { it.uid }
-                    .sortedByDescending { it.score }
+                    RankedEntry(
+                        uid = "country_$iso",
+                        name = "${info?.flag ?: "🌍"} ${info?.name ?: "Global"}",
+                        lalaId = iso,
+                        countryCodeOrName = iso,
+                        score = totalCoins,
+                        subtitle = detailParts.joinToString(" • "),
+                        scoreUnit = "Coins"
+                    )
+                }
+
+                val resolved = if (fromTxs.isNotEmpty()) fromTxs else {
+                    publicProfiles
+                        .filter { it.totalGiftedCoins > 0L || it.rewardPointsTotal > 0L }
+                        .groupBy { p ->
+                            CountryCatalog.findByCodeOrName(p.countryCode.ifBlank { p.countryName.orEmpty() })?.isoCode ?: "GLOBAL"
+                        }
+                        .mapNotNull { (iso, members) ->
+                            if (!CountryCatalog.matchesFilter(iso, selectedCountry)) return@mapNotNull null
+                            val info = CountryCatalog.findByCodeOrName(iso)
+                            val totalCoins = members.sumOf { it.totalGiftedCoins.coerceAtLeast(0L) }
+                            val totalDiamonds = members.sumOf { it.rewardPointsTotal.toLong().coerceAtLeast(0L) }
+                            val score = maxOf(totalCoins, totalDiamonds)
+                            if (score <= 0L) return@mapNotNull null
+                            val topCreator = members.maxByOrNull { it.totalGiftedCoins + it.rewardPointsTotal }?.displayName.orEmpty()
+                            RankedEntry(
+                                uid = "country_$iso",
+                                name = "${info?.flag ?: "🌍"} ${info?.name ?: "Global"}",
+                                lalaId = iso,
+                                countryCodeOrName = iso,
+                                score = score,
+                                subtitle = "${members.size} contributors • ${formatCompact(totalDiamonds)} Gems" +
+                                    if (topCreator.isNotBlank()) " • Top: $topCreator" else "",
+                                scoreUnit = if (totalCoins > 0L) "Coins" else "Gems"
+                            )
+                        }
+                }
+                resolved.distinctBy { it.uid }.sortedByDescending { it.score }
             }
         }
     }

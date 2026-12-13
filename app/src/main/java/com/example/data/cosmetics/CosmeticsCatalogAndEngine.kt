@@ -210,7 +210,18 @@ object CosmeticsCatalogAndEngine {
             glowHex = 0xFFFDE047,
             animated = true,
             description = "Exclusive international festival gala avatar frame."
-        )
+        ),
+        // Dedicated VIP 1–10 Exclusive Frames (auto-unlocked & equipped upon activating VIP tier)
+        ProfileFrameDefinition("vip_frame_1", "VIP 1 Star Crest Frame", FrameCategory.VIP, "R", 0, 30, 0xFF92400E, 0xFFD97706, 0xFFFDE68A, false, 1, 1, "Clean bronze-amber VIP 1 signature ring."),
+        ProfileFrameDefinition("vip_frame_2", "VIP 2 Silver Halo Frame", FrameCategory.VIP, "R", 0, 30, 0xFF475569, 0xFFCBD5E1, 0xFFF8FAFC, false, 2, 1, "Polished silver-chrome VIP 2 profile halo."),
+        ProfileFrameDefinition("vip_frame_3", "VIP 3 Golden Aureole", FrameCategory.VIP, "SR", 0, 30, 0xFFB45309, 0xFFF59E0B, 0xFFFEF08A, true, 3, 1, "Radiant animated gold VIP 3 avatar frame."),
+        ProfileFrameDefinition("vip_frame_4", "VIP 4 Platinum Crown", FrameCategory.VIP, "SR", 0, 30, 0xFF0369A1, 0xFF38BDF8, 0xFFE0F2FE, true, 4, 1, "Luminous platinum-azure VIP 4 avatar ring."),
+        ProfileFrameDefinition("vip_frame_5", "VIP 5 Emerald Crest", FrameCategory.VIP, "SR", 0, 30, 0xFF047857, 0xFF10B981, 0xFFA7F3D0, true, 5, 1, "Animated emerald gemstone VIP 5 halo."),
+        ProfileFrameDefinition("vip_frame_6", "VIP 6 Sapphire Royal", FrameCategory.VIP, "SSR", 0, 30, 0xFF1D4ED8, 0xFF60A5FA, 0xFFDBEAFE, true, 6, 1, "Royal sapphire orbiting VIP 6 frame."),
+        ProfileFrameDefinition("vip_frame_7", "VIP 7 Ruby Monarch", FrameCategory.VIP, "SSR", 0, 30, 0xFFBE123C, 0xFFFB7185, 0xFFFDE047, true, 7, 1, "Crimson ruby-gold VIP 7 royal frame."),
+        ProfileFrameDefinition("vip_frame_8", "VIP 8 Diamond Prism", FrameCategory.VIP, "SSR", 0, 30, 0xFF0E7490, 0xFF22D3EE, 0xFFE0F2FE, true, 8, 1, "Prismatic diamond brilliance VIP 8 halo."),
+        ProfileFrameDefinition("vip_frame_9", "VIP 9 Imperial Dragon", FrameCategory.VIP, "LEGENDARY", 0, 30, 0xFF6D28D9, 0xFFC084FC, 0xFFFFD700, true, 9, 1, "Imperial amethyst-gold dragon VIP 9 frame."),
+        ProfileFrameDefinition("vip_frame_10", "VIP 10 Sovereign Emperor", FrameCategory.VIP, "LEGENDARY", 0, 30, 0xFF78350F, 0xFFFFD700, 0xFFFFF7AE, true, 10, 1, "Supreme gold-obsidian VIP 10 Sovereign Crown frame.")
     )
 
     val entryEffects: List<EntryEffectDefinition> = listOf(
@@ -293,7 +304,18 @@ object CosmeticsCatalogAndEngine {
             accentHex = 0xFFFFD700,
             particleStyle = "crown",
             description = "Permanent legendary black-and-gold imperial entrance synchronized for everyone."
-        )
+        ),
+        // Dedicated VIP 1–10 Progressive Entry Effects (light VIP 1-2 -> heavy royal VIP 8-10)
+        EntryEffectDefinition("vip_entry_1", "VIP 1 Starlight Banner", EntryEffectCategory.VIP, "R", 0, 30, 0xFF451A03, 0xFFB45309, 0xFFFDE68A, "sparkle", 1, "Clean bronze starlight arrival banner for VIP 1."),
+        EntryEffectDefinition("vip_entry_2", "VIP 2 Silver Trail", EntryEffectCategory.VIP, "R", 0, 30, 0xFF1E293B, 0xFF64748B, 0xFFE2E8F0, "sparkle", 2, "Sleek silver mist arrival banner for VIP 2."),
+        EntryEffectDefinition("vip_entry_3", "VIP 3 Golden Ribbon", EntryEffectCategory.VIP, "SR", 0, 30, 0xFF451A03, 0xFFD97706, 0xFFFDE047, "trails", 3, "Shimmering golden ribbon entrance for VIP 3."),
+        EntryEffectDefinition("vip_entry_4", "VIP 4 Platinum Wave", EntryEffectCategory.VIP, "SR", 0, 30, 0xFF0C4A6E, 0xFF0284C7, 0xFFBAE6FD, "rings", 4, "Radiant platinum wave arrival for VIP 4."),
+        EntryEffectDefinition("vip_entry_5", "VIP 5 Emerald Aurora", EntryEffectCategory.VIP, "SR", 0, 30, 0xFF064E3B, 0xFF059669, 0xFFA7F3D0, "rings", 5, "Emerald energy ring arrival for VIP 5."),
+        EntryEffectDefinition("vip_entry_6", "VIP 6 Sapphire Comet", EntryEffectCategory.ROYAL, "SSR", 0, 30, 0xFF1E3A8A, 0xFF2563EB, 0xFFBFDBFE, "trails", 6, "High-speed sapphire comet entrance for VIP 6."),
+        EntryEffectDefinition("vip_entry_7", "VIP 7 Ruby Supercar", EntryEffectCategory.SUPER_VIP, "SSR", 0, 30, 0xFF4C0519, 0xFFE11D48, 0xFFFDE047, "phoenix", 7, "Royal ruby supercar stage arrival for VIP 7."),
+        EntryEffectDefinition("vip_entry_8", "VIP 8 Diamond Phoenix", EntryEffectCategory.DIAMOND, "SSR", 0, 30, 0xFF083344, 0xFF06B6D4, 0xFFE0F2FE, "crystal", 8, "Crystalline diamond phoenix entrance for VIP 8."),
+        EntryEffectDefinition("vip_entry_9", "VIP 9 Imperial Dragon", EntryEffectCategory.LEGENDARY, "LEGENDARY", 0, 30, 0xFF2E1065, 0xFF7C3AED, 0xFFFFD700, "phoenix", 9, "Grand Imperial Dragon arrival + Stealth Mode for VIP 9."),
+        EntryEffectDefinition("vip_entry_10", "VIP 10 Sovereign Emperor", EntryEffectCategory.LEGENDARY, "LEGENDARY", 0, 30, 0xFF140D05, 0xFFB45309, 0xFFFFD700, "crown", 10, "Full-stage Sovereign Gold Crown arrival + Stealth & Anti-Kick for VIP 10.")
     )
 
     fun frameById(id: String?): ProfileFrameDefinition? {

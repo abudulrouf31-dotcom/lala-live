@@ -1332,22 +1332,24 @@ test("Party & Video Live Rooms: Cover Photo, PK Split Battle, Stickers, Mic Sett
     })
   );
 
-  // Host starts PK battle with opponent & updates mic settings / seatCount
+  // Host updates mic settings / seatCount; direct client PK state/score mutation is strictly blocked (server-authoritative)
   await assertSucceeds(
     aliceDb.collection("liveRooms").doc("party_16").update({
-      pkActive: true,
-      pkOpponentUid: BOB_UID,
-      pkOpponentName: "Bob Rival",
-      pkScoreHost: 120,
-      pkScoreOpponent: 80,
-      pkDurationSeconds: 240,
       micRequestScope: "fans",
       seatCount: 9,
       updatedAt: pastDate(2000),
     })
   );
+  await assertFails(
+    aliceDb.collection("liveRooms").doc("party_16").update({
+      pkActive: true,
+      pkScoreHost: 120,
+      pkScoreOpponent: 80,
+      updatedAt: pastDate(1900),
+    })
+  );
 
-  // Viewer Bob sends sticker & dice messages and boosts PK score + wishProgress
+  // Viewer Bob sends sticker & dice messages and updates wishProgress (cannot tamper with pkScoreHost)
   await assertSucceeds(
     bobDb.collection("liveRooms").doc("party_16").collection("messages").doc("msg_sticker_1").set({
       roomId: "party_16",
@@ -1374,9 +1376,14 @@ test("Party & Video Live Rooms: Cover Photo, PK Split Battle, Stickers, Mic Sett
   );
   await assertSucceeds(
     bobDb.collection("liveRooms").doc("party_16").update({
-      pkScoreHost: 220,
       wishProgress: 10,
       updatedAt: pastDate(1200),
+    })
+  );
+  await assertFails(
+    bobDb.collection("liveRooms").doc("party_16").update({
+      pkScoreHost: 220,
+      updatedAt: pastDate(1150),
     })
   );
 
@@ -7054,10 +7061,350 @@ test("Project 7 Owner Financial Security: 6-Role Auth Matrix, Freeze Blocks on G
   await assertFails(OWNER_DB.collection("financialRecoveryRecords").doc("rec_sec_001").delete());
 });
 
+test("Server-Authoritative PK Battle Security Rules: zero client score/winner/timer/queue/invite/user-lock tampering", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email: "bob@example.com", email_verified: true }).firestore();
+  const carolUid = "carol_viewer_uid";
+  const carolDb = testEnv.authenticatedContext(carolUid, { email: "carol@example.com", email_verified: true }).firestore();
+  const ceoDb = testEnv.authenticatedContext(CEO_UID, { email: CEO_EMAIL, email_verified: true }).firestore();
+  const now = pastDate(5000);
 
+  // Seed server-written PK documents using Admin bypass (simulating Cloud Functions)
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      lalaId: "100101",
+      displayName: "Host Alice",
+      countryCode: "PK",
+      role: "user",
+      isInPk: true,
+      activePkId: "pk_battle_001",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await adminDb.collection("liveRooms").doc("room_pk_a").set({
+      hostUid: ALICE_UID,
+      hostName: "Host Alice",
+      hostLalaId: "100101",
+      hostCountry: "Pakistan",
+      title: "Alice Live PK",
+      category: "Chat",
+      language: "English",
+      roomType: "video",
+      seatCount: 0,
+      privateRoom: false,
+      status: "live",
+      pkActive: true,
+      pkBattleId: "pk_battle_001",
+      pkScoreHost: 100,
+      pkScoreOpponent: 50,
+      viewerCount: 12,
+      pointsEarned: 0,
+      durationSeconds: 60,
+      newFollowers: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await adminDb.collection("pk_match_queue").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      liveRoomId: "room_pk_a",
+      streamId: "lala_room_pk_a_host_alice_uid",
+      status: "searching",
+      joinedAtMillis: Date.now() - 2000,
+    });
+    await adminDb.collection("pk_invitations").doc("pinv_001").set({
+      invitationId: "pinv_001",
+      senderId: ALICE_UID,
+      receiverId: BOB_UID,
+      senderRoomId: "room_pk_a",
+      receiverRoomId: "room_pk_b",
+      status: "pending",
+      durationSeconds: 300,
+    });
+    await adminDb.collection("pk_battles").doc("pk_battle_001").set({
+      battleId: "pk_battle_001",
+      hostAId: ALICE_UID,
+      hostBId: BOB_UID,
+      roomAId: "room_pk_a",
+      roomBId: "room_pk_b",
+      streamAId: "lala_room_pk_a_host_alice_uid",
+      streamBId: "lala_room_pk_b_host_bob_uid",
+      status: "active",
+      scoreA: 100,
+      scoreB: 50,
+      durationSeconds: 300,
+      winnerId: null,
+    });
+    await adminDb.collection("pk_battles").doc("pk_battle_001").collection("processedGifts").doc("gtx_1").set({
+      txId: "gtx_1",
+      delta: 100,
+    });
+  });
 
+  // 1. Clients CANNOT create, update, or delete pk_battles (no score/winner/timer forgery!)
+  await assertFails(aliceDb.collection("pk_battles").doc("pk_battle_001").update({ scoreA: 999999 }));
+  await assertFails(bobDb.collection("pk_battles").doc("pk_battle_001").update({ winnerId: BOB_UID, status: "ended" }));
+  await assertFails(carolDb.collection("pk_battles").doc("pk_fake").set({ status: "active", scoreA: 5000 }));
+  await assertFails(ceoDb.collection("pk_battles").doc("pk_battle_001").update({ scoreA: 500 }));
+  // Signed-in hosts & viewers CAN read pk_battles; unauthenticated CANNOT
+  await assertSucceeds(aliceDb.collection("pk_battles").doc("pk_battle_001").get());
+  await assertSucceeds(carolDb.collection("pk_battles").doc("pk_battle_001").get());
+  await assertFails(unauthDb.collection("pk_battles").doc("pk_battle_001").get());
+  // Internal processedGifts idempotency lock is completely hidden from clients
+  await assertFails(aliceDb.collection("pk_battles").doc("pk_battle_001").collection("processedGifts").doc("gtx_1").get());
+  await assertFails(aliceDb.collection("pk_battles").doc("pk_battle_001").collection("processedGifts").doc("gtx_2").set({ delta: 500 }));
 
+  // 2. pk_match_queue: strictly server-only writes; owner & CEO can read; other users denied
+  await assertSucceeds(aliceDb.collection("pk_match_queue").doc(ALICE_UID).get());
+  await assertSucceeds(ceoDb.collection("pk_match_queue").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("pk_match_queue").doc(ALICE_UID).get());
+  await assertFails(aliceDb.collection("pk_match_queue").doc(ALICE_UID).set({ userId: ALICE_UID, status: "searching" }));
+  await assertFails(aliceDb.collection("pk_match_queue").doc(ALICE_UID).delete());
 
+  // 3. pk_invitations: strictly server-only writes; sender, receiver, CEO can read; unrelated Carol denied
+  await assertSucceeds(aliceDb.collection("pk_invitations").doc("pinv_001").get());
+  await assertSucceeds(bobDb.collection("pk_invitations").doc("pinv_001").get());
+  await assertFails(carolDb.collection("pk_invitations").doc("pinv_001").get());
+  await assertFails(aliceDb.collection("pk_invitations").doc("pinv_001").update({ status: "accepted" }));
+  await assertFails(bobDb.collection("pk_invitations").doc("pinv_forged").set({ senderId: BOB_UID, receiverId: ALICE_UID, status: "pending" }));
 
+  // 4. Users CANNOT spoof their own (or another user's) activePkId / isInPk lock fields
+  await assertFails(aliceDb.collection("users").doc(ALICE_UID).update({ isInPk: false, activePkId: null, updatedAt: pastDate(1000) }));
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).update({ isInPk: false, updatedAt: pastDate(1000) }));
 
+  // 5. Neither host nor viewer can create a room with pre-forged pkActive=true or mutate PK scores on liveRooms
+  await assertFails(
+    bobDb.collection("liveRooms").doc("room_pk_forged").set({
+      hostUid: BOB_UID,
+      hostName: "Bob",
+      hostLalaId: "100102",
+      hostCountry: "PK",
+      title: "Forged PK",
+      category: "Chat",
+      language: "English",
+      roomType: "video",
+      seatCount: 0,
+      privateRoom: false,
+      status: "live",
+      pkActive: true,
+      pkScoreHost: 9999,
+      viewerCount: 1,
+      pointsEarned: 0,
+      durationSeconds: 0,
+      newFollowers: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(aliceDb.collection("liveRooms").doc("room_pk_a").update({ pkScoreHost: 5000, updatedAt: pastDate(1000) }));
+  await assertFails(carolDb.collection("liveRooms").doc("room_pk_a").update({ pkScoreOpponent: 5000, updatedAt: pastDate(1000) }));
+
+  // 6. CEO CAN save valid PK global config (pkDefaultDurationSeconds & pkGiftScoreMultiplier) and invalid bounds are rejected
+  await assertSucceeds(
+    ceoDb.collection("appSettings").doc("global").set({
+      appName: "Lala Live",
+      maintenanceMode: false,
+      minWithdrawalPoints: 10000,
+      pkDefaultDurationSeconds: 300,
+      pkGiftScoreMultiplier: 1.5,
+      updatedByUid: CEO_UID,
+      updatedAt: pastDate(900),
+    })
+  );
+  await assertFails(
+    ceoDb.collection("appSettings").doc("global").update({
+      pkDefaultDurationSeconds: 10, // below 60s minimum
+      updatedByUid: CEO_UID,
+      updatedAt: pastDate(800),
+    })
+  );
+});
+
+test("Self-gifting atomic 70/30 settlement, Moments feedVersion 2 & Party liveRoom start/end", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email: "alice@example.com", email_verified: true }).firestore();
+  const now = pastDate(3000);
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const admin = ctx.firestore();
+    await admin.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      lalaId: "700001",
+      displayName: "Alice Host",
+      email: "alice@example.com",
+      role: "user",
+      accountStatus: "active",
+      coinsBalance: 5000,
+      withdrawalDiamonds: 100,
+      rewardPointsBalance: 100,
+      totalEarnedDiamonds: 100,
+      totalGiftedCoins: 0,
+      receivedGiftsCount: 0,
+      userLevel: 1,
+      wealthLevel: 1,
+      charmLevel: 1,
+      createdAt: pastDate(60000),
+      updatedAt: pastDate(10000),
+    });
+  });
+
+  // 1. Atomic coin-backed self-gift (1000 coins -> 700 diamonds, 300 platform share) MUST SUCCEED
+  const selfTxId = "gift_self_valid_001";
+  const batch = aliceDb.batch();
+  batch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    coinsBalance: 4000,
+    totalGiftedCoins: 1000,
+    userLevel: 2,
+    wealthLevel: 2,
+    withdrawalDiamonds: 800,
+    rewardPointsBalance: 800,
+    totalEarnedDiamonds: 800,
+    receivedGiftsCount: 1,
+    charmLevel: 2,
+    lastGiftDiamondTxId: selfTxId,
+    updatedAt: now,
+  });
+  batch.set(aliceDb.collection("diamondLedger").doc(selfTxId), {
+    id: selfTxId,
+    giftTxId: selfTxId,
+    hostUid: ALICE_UID,
+    hostName: "Alice Host",
+    senderUid: ALICE_UID,
+    senderName: "Alice Host",
+    roomId: "",
+    giftId: "gift_rose",
+    giftName: "Rose",
+    giftEmoji: "🌹",
+    quantity: 1,
+    coinsSpent: 1000,
+    diamondsAwarded: 700,
+    platformShareCoins: 300,
+    conversionPercent: 70,
+    previousDiamonds: 100,
+    newDiamonds: 800,
+    sourceType: "live_room",
+    status: "credited",
+    createdAtMillis: Date.now() - 2000,
+    createdAt: now,
+  });
+  batch.set(aliceDb.collection("giftTransactions").doc(selfTxId), {
+    senderUid: ALICE_UID,
+    senderName: "Alice Host",
+    receiverUid: ALICE_UID,
+    receiverName: "Alice Host",
+    roomId: "",
+    sourceType: "live_room",
+    giftId: "gift_rose",
+    giftName: "Rose",
+    giftCategory: "Hot",
+    giftEmoji: "🌹",
+    quantity: 1,
+    coinsSpent: 1000,
+    receiverRewardPoints: 700,
+    platformShareCoins: 300,
+    agencyUid: "",
+    agencyName: "",
+    agencyCommissionRate: 0,
+    agencyCommissionPoints: 0,
+    createdAt: now,
+  });
+  await assertSucceeds(batch.commit());
+
+  // 2. Forged self-gift (forging diamonds without deducting coins) MUST FAIL
+  const badTxId = "gift_self_forged_002";
+  const badBatch = aliceDb.batch();
+  badBatch.update(aliceDb.collection("users").doc(ALICE_UID), {
+    coinsBalance: 4000, // did NOT deduct 1000 coins!
+    withdrawalDiamonds: 1500,
+    rewardPointsBalance: 1500,
+    totalEarnedDiamonds: 1500,
+    lastGiftDiamondTxId: badTxId,
+    updatedAt: pastDate(1000),
+  });
+  badBatch.set(aliceDb.collection("diamondLedger").doc(badTxId), {
+    id: badTxId,
+    giftTxId: badTxId,
+    hostUid: ALICE_UID,
+    hostName: "Alice Host",
+    senderUid: ALICE_UID,
+    senderName: "Alice Host",
+    roomId: "",
+    giftId: "gift_rose",
+    giftName: "Rose",
+    giftEmoji: "🌹",
+    quantity: 1,
+    coinsSpent: 1000,
+    diamondsAwarded: 700,
+    platformShareCoins: 300,
+    conversionPercent: 70,
+    previousDiamonds: 800,
+    newDiamonds: 1500,
+    sourceType: "live_room",
+    status: "credited",
+    createdAtMillis: Date.now() - 1000,
+    createdAt: pastDate(1000),
+  });
+  await assertFails(badBatch.commit());
+
+  // 3. Moments post with feedVersion: 2 MUST SUCCEED
+  await assertSucceeds(
+    aliceDb.collection("squarePosts").doc("moment_v2_001").set({
+      authorUid: ALICE_UID,
+      authorName: "Alice Host",
+      authorLalaId: "700001",
+      authorCountry: "Pakistan",
+      content: "Fresh camera moment",
+      mediaType: "image",
+      mediaUris: ["https://example.com/fresh.jpg"],
+      topicTag: "Moments",
+      visibility: "public",
+      feedVersion: 2,
+      likesCount: 0,
+      likedByUids: [],
+      commentsCount: 0,
+      sharesCount: 0,
+      sharedByUids: [],
+      giftsCount: 0,
+      giftCoinsTotal: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Party Live Room with liveType: AUDIO, streamId & streamPublished: true MUST SUCCEED and end cleanly
+  await assertSucceeds(
+    aliceDb.collection("liveRooms").doc("party_room_fresh_01").set({
+      hostUid: ALICE_UID,
+      hostName: "Alice Host",
+      hostLalaId: "700001",
+      hostCountry: "Pakistan",
+      title: "Evening Voice Party",
+      category: "Chat",
+      language: "Urdu",
+      roomType: "voice_party",
+      liveType: "AUDIO",
+      streamId: "stream_party_room_fresh_01_alice",
+      streamPublished: true,
+      seatCount: 9,
+      privateRoom: false,
+      status: "live",
+      pkActive: false,
+      viewerCount: 1,
+      pointsEarned: 0,
+      durationSeconds: 0,
+      newFollowers: 0,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("liveRooms").doc("party_room_fresh_01").update({
+      status: "ended",
+      streamPublished: false,
+      endedAtMillis: Date.now() - 500,
+      updatedAt: pastDate(500),
+    })
+  );
+});
 

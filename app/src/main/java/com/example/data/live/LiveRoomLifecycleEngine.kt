@@ -102,16 +102,22 @@ object LiveRoomLifecycleEngine {
         return "pk_${sorted[0]}_${sorted[1]}"
     }
 
-    /** Returns true ONLY for Video Live broadcasts — never Audio Party rooms. */
+    /** Returns true ONLY for Video Live broadcasts (including video-enabled party rooms) — never audio-only rooms. */
     fun isVideoRoom(room: LiveRoom): Boolean {
-        val normalized = room.roomType.trim().uppercase()
-        return normalized == CANONICAL_VIDEO
+        val lt = room.liveType.trim().uppercase()
+        val rt = room.roomType.trim().uppercase()
+        if (rt == "VOICE_PARTY" || rt == "AUDIO_PARTY" || rt == "PARTY") {
+            return room.videoParty || lt == CANONICAL_VIDEO && room.videoParty
+        }
+        if (lt == CANONICAL_AUDIO) return false
+        return rt == CANONICAL_VIDEO || lt == CANONICAL_VIDEO
     }
 
-    /** Returns true ONLY for Audio/Voice Party rooms — never Video Live rooms. */
+    /** Returns true ONLY for Audio/Voice Party rooms — never solo Video Live rooms. */
     fun isAudioPartyRoom(room: LiveRoom): Boolean {
-        val normalized = room.roomType.trim().uppercase()
-        return normalized == CANONICAL_AUDIO || normalized == "VOICE_PARTY" || normalized == "AUDIO_PARTY"
+        val lt = room.liveType.trim().uppercase()
+        val rt = room.roomType.trim().uppercase()
+        return rt == CANONICAL_AUDIO || rt == "VOICE_PARTY" || rt == "AUDIO_PARTY" || lt == CANONICAL_AUDIO
     }
 
     /** Canonical badge label (`VIDEO` or `AUDIO`) for UI and analytics. */

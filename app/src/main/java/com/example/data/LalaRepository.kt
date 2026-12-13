@@ -60,6 +60,9 @@ class LalaRepository(context: Context) {
     }
 
     // --- 1. USER PROFILE & BOOTSTRAP ---
+    @Volatile
+    var newlyCreatedProfileUid: String? = null
+        private set
 
     suspend fun ensureUserProfile(policyVersion: String = CURRENT_POLICY_VERSION): Result<UserProfile> {
         val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
@@ -156,6 +159,7 @@ class LalaRepository(context: Context) {
             }.await()
 
             if (createdNewProfile) {
+                newlyCreatedProfileUid = uid
                 // Seed initial real official onboarding notifications once for brand-new accounts
                 runCatching {
                     val notifCol = docRef.collection("notifications")
@@ -747,6 +751,95 @@ class LalaRepository(context: Context) {
         }
     }
 
+    /**
+     * Atomically activates an official 30-day Guardian tier (Silver, Gold, or Royal King)
+     * by checking account freeze status, deducting real coins, recording an immutable wallet
+     * transaction, and adding the active Guardian badge to the user's Backpack inventory.
+     */
+    suspend fun purchaseGuardianTierAtomic(
+        tierId: String,
+        tierTitle: String,
+        costCoins: Long,
+        targetHostUid: String? = null,
+        targetHostName: String? = null
+    ): Result<Long> {
+        val uid = requireUserId()
+        if (costCoins <= 0L) return Result.failure(IllegalArgumentException("Invalid Guardian cost"))
+        val cleanTierId = tierId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "").take(32).ifBlank { "guardian" }
+        val opKey = UUID.randomUUID().toString().replace("-", "").take(16)
+        val userRef = db.collection("users").document(uid)
+        val invId = "grd_${cleanTierId}_${opKey.take(6)}"
+        val invRef = userRef.collection("inventory").document(invId)
+        val txRef = userRef.collection("walletTransactions").document("grd_$opKey")
+        val nowMillis = System.currentTimeMillis()
+        val expiresAtMillis = nowMillis + 30L * 86_400_000L
+        val badgeTitle = if (!targetHostName.isNullOrBlank()) {
+            "$tierTitle • ${targetHostName.trim().take(24)}"
+        } else {
+            tierTitle
+        }
+        val rarity = when {
+            cleanTierId.contains("king", ignoreCase = true) -> "mythic"
+            cleanTierId.contains("gold", ignoreCase = true) -> "legendary"
+            else -> "epic"
+        }
+
+        return safeCall(OperationType.WRITE, "users/$uid/inventory/$invId") {
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                val coinFrozen = snap.getBoolean("coinFreezeActive") == true
+                val completeFrozen = snap.getBoolean("completeFinancialFreeze") == true
+                if (coinFrozen || completeFrozen) {
+                    throw IllegalStateException("Account coins are currently restricted by admin security.")
+                }
+                val curCoins = (snap.getLong("coinsBalance") ?: 0L).coerceAtLeast(0L)
+                if (curCoins < costCoins) {
+                    throw IllegalStateException("Insufficient coins. Need $costCoins coins (balance: $curCoins).")
+                }
+                val nextCoins = curCoins - costCoins
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "coinsBalance" to nextCoins,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    invRef,
+                    mapOf(
+                        "userId" to uid,
+                        "storeItemId" to "guardian_$cleanTierId",
+                        "name" to badgeTitle.take(80),
+                        "category" to "Guardian",
+                        "itemType" to "guardian_badge",
+                        "rarity" to rarity,
+                        "equipped" to true,
+                        "permanent" to false,
+                        "expiresAtMillis" to expiresAtMillis,
+                        "expiresLabel" to "30 Days",
+                        "acquiredAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    txRef,
+                    mapOf(
+                        "userId" to uid,
+                        "type" to "store_purchase",
+                        "direction" to "expense",
+                        "title" to badgeTitle.take(60),
+                        "accountType" to "Coins account",
+                        "targetId" to (targetHostUid?.take(64) ?: "guardian_$cleanTierId"),
+                        "amount" to costCoins,
+                        "balanceAfter" to nextCoins,
+                        "status" to "completed",
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                nextCoins
+            }.await()
+        }
+    }
+
     /** Equips or unequips a verified owned/unlocked Profile Frame or Entry Effect across user & public profile. */
     suspend fun equipCosmetic(itemType: String, cosmeticId: String?): Result<Unit> {
         val uid = requireUserId()
@@ -918,9 +1011,51 @@ class LalaRepository(context: Context) {
         awaitClose { reg.remove() }
     }
 
+    private val chatClearPrefs by lazy {
+        appContext.getSharedPreferences("lala_chat_clear_prefs", Context.MODE_PRIVATE)
+    }
+
+    fun getChatClearedAtMillis(uid: String, convId: String): Long {
+        val convMark = chatClearPrefs.getLong("chat_cleared_at_${uid}_$convId", 0L)
+        val inboxMark = chatClearPrefs.getLong("inbox_cleared_at_$uid", 0L)
+        return maxOf(convMark, inboxMark)
+    }
+
+    fun markChatClearedNow(uid: String, convId: String, nowMs: Long = System.currentTimeMillis()) {
+        chatClearPrefs.edit().putLong("chat_cleared_at_${uid}_$convId", nowMs).apply()
+    }
+
+    fun markInboxClearedNow(uid: String, nowMs: Long = System.currentTimeMillis()) {
+        chatClearPrefs.edit().putLong("inbox_cleared_at_$uid", nowMs).apply()
+    }
+
+    private fun safeBlockedDocId(uid: String): String =
+        uid.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80)
+
+    /**
+     * Mutual blacklist check: returns true if [myUid] blocked [peerUid] OR [peerUid] blocked [myUid].
+     * Enforced before creating conversations, sending DMs, or initiating calls.
+     */
+    suspend fun isBlockedBetween(myUid: String, peerUid: String): Boolean {
+        val a = myUid.trim()
+        val b = peerUid.trim()
+        if (a.isBlank() || b.isBlank() || a == b) return false
+        val iBlockedPeer = runCatching {
+            db.collection("users").document(a)
+                .collection("blockedUsers").document(safeBlockedDocId(b))
+                .get().await().exists()
+        }.getOrDefault(false)
+        if (iBlockedPeer) return true
+        return runCatching {
+            db.collection("users").document(b)
+                .collection("blockedUsers").document(safeBlockedDocId(a))
+                .get().await().exists()
+        }.getOrDefault(false)
+    }
+
     suspend fun blockUser(targetUid: String, targetName: String, targetLalaId: String?): Result<Unit> {
         val uid = requireUserId()
-        val safeTargetId = targetUid.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(80)
+        val safeTargetId = safeBlockedDocId(targetUid)
         val path = "users/$uid/blockedUsers/$safeTargetId"
         return safeCall(OperationType.CREATE, path) {
             val data = mapOf<String, Any?>(
@@ -1328,6 +1463,10 @@ class LalaRepository(context: Context) {
             val safeLanguage = language.trim().ifBlank { "English" }.take(40)
             val resolvedTitle = title.trim().take(100).ifEmpty { "${safeHostName}'s Stage" }
 
+            val isVideoBroadcast = normalizedRoomType == "video" || (normalizedRoomType == "voice_party" && videoParty)
+            val canonicalLiveType = if (isVideoBroadcast) "VIDEO" else "AUDIO"
+            val deterministicStreamId = com.example.live.zego.ZegoStreamNaming.streamIdFor(roomId, uid, isHost = true)
+
             val roomData = mapOf<String, Any?>(
                 "hostUid" to uid,
                 "hostName" to safeHostName,
@@ -1338,6 +1477,9 @@ class LalaRepository(context: Context) {
                 "category" to safeCategory,
                 "language" to safeLanguage,
                 "roomType" to normalizedRoomType,
+                "liveType" to canonicalLiveType,
+                "streamId" to deterministicStreamId,
+                "streamPublished" to true,
                 "seatCount" to effectiveSeats,
                 "privateRoom" to privateRoom,
                 "status" to "live",
@@ -1390,6 +1532,9 @@ class LalaRepository(context: Context) {
                 category = safeCategory,
                 language = safeLanguage,
                 roomType = normalizedRoomType,
+                liveType = canonicalLiveType,
+                streamId = deterministicStreamId,
+                streamPublished = true,
                 seatCount = effectiveSeats,
                 privateRoom = privateRoom,
                 status = "live",
@@ -1453,7 +1598,6 @@ class LalaRepository(context: Context) {
                 mapOf(
                     "status" to "ended",
                     "endedAtMillis" to now,
-                    "pkActive" to false,
                     "durationSeconds" to durationSeconds.coerceAtLeast(0),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
@@ -2208,11 +2352,11 @@ class LalaRepository(context: Context) {
 
     // --- 4. SQUARE SOCIAL FEED ---
 
-    fun observePublicSquarePosts(limit: Long = 150L): Flow<List<SquarePost>> = callbackFlow {
+    fun observePublicSquarePosts(limit: Long = 250L): Flow<List<SquarePost>> = callbackFlow {
         val path = "squarePosts"
         val reg = db.collection("squarePosts")
             .whereIn("visibility", listOf("public", "followers", "friends"))
-            .limit(limit.coerceIn(20L, 180L))
+            .limit(limit.coerceIn(20L, 300L))
             .addSnapshotListener { snap, error ->
                 if (error != null) {
                     handleFirestoreError(error, OperationType.LIST, path)
@@ -2221,11 +2365,29 @@ class LalaRepository(context: Context) {
                 }
                 val posts = snap?.documents?.mapNotNull {
                     it.toObject(SquarePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }?.sortedByDescending { it.createdAt?.seconds ?: 0L } ?: emptyList()
+                }?.filter { it.feedVersion >= 2 }
+                    ?.sortedByDescending { it.createdAt?.seconds ?: 0L } ?: emptyList()
                 trySend(posts)
             }
         awaitClose { reg.remove() }
     }
+
+    /** Direct server fetch of fresh Moments posts (feedVersion >= 2) for instant manual refresh. */
+    suspend fun fetchFreshSquarePosts(limit: Long = 250L): Result<List<SquarePost>> =
+        safeCall(OperationType.LIST, "squarePosts") {
+            val query = db.collection("squarePosts")
+                .whereIn("visibility", listOf("public", "followers", "friends"))
+                .limit(limit.coerceIn(20L, 300L))
+            val snap = runCatching {
+                query.get(com.google.firebase.firestore.Source.SERVER).await()
+            }.getOrElse {
+                query.get().await()
+            }
+            snap.documents
+                .mapNotNull { it.toObject(SquarePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .filter { it.feedVersion >= 2 }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        }
 
     /** Paginated loader for Moments posts beyond the live feed window. */
     suspend fun loadMorePublicSquarePosts(
@@ -2243,7 +2405,7 @@ class LalaRepository(context: Context) {
         }
         query.get().await().documents.mapNotNull {
             it.toObject(SquarePost::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }
+        }.filter { it.feedVersion >= 2 }
     }
 
     suspend fun createSquarePost(
@@ -2276,6 +2438,7 @@ class LalaRepository(context: Context) {
                 "giftsCount" to 0,
                 "giftCoinsTotal" to 0,
                 "visibility" to visibility,
+                "feedVersion" to 2,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -2430,8 +2593,19 @@ class LalaRepository(context: Context) {
                     close(error)
                     return@addSnapshotListener
                 }
+                val inboxClearMs = chatClearPrefs.getLong("inbox_cleared_at_$uid", 0L)
                 val list = snap?.documents?.mapNotNull {
                     it.toObject(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }?.filter { conv ->
+                    val updatedMs = conv.updatedAt?.toDate()?.time ?: 0L
+                    val convClearMs = maxOf(inboxClearMs, chatClearPrefs.getLong("chat_cleared_at_${uid}_${conv.id}", 0L))
+                    if (convClearMs > 0L && updatedMs > 0L && updatedMs <= convClearMs && conv.lastMessage.isBlank()) {
+                        false
+                    } else if (inboxClearMs > 0L && updatedMs > 0L && updatedMs <= inboxClearMs) {
+                        false
+                    } else {
+                        true
+                    }
                 }?.sortedByDescending { it.updatedAt?.seconds ?: 0L } ?: emptyList()
                 trySend(list)
             }
@@ -2442,43 +2616,94 @@ class LalaRepository(context: Context) {
         peerUid: String,
         peerName: String,
         peerLalaId: String?,
-        initialMessage: String
+        initialMessage: String = ""
     ): Result<String> {
         val uid = requireUserId()
-        val convId = "conv_${UUID.randomUUID().toString().replace("-", "").take(16)}"
-        val path = "conversations/$convId"
-        val participants = listOf(uid, peerUid.ifBlank { "peer_${UUID.randomUUID().toString().take(8)}" }).distinct()
+        val cleanPeerUid = peerUid.trim()
+        if (cleanPeerUid.isBlank() || cleanPeerUid == uid || cleanPeerUid.startsWith("peer_")) {
+            return Result.failure(IllegalArgumentException("Cannot message this user ID."))
+        }
+        if (isBlockedBetween(uid, cleanPeerUid)) {
+            return Result.failure(IllegalStateException("Messaging unavailable: user is in Blacklist."))
+        }
+        val sortedPair = listOf(uid, cleanPeerUid).sorted()
+        val deterministicConvId = "dm_${sortedPair[0]}_${sortedPair[1]}".take(120)
+        val path = "conversations/$deterministicConvId"
         val trimmedInitial = initialMessage.trim()
         return safeCall(OperationType.CREATE, path) {
-            val data = mapOf<String, Any?>(
-                "participantUids" to participants,
-                "peerName" to peerName.trim().take(60),
-                "peerLalaId" to peerLalaId?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
-                "lastMessage" to trimmedInitial.take(500),
-                "lastSenderUid" to if (trimmedInitial.isNotBlank()) uid else null,
-                "lastReadBy" to listOf(uid),
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            ).filterValues { it != null }
-            val convRef = db.collection("conversations").document(convId)
-            convRef.set(data).await()
+            // Check if a deterministic 1-on-1 thread already exists first
+            val detRef = db.collection("conversations").document(deterministicConvId)
+            val detSnap = runCatching { detRef.get().await() }.getOrNull()
+            val targetConvId: String
+            val targetConvRef = if (detSnap != null && detSnap.exists()) {
+                targetConvId = deterministicConvId
+                detRef
+            } else {
+                // Also check if a legacy conv_<uuid> thread already exists between these two real users
+                val existingLegacy = runCatching {
+                    db.collection("conversations")
+                        .whereArrayContains("participantUids", uid)
+                        .limit(80L)
+                        .get()
+                        .await()
+                        .documents
+                        .firstOrNull { doc ->
+                            val isGrp = doc.getBoolean("isGroup") == true
+                            @Suppress("UNCHECKED_CAST")
+                            val pUids = (doc.get("participantUids") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                            !isGrp && pUids.size == 2 && pUids.contains(cleanPeerUid)
+                        }
+                }.getOrNull()
+
+                if (existingLegacy != null) {
+                    targetConvId = existingLegacy.id
+                    existingLegacy.reference
+                } else {
+                    targetConvId = deterministicConvId
+                    val data = mapOf<String, Any?>(
+                        "participantUids" to sortedPair,
+                        "peerName" to peerName.trim().ifBlank { "Lala User" }.take(60),
+                        "peerLalaId" to peerLalaId?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
+                        "isGroup" to false,
+                        "lastMessage" to trimmedInitial.take(500),
+                        "lastSenderUid" to if (trimmedInitial.isNotBlank()) uid else null,
+                        "lastReadBy" to listOf(uid),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    detRef.set(data).await()
+                    detRef
+                }
+            }
 
             if (trimmedInitial.isNotBlank()) {
                 val msgId = "dm_${UUID.randomUUID().toString().replace("-", "").take(14)}"
-                convRef.collection("messages").document(msgId).set(
+                val batch = db.batch()
+                batch.set(
+                    targetConvRef.collection("messages").document(msgId),
                     mapOf(
-                        "convId" to convId,
-                        "participantUids" to participants,
+                        "convId" to targetConvId,
+                        "participantUids" to sortedPair,
                         "senderUid" to uid,
-                        "senderName" to (auth.currentUser?.displayName ?: "Me").take(60),
+                        "senderName" to (auth.currentUser?.displayName?.ifBlank { "Creator" } ?: "Creator").take(60),
                         "text" to trimmedInitial.take(1000),
                         "msgType" to "text",
                         "deliveryStatus" to "sent",
                         "createdAt" to FieldValue.serverTimestamp()
                     )
-                ).await()
+                )
+                batch.update(
+                    targetConvRef,
+                    mapOf(
+                        "lastMessage" to trimmedInitial.take(500),
+                        "lastSenderUid" to uid,
+                        "lastReadBy" to listOf(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.commit().await()
             }
-            convId
+            targetConvId
         }
     }
 
@@ -2513,14 +2738,68 @@ class LalaRepository(context: Context) {
         }
     }
 
+    suspend fun clearConversationChat(convId: String): Result<Unit> {
+        val uid = requireUserId()
+        val cleanConvId = convId.trim()
+        if (cleanConvId.isBlank()) return Result.success(Unit)
+        val nowMs = System.currentTimeMillis()
+        markChatClearedNow(uid, cleanConvId, nowMs)
+        val path = "conversations/$cleanConvId/messages"
+        return safeCall(OperationType.DELETE, path) {
+            val convRef = db.collection("conversations").document(cleanConvId)
+            val myMsgs = runCatching {
+                convRef.collection("messages")
+                    .whereEqualTo("senderUid", uid)
+                    .limit(150L)
+                    .get()
+                    .await()
+                    .documents
+            }.getOrDefault(emptyList())
+            myMsgs.chunked(400).forEach { chunk ->
+                runCatching {
+                    val batch = db.batch()
+                    chunk.forEach { batch.delete(it.reference) }
+                    batch.commit().await()
+                }
+            }
+            runCatching {
+                convRef.update(
+                    mapOf(
+                        "lastMessage" to "",
+                        "lastReadBy" to FieldValue.arrayUnion(uid)
+                    )
+                ).await()
+            }
+        }
+    }
+
     suspend fun deleteConversations(convIds: List<String>): Result<Int> {
         if (convIds.isEmpty()) return Result.success(0)
+        val uid = requireUserId()
+        val nowMs = System.currentTimeMillis()
         val path = "conversations"
         return safeCall(OperationType.DELETE, path) {
             var count = 0
             convIds.distinct().forEach { id ->
+                markChatClearedNow(uid, id, nowMs)
                 runCatching {
-                    db.collection("conversations").document(id).delete().await()
+                    val convRef = db.collection("conversations").document(id)
+                    val myMsgs = runCatching {
+                        convRef.collection("messages")
+                            .whereEqualTo("senderUid", uid)
+                            .limit(150L)
+                            .get()
+                            .await()
+                            .documents
+                    }.getOrDefault(emptyList())
+                    myMsgs.chunked(400).forEach { chunk ->
+                        runCatching {
+                            val batch = db.batch()
+                            chunk.forEach { batch.delete(it.reference) }
+                            batch.commit().await()
+                        }
+                    }
+                    convRef.delete().await()
                     count++
                 }
             }
@@ -2557,8 +2836,15 @@ class LalaRepository(context: Context) {
                     close(error)
                     return@addSnapshotListener
                 }
+                val clearedAtMs = getChatClearedAtMillis(uid, convId)
                 val raw = snap?.documents?.mapNotNull {
                     it.toObject(DirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }?.filter { msg ->
+                    if (clearedAtMs <= 0L) true
+                    else {
+                        val createdMs = msg.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                        createdMs > clearedAtMs
+                    }
                 } ?: emptyList()
                 // Phase 9: Remove unnecessary system messages & deduplicate by ID inside normal chat threads
                 val cleaned = com.example.data.chat.ChatDeliveryStateMachine.filterUserVisibleChatMessages(raw)
@@ -2576,6 +2862,16 @@ class LalaRepository(context: Context) {
         val uid = requireUserId()
         val trimmedText = text.trim()
         if (trimmedText.isEmpty()) return Result.success(Unit)
+        val participants = conversation.participantUids.filter { it.isNotBlank() }.distinct()
+        if (participants.size < 2 || uid !in participants) {
+            return Result.failure(IllegalArgumentException("Invalid conversation participants."))
+        }
+        if (!conversation.isGroup) {
+            val peerUid = participants.firstOrNull { it != uid }.orEmpty()
+            if (peerUid.isNotBlank() && isBlockedBetween(uid, peerUid)) {
+                return Result.failure(IllegalStateException("Message blocked: one of you is in Blacklist."))
+            }
+        }
         // Never allow system message types into normal user-to-user chat conversations
         val safeMsgType = msgType.trim().lowercase().takeIf {
             it in setOf("text", "image", "video", "voice", "sticker")
@@ -2584,12 +2880,27 @@ class LalaRepository(context: Context) {
         val path = "conversations/${conversation.id}/messages/$msgId"
         return safeCall(OperationType.CREATE, path) {
             val convRef = db.collection("conversations").document(conversation.id)
+            val convSnap = runCatching { convRef.get().await() }.getOrNull()
+            if (convSnap == null || !convSnap.exists()) {
+                val initData = mapOf<String, Any?>(
+                    "participantUids" to participants,
+                    "peerName" to conversation.peerName.trim().ifBlank { "Lala User" }.take(60),
+                    "peerLalaId" to conversation.peerLalaId?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
+                    "isGroup" to conversation.isGroup,
+                    "lastMessage" to trimmedText.take(500),
+                    "lastSenderUid" to uid,
+                    "lastReadBy" to listOf(uid),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }
+                convRef.set(initData).await()
+            }
             val batch = db.batch()
             batch.set(
                 convRef.collection("messages").document(msgId),
                 mapOf(
                     "convId" to conversation.id,
-                    "participantUids" to conversation.participantUids,
+                    "participantUids" to participants,
                     "senderUid" to uid,
                     "senderName" to profile.displayName.ifBlank { "Creator" }.take(60),
                     "text" to trimmedText.take(1000),

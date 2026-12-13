@@ -23,7 +23,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -105,6 +115,16 @@ fun IncomingCallOverlay(
                     fontWeight = FontWeight.Bold
                 )
                 Text(call.callerName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                if (call.coinsPerMinute > 0) {
+                    val unit = if (call.billingMode == "per_call") "call" else "min"
+                    val earnTag = if (call.receiverRewardPercent > 0) " • Earn ${call.receiverRewardPercent}%" else ""
+                    Text(
+                        "${call.coinsPerMinute} Coins/$unit$earnTag",
+                        color = Color(0xFFA7F3D0),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
             IconButton(
                 onClick = {
@@ -152,7 +172,11 @@ fun ActiveCallScreen(
     onSetMicMuted: (Boolean) -> Unit = {},
     onSetSpeakerRoute: (Boolean) -> Unit = {},
     onSetCameraEnabled: (Boolean) -> Unit = {},
-    onSwitchCamera: (Boolean) -> Unit = {}
+    onSwitchCamera: (Boolean) -> Unit = {},
+    onChargeCallInterval: (CallSession, Int) -> Unit = { _, _ -> },
+    myCoinsBalance: Long = 0L,
+    onOpenInCallGift: (peerUid: String, peerName: String) -> Unit = { _, _ -> },
+    onQuickTopUpCoins: () -> Unit = {}
 ) {
     BackHandler { /* require End Call button to prevent accidental hangup */ }
     val context = LocalContext.current
@@ -241,6 +265,13 @@ fun ActiveCallScreen(
         }
     }
 
+    var lastBilledMin by remember(call.id) { mutableIntStateOf(call.billedMinutes) }
+    LaunchedEffect(call.billedMinutes) {
+        if (call.billedMinutes > lastBilledMin) {
+            lastBilledMin = call.billedMinutes
+        }
+    }
+
     LaunchedEffect(call.id, call.status) {
         if (call.status == "ringing" && call.callerUid == myUid) {
             delay(45_000L)
@@ -248,12 +279,32 @@ fun ActiveCallScreen(
         }
     }
 
-    LaunchedEffect(call.id) {
+    // Timer ONLY ticks once the call is actually accepted & active (fixes timer ticking during ringing)
+    LaunchedEffect(call.id, call.status) {
+        if (call.status != "active") {
+            elapsedSeconds = 0
+            return@LaunchedEffect
+        }
         while (true) {
             delay(1000L)
             elapsedSeconds += 1
             if (elapsedSeconds % 5 == 0) {
                 networkLabel = readNetworkQuality(context)
+            }
+        }
+    }
+
+    // Atomic Coin Billing & Max Duration Security Enforcement (caller side)
+    LaunchedEffect(call.id, call.status, elapsedSeconds) {
+        if (call.status == "active" && call.callerUid == myUid) {
+            if (call.maxDurationMinutes > 0 && elapsedSeconds >= call.maxDurationMinutes * 60) {
+                onEndCall(elapsedSeconds)
+                return@LaunchedEffect
+            }
+            val targetMin = if (call.billingMode == "per_call") 1 else (elapsedSeconds / 60) + 1
+            if (targetMin > lastBilledMin) {
+                lastBilledMin = targetMin
+                onChargeCallInterval(call, targetMin)
             }
         }
     }
@@ -414,13 +465,86 @@ fun ActiveCallScreen(
             Text(peerName, color = callPrimaryInk, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             Text(
                 when (call.status) {
-                    "ringing" -> "Calling… • $durationText"
+                    "ringing" -> "Ringing…"
                     else -> "${if (isVideo) "HD Video Call" else "HD Audio Call"} • $durationText"
                 },
                 color = callSecondaryInk,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
+            // Live Coin Billing / Reward Pill (controlled by Admin Panel Calling Security)
+            val isCaller = call.callerUid == myUid
+            val rateUnit = if (call.billingMode == "per_call") "call" else "min"
+            val billingLabel = when {
+                call.coinsPerMinute <= 0 -> "Free Call"
+                isCaller -> "${call.coinsPerMinute} Coins/$rateUnit • Charged: ${call.totalCoinsCharged}"
+                else -> "${call.coinsPerMinute} Coins/$rateUnit • Earned: +${call.receiverDiamondsAwarded} 💎"
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (showingVideoFeed) Color(0x9914101D) else Color(0xFFFFF7E6),
+                border = BorderStroke(
+                    1.dp,
+                    if (call.coinsPerMinute > 0) Color(0xFFF59E0B).copy(alpha = 0.55f) else Color(0xFF10B981).copy(alpha = 0.45f)
+                ),
+                modifier = Modifier.testTag("active_call_billing_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MonetizationOn,
+                        contentDescription = "Call rate",
+                        tint = if (call.coinsPerMinute > 0) Color(0xFFF59E0B) else Color(0xFF10B981),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = billingLabel,
+                        color = if (showingVideoFeed) Color.White else Color(0xFF92400E),
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            // Low-balance warning banner (Chamet-style caller safeguard when < 2 minutes left)
+            if (isCaller && call.status == "active" && call.coinsPerMinute > 0 && myCoinsBalance < call.coinsPerMinute * 2L) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xD97F1D1D),
+                    border = BorderStroke(1.dp, Color(0xFFFCA5A5).copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .testTag("active_call_low_balance_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.WarningAmber,
+                            contentDescription = "Low balance",
+                            tint = Color(0xFFFDE68A),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Low balance ($myCoinsBalance coins left)",
+                            color = Color.White,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = onQuickTopUpCoins,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("active_call_topup_btn")
+                        ) {
+                            Text("Top Up", color = Color(0xFFFDE047), fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                        }
+                    }
+                }
+            }
             if (!hasAudioPerm || (isVideo && !hasCameraPerm)) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -507,6 +631,13 @@ fun ActiveCallScreen(
                         onClick = { useFrontCamera = !useFrontCamera }
                     )
                 }
+                val peerUid = if (call.callerUid == myUid) call.calleeUid else call.callerUid
+                CallControlCircle(
+                    icon = Icons.Default.CardGiftcard,
+                    label = "Gift",
+                    active = false,
+                    onClick = { onOpenInCallGift(peerUid, peerName) }
+                )
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     IconButton(
                         onClick = { onEndCall(elapsedSeconds) },

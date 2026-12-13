@@ -268,6 +268,17 @@ class CentralConfigRepository(
                 "separateRewardWallet" to current.separateRewardWallet,
                 "allowMultiAgency" to current.allowMultiAgency,
                 "callsEnabled" to current.callsEnabled,
+                "audioCallsEnabled" to current.audioCallsEnabled,
+                "videoCallsEnabled" to current.videoCallsEnabled,
+                "audioCallCoinsPerMin" to current.audioCallCoinsPerMin.coerceIn(0, 100_000),
+                "videoCallCoinsPerMin" to current.videoCallCoinsPerMin.coerceIn(0, 100_000),
+                "callBillingMode" to current.callBillingMode.takeIf { it in setOf("per_minute", "per_call") }.orEmpty().ifBlank { "per_minute" },
+                "callReceiverRewardPercent" to current.callReceiverRewardPercent.coerceIn(0, 90),
+                "callMinWealthLevel" to current.callMinWealthLevel.coerceIn(0, 100),
+                "callMutualFriendsOnly" to current.callMutualFriendsOnly,
+                "callMaxDurationMinutes" to current.callMaxDurationMinutes.coerceIn(1, 240),
+                "pkDefaultDurationSeconds" to current.pkDefaultDurationSeconds.coerceIn(60, 1800),
+                "pkGiftScoreMultiplier" to current.pkGiftScoreMultiplier.coerceIn(0.1, 10.0),
                 "partyRoomsEnabled" to current.partyRoomsEnabled,
                 "requireFaceVerificationForLive" to current.requireFaceVerificationForLive,
                 "requireProfileAndCoverForLive" to current.requireProfileAndCoverForLive,
@@ -380,6 +391,17 @@ class CentralConfigRepository(
                 put("maintenanceMode", previous.maintenanceMode)
                 put("partyRoomsEnabled", previous.partyRoomsEnabled)
                 put("callsEnabled", previous.callsEnabled)
+                put("audioCallsEnabled", previous.audioCallsEnabled)
+                put("videoCallsEnabled", previous.videoCallsEnabled)
+                put("audioCallCoinsPerMin", previous.audioCallCoinsPerMin)
+                put("videoCallCoinsPerMin", previous.videoCallCoinsPerMin)
+                put("callBillingMode", previous.callBillingMode)
+                put("callReceiverRewardPercent", previous.callReceiverRewardPercent)
+                put("callMinWealthLevel", previous.callMinWealthLevel)
+                put("callMutualFriendsOnly", previous.callMutualFriendsOnly)
+                put("callMaxDurationMinutes", previous.callMaxDurationMinutes)
+                put("pkDefaultDurationSeconds", previous.pkDefaultDurationSeconds)
+                put("pkGiftScoreMultiplier", previous.pkGiftScoreMultiplier)
             }.toString()
             val newJson = JSONObject().apply {
                 put("receiverRewardPercent", normalized.receiverRewardPercent)
@@ -392,6 +414,17 @@ class CentralConfigRepository(
                 put("maintenanceMode", normalized.maintenanceMode)
                 put("partyRoomsEnabled", normalized.partyRoomsEnabled)
                 put("callsEnabled", normalized.callsEnabled)
+                put("audioCallsEnabled", normalized.audioCallsEnabled)
+                put("videoCallsEnabled", normalized.videoCallsEnabled)
+                put("audioCallCoinsPerMin", normalized.audioCallCoinsPerMin)
+                put("videoCallCoinsPerMin", normalized.videoCallCoinsPerMin)
+                put("callBillingMode", normalized.callBillingMode)
+                put("callReceiverRewardPercent", normalized.callReceiverRewardPercent)
+                put("callMinWealthLevel", normalized.callMinWealthLevel)
+                put("callMutualFriendsOnly", normalized.callMutualFriendsOnly)
+                put("callMaxDurationMinutes", normalized.callMaxDurationMinutes)
+                put("pkDefaultDurationSeconds", normalized.pkDefaultDurationSeconds)
+                put("pkGiftScoreMultiplier", normalized.pkGiftScoreMultiplier)
             }.toString()
 
             val nextVersion = bumpVersionAndAudit(
@@ -419,6 +452,17 @@ class CentralConfigRepository(
                     "separateRewardWallet" to normalized.separateRewardWallet,
                     "allowMultiAgency" to normalized.allowMultiAgency,
                     "callsEnabled" to normalized.callsEnabled,
+                    "audioCallsEnabled" to normalized.audioCallsEnabled,
+                    "videoCallsEnabled" to normalized.videoCallsEnabled,
+                    "audioCallCoinsPerMin" to normalized.audioCallCoinsPerMin.coerceIn(0, 100_000),
+                    "videoCallCoinsPerMin" to normalized.videoCallCoinsPerMin.coerceIn(0, 100_000),
+                    "callBillingMode" to (normalized.callBillingMode.takeIf { it in setOf("per_minute", "per_call") } ?: "per_minute"),
+                    "callReceiverRewardPercent" to normalized.callReceiverRewardPercent.coerceIn(0, 90),
+                    "callMinWealthLevel" to normalized.callMinWealthLevel.coerceIn(0, 100),
+                    "callMutualFriendsOnly" to normalized.callMutualFriendsOnly,
+                    "callMaxDurationMinutes" to normalized.callMaxDurationMinutes.coerceIn(1, 240),
+                    "pkDefaultDurationSeconds" to normalized.pkDefaultDurationSeconds.coerceIn(60, 1800),
+                    "pkGiftScoreMultiplier" to normalized.pkGiftScoreMultiplier.coerceIn(0.1, 10.0),
                     "partyRoomsEnabled" to normalized.partyRoomsEnabled,
                     "requireFaceVerificationForLive" to normalized.requireFaceVerificationForLive,
                     "requireProfileAndCoverForLive" to normalized.requireProfileAndCoverForLive,

@@ -463,19 +463,6 @@ fun ExploreScreen(
                     }
                 }
 
-                // 2.5. Real-Time Active Now Users & Live Hosts Strip
-                if (activeOnlineUsers.isNotEmpty()) {
-                    item(key = "explore_active_users_strip") {
-                        DiscoveryActiveUsersStrip(
-                            users = activeOnlineUsers,
-                            liveRoomByHostUid = liveRoomByHostUid,
-                            liveCount = allLiveVideoRooms.size,
-                            onOpenRoom = onOpenRoom,
-                            onSelectUser = onStartChatWithProfile
-                        )
-                    }
-                }
-
                 // 3. Top 4 Live Cards + Mid-Grid Multi-Poster CEO Banner Carousel
                 if (activeRooms.isEmpty()) {
                     item(key = "explore_mid_banner_empty") {

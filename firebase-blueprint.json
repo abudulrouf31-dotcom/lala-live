@@ -759,6 +759,18 @@
     },
     "/ownerFinancialAuditLogs/{auditId}": {
       "description": "Strictly append-only, immutable Owner Financial Security audit trail recording actionId, ownerUid, targetUid, targetAppId, actionType, assetType, amount, previousStatus, newStatus, reason, relatedTransactionId, idempotencyKey, and server timestamp."
+    },
+    "/pk_match_queue/{userId}": {
+      "description": "Server-authoritative Random PK matchmaking queue keyed by active live video host UID (strictly Cloud Functions writes; owner/CEO readable)."
+    },
+    "/pk_invitations/{invitationId}": {
+      "description": "Server-authoritative Direct & Friends PK invitations with 30-second server expiration (strictly Cloud Functions writes; sender, receiver, and CEO readable)."
+    },
+    "/pk_battles/{battleId}": {
+      "description": "Server-authoritative live PK Battle sessions storing hostA/hostB IDs, rooms, ZegoCloud stream IDs, verified scoreA/scoreB, synchronized startedAt/endsAt timers, and final winnerId/draw outcome (strictly Cloud Functions writes; signed-in readable for hosts and viewers)."
+    },
+    "/pk_battles/{battleId}/processedGifts/{txId}": {
+      "description": "Internal server-only idempotency ledger preventing duplicate gift-to-PK score increments for the same verified giftTransaction."
     }
   }
 }

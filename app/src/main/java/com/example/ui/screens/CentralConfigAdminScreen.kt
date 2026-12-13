@@ -641,10 +641,28 @@ private fun EconomySettingsSection(
     var maintenance by remember(appSettings.configVersion) { mutableStateOf(appSettings.maintenanceMode) }
     var partyEnabled by remember(appSettings.configVersion) { mutableStateOf(appSettings.partyRoomsEnabled) }
     var callsEnabled by remember(appSettings.configVersion) { mutableStateOf(appSettings.callsEnabled) }
+    var audioCallsEnabled by remember(appSettings.configVersion) { mutableStateOf(appSettings.audioCallsEnabled) }
+    var videoCallsEnabled by remember(appSettings.configVersion) { mutableStateOf(appSettings.videoCallsEnabled) }
+    var audioCallRate by remember(appSettings.configVersion) { mutableStateOf(appSettings.audioCallCoinsPerMin.toString()) }
+    var videoCallRate by remember(appSettings.configVersion) { mutableStateOf(appSettings.videoCallCoinsPerMin.toString()) }
+    var callBillingMode by remember(appSettings.configVersion) { mutableStateOf(appSettings.callBillingMode) }
+    var callReceiverPct by remember(appSettings.configVersion) { mutableStateOf(appSettings.callReceiverRewardPercent.toString()) }
+    var callMinLevel by remember(appSettings.configVersion) { mutableStateOf(appSettings.callMinWealthLevel.toString()) }
+    var callFriendsOnly by remember(appSettings.configVersion) { mutableStateOf(appSettings.callMutualFriendsOnly) }
+    var callMaxMinutes by remember(appSettings.configVersion) { mutableStateOf(appSettings.callMaxDurationMinutes.toString()) }
+    var pkDefaultDurationSecs by remember(appSettings.configVersion) { mutableStateOf(appSettings.pkDefaultDurationSeconds.toString()) }
+    var pkScoreMultiplier by remember(appSettings.configVersion) { mutableStateOf(appSettings.pkGiftScoreMultiplier.toString()) }
     var requireFace by remember(appSettings.configVersion) { mutableStateOf(appSettings.requireFaceVerificationForLive) }
 
     val parsedRecv = receiverPct.toIntOrNull()?.coerceIn(1, 99) ?: 70
     val computedPlatform = (100 - parsedRecv).coerceIn(1, 99)
+    val parsedAudioRate = (audioCallRate.toIntOrNull() ?: appSettings.audioCallCoinsPerMin).coerceIn(0, 100_000)
+    val parsedVideoRate = (videoCallRate.toIntOrNull() ?: appSettings.videoCallCoinsPerMin).coerceIn(0, 100_000)
+    val parsedCallRecvPct = (callReceiverPct.toIntOrNull() ?: appSettings.callReceiverRewardPercent).coerceIn(0, 90)
+    val parsedCallMinLv = (callMinLevel.toIntOrNull() ?: appSettings.callMinWealthLevel).coerceIn(0, 100)
+    val parsedCallMaxMin = (callMaxMinutes.toIntOrNull() ?: appSettings.callMaxDurationMinutes).coerceIn(1, 240)
+    val parsedPkDurationSecs = (pkDefaultDurationSecs.toIntOrNull() ?: appSettings.pkDefaultDurationSeconds).coerceIn(60, 1800)
+    val parsedPkMultiplier = (pkScoreMultiplier.toDoubleOrNull() ?: appSettings.pkGiftScoreMultiplier).coerceIn(0.1, 10.0)
 
     LazyColumn(
         modifier = Modifier
@@ -653,6 +671,71 @@ private fun EconomySettingsSection(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            AdminSectionCard(title = "Calling Security & Coin Billing (Live Control)") {
+                Text(
+                    text = "Set how many Coins are deducted per ${if (callBillingMode == "per_call") "call (flat)" else "minute"} for Audio & Video calls. Receiver earns $parsedCallRecvPct% as Diamonds; Platform keeps ${100 - parsedCallRecvPct}%.",
+                    color = AdminGold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(8.dp))
+                AdminToggleRow("Master Calling Enabled", callsEnabled) { callsEnabled = it }
+                AdminToggleRow("Audio Calls Enabled", audioCallsEnabled) { audioCallsEnabled = it }
+                AdminToggleRow("Video Calls Enabled", videoCallsEnabled) { videoCallsEnabled = it }
+                AdminToggleRow("Security: Mutual Friends Only", callFriendsOnly) { callFriendsOnly = it }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    FilterChip(
+                        selected = callBillingMode == "per_minute",
+                        onClick = { callBillingMode = "per_minute" },
+                        label = { Text("Per Minute", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f).testTag("admin_call_mode_per_min")
+                    )
+                    FilterChip(
+                        selected = callBillingMode == "per_call",
+                        onClick = { callBillingMode = "per_call" },
+                        label = { Text("Per Call (Flat)", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
+                        modifier = Modifier.weight(1f).testTag("admin_call_mode_per_call")
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                AdminNumberField(
+                    "Audio Call Cost (Coins ${if (callBillingMode == "per_call") "per call" else "per min"}, 0 = Free)",
+                    audioCallRate,
+                    { audioCallRate = it },
+                    "admin_input_audio_call_rate"
+                )
+                Spacer(Modifier.height(8.dp))
+                AdminNumberField(
+                    "Video Call Cost (Coins ${if (callBillingMode == "per_call") "per call" else "per min"}, 0 = Free)",
+                    videoCallRate,
+                    { videoCallRate = it },
+                    "admin_input_video_call_rate"
+                )
+                Spacer(Modifier.height(8.dp))
+                AdminNumberField(
+                    "Call Receiver Diamond Share % (0–90)",
+                    callReceiverPct,
+                    { callReceiverPct = it },
+                    "admin_input_call_recv_pct"
+                )
+                Spacer(Modifier.height(8.dp))
+                AdminNumberField(
+                    "Security: Min Wealth Level to Call (0 = All Users)",
+                    callMinLevel,
+                    { callMinLevel = it },
+                    "admin_input_call_min_level"
+                )
+                Spacer(Modifier.height(8.dp))
+                AdminNumberField(
+                    "Security: Max Call Duration Cap (Minutes, 1–240)",
+                    callMaxMinutes,
+                    { callMaxMinutes = it },
+                    "admin_input_call_max_min"
+                )
+            }
+        }
         item {
             AdminSectionCard(title = "Revenue Split & Commissions (Live Backend)") {
                 Text(
@@ -677,12 +760,35 @@ private fun EconomySettingsSection(
             }
         }
         item {
+            AdminSectionCard(title = "PK Battle Backend Engine (Server-Authoritative)") {
+                Text(
+                    text = "Default timer: ${parsedPkDurationSecs}s (${parsedPkDurationSecs / 60} min) • Verified Gift-to-PK Score Multiplier: ${parsedPkMultiplier}x. Enforced server-side by Cloud Functions.",
+                    color = AdminGold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(8.dp))
+                AdminNumberField(
+                    "Default PK Duration (Seconds, 60–1800)",
+                    pkDefaultDurationSecs,
+                    { pkDefaultDurationSecs = it },
+                    "admin_input_pk_duration_secs"
+                )
+                Spacer(Modifier.height(8.dp))
+                AdminTextField(
+                    "PK Gift Score Multiplier (0.1 – 10.0x)",
+                    pkScoreMultiplier,
+                    { pkScoreMultiplier = it },
+                    "admin_input_pk_score_multiplier"
+                )
+            }
+        }
+        item {
             AdminSectionCard(title = "Global Announcement Ticker & Platform Switches") {
                 AdminTextField("Global Ticker Announcement", announcement, { announcement = it }, "admin_input_global_announcement")
                 Spacer(Modifier.height(8.dp))
                 AdminToggleRow("Maintenance Mode", maintenance) { maintenance = it }
                 AdminToggleRow("Party Rooms Enabled", partyEnabled) { partyEnabled = it }
-                AdminToggleRow("Audio & Video Calls Enabled", callsEnabled) { callsEnabled = it }
                 AdminToggleRow("Require Face Verification for Live", requireFace) { requireFace = it }
             }
         }
@@ -701,6 +807,17 @@ private fun EconomySettingsSection(
                             maintenanceMode = maintenance,
                             partyRoomsEnabled = partyEnabled,
                             callsEnabled = callsEnabled,
+                            audioCallsEnabled = audioCallsEnabled,
+                            videoCallsEnabled = videoCallsEnabled,
+                            audioCallCoinsPerMin = parsedAudioRate,
+                            videoCallCoinsPerMin = parsedVideoRate,
+                            callBillingMode = callBillingMode,
+                            callReceiverRewardPercent = parsedCallRecvPct,
+                            callMinWealthLevel = parsedCallMinLv,
+                            callMutualFriendsOnly = callFriendsOnly,
+                            callMaxDurationMinutes = parsedCallMaxMin,
+                            pkDefaultDurationSeconds = parsedPkDurationSecs,
+                            pkGiftScoreMultiplier = parsedPkMultiplier,
                             requireFaceVerificationForLive = requireFace
                         )
                     )
@@ -720,7 +837,7 @@ private fun EconomySettingsSection(
                     Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                 }
-                Text("Save & Sync Economy Settings", fontWeight = FontWeight.ExtraBold)
+                Text("Save & Sync Economy & Calling Settings", fontWeight = FontWeight.ExtraBold)
             }
         }
     }

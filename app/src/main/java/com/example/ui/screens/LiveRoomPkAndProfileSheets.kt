@@ -24,7 +24,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
@@ -54,12 +65,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.ui.layout.ContentScale
 import com.example.data.*
 import com.example.data.level.LevelConfig
+import com.example.data.pk.PkBattleDoc
 import com.example.ui.components.CompactCharmLevelBadge
 import com.example.ui.components.CompactLevelBadge
 import com.example.ui.components.FramedUserAvatar
 import com.example.ui.components.LalaAsyncImage
 import com.example.ui.components.LalaAvatarBadge
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.tasks.await
 
 private val PkPurpleStart = Color(0xFF9B4DFF)
@@ -1229,29 +1242,43 @@ fun LivePkMatchSheet(
     onSendPkInvite: (targetRoom: LiveRoom, mode: String, durationSeconds: Int) -> Unit,
     onEndPk: () -> Unit,
     onInspectHost: (LiveRoom) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    defaultDurationSeconds: Int = 300,
+    pkBattleHistory: List<PkBattleDoc> = emptyList(),
+    onSendPkInviteById: (targetIdQuery: String, mode: String, durationSeconds: Int) -> Unit = { _, _, _ -> },
+    onCancelPkInvite: (invitationId: String) -> Unit = {}
 ) {
     var selectedMode by remember { mutableIntStateOf(0) } // 0 = Random PK, 1 = Friends PK, 2 = Team PK
     var teamSubTab by remember { mutableIntStateOf(0) } // 0 = Friends, 1 = Popular, 2 = Followers, 3 = Recently
     var searchIdQuery by remember { mutableStateOf("") }
-    var durationSeconds by remember { mutableIntStateOf(180) } // 3 min default matching 02:57
+    var durationSeconds by remember(defaultDurationSeconds) {
+        mutableIntStateOf(defaultDurationSeconds.coerceIn(60, 1800))
+    }
     var showRulesDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
 
     val isSearchingRandom = !activeRandomSearchId.isNullOrBlank()
-    val pendingTargetUids = remember(pkInvitations, currentRoom.hostUid) {
+    val pendingInviteByTargetUid = remember(pkInvitations, currentRoom.hostUid) {
+        val nowMs = System.currentTimeMillis()
         pkInvitations
-            .filter { it.fromUid == currentRoom.hostUid && it.status == "pending" }
-            .map { it.targetUid }
-            .toSet()
+            .filter {
+                it.fromUid == currentRoom.hostUid &&
+                    it.status == "pending" &&
+                    (it.expiresAtMillis == 0L || it.expiresAtMillis > nowMs)
+            }
+            .associate { it.targetUid to it.id }
     }
-    val liveCandidates = remember(otherLiveRooms, currentRoom.id, currentRoom.hostUid) {
+    val pendingTargetUids = remember(pendingInviteByTargetUid) { pendingInviteByTargetUid.keys }
+    val currentIsVideo = remember(currentRoom.roomType, currentRoom.liveType, currentRoom.videoParty) {
+        com.example.data.live.LiveRoomLifecycleEngine.isVideoRoom(currentRoom)
+    }
+    val liveCandidates = remember(otherLiveRooms, currentRoom.id, currentRoom.hostUid, currentIsVideo) {
         otherLiveRooms
             .filter {
                 it.id != currentRoom.id &&
                     it.hostUid != currentRoom.hostUid &&
-                    com.example.data.live.LiveRoomLifecycleEngine.isVideoRoom(it) &&
+                    com.example.data.live.LiveRoomLifecycleEngine.isVideoRoom(it) == currentIsVideo &&
                     com.example.data.live.LiveRoomLifecycleEngine.isRoomActiveAndFresh(it)
             }
             .distinctBy { it.hostUid }
@@ -1518,6 +1545,22 @@ fun LivePkMatchSheet(
                                         modifier = Modifier.fillMaxWidth().testTag("pk_friends_search_input")
                                     )
                                 }
+                                if (searchIdQuery.trim().length >= 4) {
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Brush.horizontalGradient(listOf(PkPurpleStart, PkPurpleEnd)))
+                                            .clickable {
+                                                onSendPkInviteById(searchIdQuery.trim(), "friends", durationSeconds)
+                                                searchIdQuery = ""
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                            .testTag("pk_invite_by_id_btn")
+                                    ) {
+                                        Text("Invite", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
                         Spacer(Modifier.height(12.dp))
@@ -1531,8 +1574,10 @@ fun LivePkMatchSheet(
                         PkLiveHostList(
                             rooms = filteredFriendsRooms,
                             pendingTargetUids = pendingTargetUids,
-                            emptyText = "No friends are currently live. When another host starts Live, tap PK to send an invite!",
+                            pendingInviteByTargetUid = pendingInviteByTargetUid,
+                            emptyText = "No friends are currently live. Enter a Host ID above or tap PK when a friend goes live!",
                             onInvite = { target -> onSendPkInvite(target, "friends", durationSeconds) },
+                            onCancelInvite = onCancelPkInvite,
                             onInspectHost = onInspectHost,
                             modifier = Modifier.weight(1f)
                         )
@@ -1576,8 +1621,10 @@ fun LivePkMatchSheet(
                         PkLiveHostList(
                             rooms = teamFilteredRooms,
                             pendingTargetUids = pendingTargetUids,
+                            pendingInviteByTargetUid = pendingInviteByTargetUid,
                             emptyText = "No live hosts available for Team PK right now.",
                             onInvite = { target -> onSendPkInvite(target, "team", durationSeconds) },
+                            onCancelInvite = onCancelPkInvite,
                             onInspectHost = onInspectHost,
                             modifier = Modifier.weight(1f)
                         )
@@ -1625,21 +1672,43 @@ fun LivePkMatchSheet(
     }
 
     if (showHistoryDialog) {
-        val recent = pkInvitations.filter { it.fromUid == currentRoom.hostUid || it.targetUid == currentRoom.hostUid }.take(10)
+        val recentInvites = pkInvitations.filter { it.fromUid == currentRoom.hostUid || it.targetUid == currentRoom.hostUid }.take(10)
         AlertDialog(
             onDismissRequest = { showHistoryDialog = false },
             title = { Text("Recent PK Matches", fontWeight = FontWeight.Bold) },
             text = {
-                if (recent.isEmpty()) {
+                if (pkBattleHistory.isEmpty() && recentInvites.isEmpty()) {
                     Text("No recent PK history yet.", fontSize = 13.sp, color = CardInkMuted)
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        recent.forEach { item ->
-                            val opp = if (item.fromUid == currentRoom.hostUid) item.targetName.ifBlank { "Searching..." } else item.fromName
+                        pkBattleHistory.take(8).forEach { battle ->
+                            val myScore = battle.scoreForHost(currentRoom.hostUid)
+                            val oppScore = battle.opponentScoreForHost(currentRoom.hostUid)
+                            val oppName = battle.opponentNameForHost(currentRoom.hostUid).ifBlank { "Opponent" }
+                            val resultTag = when {
+                                battle.winnerId.equals("draw", ignoreCase = true) -> "DRAW"
+                                battle.winnerId == currentRoom.hostUid -> "WIN"
+                                else -> "LOSS"
+                            }
                             Text(
-                                text = "• ${item.mode.uppercase()} vs $opp (${item.status})",
-                                fontSize = 12.5.sp
+                                text = "• [$resultTag] vs $oppName ($myScore - $oppScore)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = when (resultTag) {
+                                    "WIN" -> Color(0xFF16A34A)
+                                    "DRAW" -> Color(0xFFD97706)
+                                    else -> CardInkPrimary
+                                }
                             )
+                        }
+                        if (pkBattleHistory.isEmpty()) {
+                            recentInvites.forEach { item ->
+                                val opp = if (item.fromUid == currentRoom.hostUid) item.targetName.ifBlank { "Searching..." } else item.fromName
+                                Text(
+                                    text = "• ${item.mode.uppercase()} vs $opp (${item.status})",
+                                    fontSize = 12.5.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -1707,8 +1776,10 @@ private fun PkModeCard(
 private fun PkLiveHostList(
     rooms: List<LiveRoom>,
     pendingTargetUids: Set<String>,
+    pendingInviteByTargetUid: Map<String, String> = emptyMap(),
     emptyText: String,
     onInvite: (LiveRoom) -> Unit,
+    onCancelInvite: (String) -> Unit = {},
     onInspectHost: (LiveRoom) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1734,6 +1805,7 @@ private fun PkLiveHostList(
             items(rooms, key = { it.id }) { target ->
                 val isBusy = target.pkActive
                 val isInvited = target.hostUid in pendingTargetUids
+                val pendingInviteId = pendingInviteByTargetUid[target.hostUid]
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1784,10 +1856,13 @@ private fun PkLiveHostList(
                         isInvited -> {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFFEDE9FE)
+                                color = Color(0xFFEDE9FE),
+                                modifier = Modifier.clickable(enabled = !pendingInviteId.isNullOrBlank()) {
+                                    pendingInviteId?.let(onCancelInvite)
+                                }
                             ) {
                                 Text(
-                                    text = "Invited",
+                                    text = "Cancel",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = PkPurpleEnd,
@@ -1823,6 +1898,23 @@ fun IncomingPkInviteBanner(
     onDecline: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var secondsLeft by remember(invite.id, invite.expiresAtMillis) {
+        mutableIntStateOf(
+            if (invite.expiresAtMillis > 0L) {
+                ((invite.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
+            } else 30
+        )
+    }
+    LaunchedEffect(invite.id, invite.expiresAtMillis) {
+        while (secondsLeft > 0) {
+            delay(1000L)
+            secondsLeft = if (invite.expiresAtMillis > 0L) {
+                ((invite.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
+            } else {
+                (secondsLeft - 1).coerceAtLeast(0)
+            }
+        }
+    }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = Color(0xF519102E),
@@ -1843,13 +1935,14 @@ fun IncomingPkInviteBanner(
             ProfileThumbCircle(invite.fromAvatar, invite.fromName, 44.dp)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "⚡ ${invite.mode.replaceFirstChar { it.uppercase() }} PK Challenge",
+                    text = "⚡ ${invite.mode.replaceFirstChar { it.uppercase() }} PK Challenge • ${secondsLeft}s",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFFFDE68A)
                 )
+                val senderTag = invite.fromLalaId.takeIf { it.isNotBlank() }?.let { " (ID: $it)" }.orEmpty()
                 Text(
-                    text = "${invite.fromName} invited you to PK (${invite.durationSeconds / 60} min)",
+                    text = "${invite.fromName}$senderTag invited you to PK (${invite.durationSeconds / 60} min)",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,

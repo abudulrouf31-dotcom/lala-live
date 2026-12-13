@@ -20,8 +20,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Stars
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -367,14 +380,9 @@ fun UserProfileDetailScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                BlueTickBadge(
-                                    blueTickVerified = profile?.blueTickVerified == true,
-                                    faceVerificationStatus = profile?.faceVerificationStatus,
-                                    size = 20.dp
-                                )
                             }
 
-                            // Unified Wealth Level + Charm Level + ID copy pill + Face Status
+                            // Unified HD Wealth Level + Charm Level + ID copy pill
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -406,11 +414,6 @@ fun UserProfileDetailScreen(
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Medium
                                         )
-                                        BlueTickBadge(
-                                            blueTickVerified = profile?.blueTickVerified == true,
-                                            faceVerificationStatus = profile?.faceVerificationStatus,
-                                            size = 12.dp
-                                        )
                                         Icon(
                                             imageVector = Icons.Outlined.ContentCopy,
                                             contentDescription = "Copy ID",
@@ -419,12 +422,6 @@ fun UserProfileDetailScreen(
                                         )
                                     }
                                 }
-                                FaceVerificationStatusChip(
-                                    statusCode = profile?.faceVerificationStatus,
-                                    blueTickVerified = profile?.blueTickVerified == true,
-                                    darkSurface = true,
-                                    modifier = Modifier.clickable(onClick = onOpenAuthentication)
-                                )
                             }
 
                             // Following · Followers Row
@@ -792,41 +789,6 @@ fun UserProfileDetailScreen(
                                                             fontSize = 13.sp,
                                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                                         )
-                                                    }
-
-                                                    // Facial Authentication Chip
-                                                    Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = Color(0xFFF4ECFF),
-                                                        border = BorderStroke(0.8.dp, LalaLuxuryColors.LavenderBorder),
-                                                        modifier = Modifier
-                                                            .clickable(onClick = onOpenAuthentication)
-                                                            .testTag("profile_detail_facial_auth_chip")
-                                                    ) {
-                                                        Row(
-                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Verified,
-                                                                contentDescription = null,
-                                                                tint = LalaLuxuryColors.RoyalPurple,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                            Text(
-                                                                text = "Facial Authentication",
-                                                                color = ProfileInkDark,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                fontSize = 13.sp
-                                                            )
-                                                            Icon(
-                                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                                contentDescription = null,
-                                                                tint = LalaLuxuryColors.RoyalPurple,
-                                                                modifier = Modifier.size(15.dp)
-                                                            )
-                                                        }
                                                     }
                                                 }
 

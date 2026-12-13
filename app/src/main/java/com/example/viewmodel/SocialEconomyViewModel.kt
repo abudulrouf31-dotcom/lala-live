@@ -87,9 +87,15 @@ class SocialEconomyViewModel(
     private val _snackbar = MutableStateFlow<String?>(null)
     val snackbar: StateFlow<String?> = _snackbar.asStateFlow()
 
-    /** Incoming call waiting for current user to Accept or Reject. */
+    /** Incoming call waiting for current user to Accept or Reject (ignores stale >60s crashed rings). */
     val incomingRingingCall: StateFlow<CallSession?> = _callSessions.map { list ->
-        list.firstOrNull { it.calleeUid == currentUid && it.status == "ringing" }
+        val nowMs = com.example.data.live.LiveRoomLifecycleEngine.calibratedNowMillis()
+        list.firstOrNull { call ->
+            if (call.calleeUid != currentUid || call.status != "ringing") return@firstOrNull false
+            val tsSec = call.updatedAt?.seconds ?: call.createdAt?.seconds ?: 0L
+            if (tsSec <= 0L) true
+            else (nowMs - (tsSec * 1000L)) in -30_000L..65_000L
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _isLoadingMoreProfiles = MutableStateFlow(false)
@@ -602,11 +608,25 @@ class SocialEconomyViewModel(
         }
     }
 
-    // --- AUDIO & VIDEO CALLS ---
+    // --- AUDIO & VIDEO CALLS (WITH ADMIN SECURITY & REAL-TIME COIN BILLING) ---
 
-    fun initiateCall(me: UserProfile, calleeUid: String, calleeName: String, callType: String) {
+    fun initiateCall(
+        me: UserProfile,
+        calleeUid: String,
+        calleeName: String,
+        callType: String,
+        appSettings: AppSettings = AppSettings()
+    ) {
         viewModelScope.launch {
-            repo.startCall(me, calleeUid, calleeName, callType)
+            val isMutual = calleeUid in friendUids()
+            repo.startCall(
+                me = me,
+                calleeUid = calleeUid,
+                calleeName = calleeName,
+                callType = callType,
+                appSettings = appSettings,
+                isMutualFriend = isMutual
+            )
                 .onSuccess { session -> _activeCall.value = session }
                 .onFailure { _snackbar.value = it.message ?: "Unable to place call" }
         }
@@ -622,17 +642,61 @@ class SocialEconomyViewModel(
 
     fun rejectIncomingCall(call: CallSession) {
         viewModelScope.launch {
-            repo.updateCallStatus(call, "rejected", 0)
+            repo.updateCallStatus(call, "rejected", 0, endedByUid = currentUid, endReason = "rejected")
             if (_activeCall.value?.id == call.id) _activeCall.value = null
         }
     }
 
-    fun endActiveCall(durationSeconds: Int) {
+    fun chargeActiveCallInterval(
+        call: CallSession,
+        minuteIndex: Int,
+        onBalanceExhausted: () -> Unit = {},
+        onCoinsCharged: () -> Unit = {}
+    ) {
+        if (call.callerUid != currentUid || call.status != "active") return
+        viewModelScope.launch {
+            repo.chargeCallInterval(call, minuteIndex)
+                .onSuccess { tick ->
+                    if (tick.insufficientBalance) {
+                        _snackbar.value = "Call ended: insufficient coins for next minute."
+                        endActiveCall(
+                            durationSeconds = ((minuteIndex - 1).coerceAtLeast(0)) * 60,
+                            reason = "insufficient_coins"
+                        )
+                        onBalanceExhausted()
+                    } else {
+                        _activeCall.value = _activeCall.value?.let { cur ->
+                            if (cur.id == call.id) {
+                                cur.copy(
+                                    billedMinutes = tick.billedMinutes,
+                                    totalCoinsCharged = tick.totalCoinsCharged,
+                                    receiverDiamondsAwarded = tick.receiverDiamondsAwarded
+                                )
+                            } else cur
+                        }
+                        if (tick.chargedCoins > 0L) {
+                            onCoinsCharged()
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _snackbar.value = err.message ?: "Call billing error"
+                }
+        }
+    }
+
+    fun endActiveCall(durationSeconds: Int, reason: String? = null) {
         val call = _activeCall.value ?: return
         val endStatus = if (call.status == "ringing" && call.callerUid == currentUid) "missed" else "ended"
         _activeCall.value = null
         viewModelScope.launch {
-            repo.updateCallStatus(call, endStatus, durationSeconds)
+            repo.updateCallStatus(
+                call = call,
+                newStatus = endStatus,
+                durationSeconds = durationSeconds,
+                endedByUid = currentUid,
+                endReason = reason ?: endStatus
+            )
         }
     }
 
@@ -677,8 +741,8 @@ class SocialEconomyViewModel(
         sourceType: String = "live_gift",
         onSuccess: ((GiftTransaction) -> Unit)? = null
     ) {
-        if (receiverUid.isBlank() || receiverUid == sender.userId) {
-            _snackbar.value = "Cannot send gifts to yourself."
+        if (receiverUid.isBlank()) {
+            _snackbar.value = "Select a recipient first."
             return
         }
         if (quantity !in 1..WalletEconomyCalculator.MAX_GIFT_QUANTITY) {

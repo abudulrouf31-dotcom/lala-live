@@ -77,6 +77,8 @@ data class PublicProfile(
 ) {
     fun hasActiveBlueTick(): Boolean =
         blueTickVerified && faceVerificationStatus.equals("verified", ignoreCase = true)
+
+    fun isEffectivelyOnline(): Boolean = online
 }
 
 @Keep
@@ -141,8 +143,26 @@ data class CallSession(
     val callType: String = "audio", // audio, video
     val status: String = "ringing", // ringing, active, ended, rejected, missed
     val durationSeconds: Int = 0,
+    val coinsPerMinute: Int = 0,
+    val billingMode: String = "per_minute", // per_minute, per_call
+    val receiverRewardPercent: Int = 50,
+    val maxDurationMinutes: Int = 60,
+    val billedMinutes: Int = 0,
+    val totalCoinsCharged: Long = 0L,
+    val receiverDiamondsAwarded: Long = 0L,
+    val endedByUid: String? = null,
+    val endReason: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class CallBillingTickResult(
+    val chargedCoins: Long,
+    val remainingCoins: Long,
+    val billedMinutes: Int,
+    val totalCoinsCharged: Long,
+    val receiverDiamondsAwarded: Long,
+    val insufficientBalance: Boolean = false
 )
 
 @Keep

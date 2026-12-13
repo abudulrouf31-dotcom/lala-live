@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Male
 import androidx.compose.material.icons.filled.Female
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.rounded.AdminPanelSettings
@@ -75,7 +76,12 @@ import com.example.data.StaffRole
 import com.example.data.UserProfile
 import com.example.data.level.LevelConfig
 import com.example.data.level.LevelProgressionEngine
-import com.example.ui.components.BlueTickBadge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import com.example.ui.components.CompactVipTierBadge
 import com.example.ui.components.FramedUserAvatar
 import com.example.ui.components.countryFlag
 import com.example.ui.theme.LocalLalaBrand
@@ -92,29 +98,7 @@ enum class ProfileDestination {
     COIN_SELLER_PORTAL, BD_PORTAL, HOST_PORTAL,
     SOCIAL_HUB, MY_AGENCY, GIFT_CENTER, CALL_HISTORY, COSMETICS_CENTER,
     DEVICE_MANAGEMENT, CUSTOMER_SERVICE, FANS_CLUB, GAMES, EVENT_CENTER, SELLING_COINS,
-    ADMIN_PANEL, OWNER_UNLIMITED_COINS, OWNER_CHANGE_ID, PAYROLL
-}
-
-private enum class ComingSoonFeature(
-    val title: String,
-    val subtitle: String,
-    val detail: String
-) {
-    VIP(
-        title = "VIP Privileges",
-        subtitle = "King of Kings & Royal Tiers",
-        detail = "Official VIP tiers, exclusive entry effects, and royal room privileges are being prepared and will launch soon."
-    ),
-    GUARDIAN(
-        title = "Guardian System",
-        subtitle = "Official Purchasable Room Guardians",
-        detail = "Purchasable Silver, Gold, and Royal Guardian badges with room protection and entry spotlights are coming soon."
-    ),
-    SUPPORT_FUND(
-        title = "Support Fund",
-        subtitle = "Agency & Creator Growth Fund",
-        detail = "The official LALA LIVE Support Fund program for agencies and top hosts is coming soon."
-    )
+    ADMIN_PANEL, OWNER_UNLIMITED_COINS, OWNER_CHANGE_ID, PAYROLL, SUPPORT_FUND, VIDEO_MATCH
 }
 
 private val MePrimaryInk: Color
@@ -157,6 +141,8 @@ fun ProfileScreen(
     onOpenSocialTab: (Int) -> Unit = {},
     onOpenProfileDetail: () -> Unit = {},
     onOpenEditData: () -> Unit = {},
+    onSelectThemePreset: (String) -> Unit = {},
+    onToggleDarkMode: (Boolean) -> Unit = {},
     onNavigate: (ProfileDestination) -> Unit
 ) {
     // Keep signature backwards-compatible with MainActivity.
@@ -203,9 +189,11 @@ fun ProfileScreen(
         NumberFormat.getIntegerInstance(Locale.US).format(effectivePoints)
     }
 
-    var comingSoonFeature by remember { mutableStateOf<ComingSoonFeature?>(null) }
+    @Suppress("UNUSED_EXPRESSION")
+    onSelectThemePreset; onToggleDarkMode
     var visitorsPopup by remember { mutableStateOf(false) }
     var levelProgressDialogIsWealth by remember { mutableStateOf<Boolean?>(null) }
+    var showWealthFlipCard by remember { mutableStateOf(false) }
     val brand = LocalLalaBrand.current
     val canvasBrush = lalaScreenCanvasBrush()
 
@@ -276,16 +264,17 @@ fun ProfileScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (profile?.hasActiveBlueTick() == true) {
-                                BlueTickBadge(
-                                    blueTickVerified = true,
-                                    faceVerificationStatus = profile.faceVerificationStatus,
-                                    size = 18.dp
+                            val activeVip = profile?.vipTier ?: 0
+                            if (activeVip > 0) {
+                                CompactVipTierBadge(
+                                    vipTier = activeVip,
+                                    active = true,
+                                    onClick = { onNavigate(ProfileDestination.VIP) }
                                 )
                             }
                         }
 
-                        // User's Selected Country Flag + Tiny Compact Gender/Age Pill + Sleek Wealth & Charm Badges
+                        // User's Selected Country Flag + Tiny Compact Gender/Age Pill + Sleek HD Wealth & Charm Badges
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -302,23 +291,23 @@ fun ProfileScreen(
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (isFemale) Color(0xFFFF74AE) else Color(0xFF66B2FF),
-                                modifier = Modifier.height(17.dp)
+                                modifier = Modifier.height(19.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 5.5.dp),
+                                    modifier = Modifier.padding(horizontal = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(1.5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Icon(
                                         imageVector = if (isFemale) Icons.Default.Female else Icons.Default.Male,
                                         contentDescription = null,
                                         tint = Color.White,
-                                        modifier = Modifier.size(9.5.dp)
+                                        modifier = Modifier.size(10.dp)
                                     )
                                     Text(
                                         text = "$displayAge",
                                         color = Color.White,
-                                        fontSize = 9.5.sp,
+                                        fontSize = 10.sp,
                                         lineHeight = 11.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
@@ -327,13 +316,79 @@ fun ProfileScreen(
 
                             com.example.ui.components.CompactLevelBadge(
                                 level = displayUserLevel,
-                                onClick = { levelProgressDialogIsWealth = true }
+                                onClick = { showWealthFlipCard = !showWealthFlipCard }
                             )
 
                             com.example.ui.components.CompactCharmLevelBadge(
                                 level = (profile?.charmLevel ?: 0).coerceAtLeast(1),
                                 onClick = { levelProgressDialogIsWealth = false }
                             )
+                        }
+
+                        // Compact Inline Wealth Level Flip / Progress Pill (reveals percentage cleanly without full-screen clutter)
+                        AnimatedVisibility(
+                            visible = showWealthFlipCard,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            val pct = (levelSnapshot.progressFraction * 100f).toInt().coerceIn(0, 100)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = brand.cardSurface,
+                                border = BorderStroke(0.9.dp, brand.accentPrimary.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 2.dp)
+                                    .clickable { onNavigate(ProfileDestination.LEVEL) }
+                                    .testTag("profile_wealth_compact_flip_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Wealth Lv.$displayUserLevel • $pct%",
+                                            color = brand.inkPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = if (levelSnapshot.remainingCoinsToNext > 0L) {
+                                                "${NumberFormat.getIntegerInstance(Locale.US).format(levelSnapshot.remainingCoinsToNext)} to Lv.${displayUserLevel + 1}"
+                                            } else {
+                                                "Max Level"
+                                            },
+                                            color = brand.accentPrimary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(brand.cardBorder.copy(alpha = 0.5f))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(levelSnapshot.progressFraction.coerceIn(0.03f, 1f))
+                                                .height(5.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        listOf(brand.accentPrimary, brand.gold)
+                                                    )
+                                                )
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         // Copyable Numeric ID
@@ -413,16 +468,17 @@ fun ProfileScreen(
                 }
             }
 
-            // 3. Compact Luxury Gold "King of Kings" VIP Strip (Coming Soon)
+            // 3. Compact Luxury Gold VIP 1–10 Strip
             item(key = "me_vip_bar") {
+                val activeVipTier = (profile?.vipTier ?: 0).coerceIn(0, 10)
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     color = Color.Transparent,
-                    shadowElevation = 2.dp,
+                    shadowElevation = 3.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(
                             Brush.horizontalGradient(
                                 listOf(Color(0xFF1A130C), Color(0xFF4A351C), Color(0xFF8C6630))
@@ -434,7 +490,7 @@ fun ProfileScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -444,7 +500,7 @@ fun ProfileScreen(
                             verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
                             Text(
-                                text = "King of Kings",
+                                text = if (activeVipTier > 0) "VIP $activeVipTier Royal Member" else "Royal VIP 1 – VIP 10",
                                 color = Color(0xFFFFF2D1),
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -452,7 +508,7 @@ fun ProfileScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Become and enjoy exclusive privileges",
+                                text = if (activeVipTier > 0) "Exclusive Frame, Entry Effects & Perks Active" else "Unlock VIP Frames, Entry Rides, Stealth & Anti-Kick",
                                 color = Color(0xFFE6D0A1),
                                 fontSize = 11.sp,
                                 maxLines = 1,
@@ -471,7 +527,7 @@ fun ProfileScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Activate",
+                                text = if (activeVipTier > 0) "Upgrade" else "Activate",
                                 color = Color(0xFF3A2305),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -698,7 +754,7 @@ fun ProfileScreen(
                                     kind = MeLineIconKind.SUPPORT_FUND,
                                     label = "Support fund",
                                     testTagName = "me_tile_support_fund",
-                                    onClick = { comingSoonFeature = ComingSoonFeature.SUPPORT_FUND },
+                                    onClick = { onNavigate(ProfileDestination.SUPPORT_FUND) },
                                     modifier = Modifier.weight(1f)
                                 )
                                 if (isCeo) {
@@ -792,7 +848,7 @@ fun ProfileScreen(
                                 kind = MeLineIconKind.GUARDIAN,
                                 label = "Guardian",
                                 testTagName = "me_tile_guardian",
-                                onClick = { comingSoonFeature = ComingSoonFeature.GUARDIAN },
+                                onClick = { onNavigate(ProfileDestination.GUARDIAN) },
                                 modifier = Modifier.weight(1f)
                             )
                             MeOutlineServiceTile(
@@ -886,14 +942,6 @@ fun ProfileScreen(
                 }
             }
         }
-    }
-
-    // Coming Soon Modal for VIP, Guardian, and Support Fund
-    comingSoonFeature?.let { feature ->
-        MeComingSoonDialog(
-            feature = feature,
-            onDismiss = { comingSoonFeature = null }
-        )
     }
 
     // Visitors Summary Dialog
@@ -1090,120 +1138,3 @@ private fun MeWalletActionCard(
     }
 }
 
-@Composable
-private fun MeComingSoonDialog(
-    feature: ComingSoonFeature,
-    onDismiss: () -> Unit
-) {
-    val brand = LocalLalaBrand.current
-    val icon = when (feature) {
-        ComingSoonFeature.VIP -> Icons.Rounded.WorkspacePremium
-        ComingSoonFeature.GUARDIAN -> Icons.Rounded.Shield
-        ComingSoonFeature.SUPPORT_FUND -> Icons.Rounded.VolunteerActivism
-    }
-    val accent = when (feature) {
-        ComingSoonFeature.VIP -> brand.gold
-        ComingSoonFeature.GUARDIAN -> brand.accentPrimary
-        ComingSoonFeature.SUPPORT_FUND -> Color(0xFF0EA5E9)
-    }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = brand.cardSurface,
-            border = BorderStroke(1.dp, brand.cardBorder),
-            shadowElevation = 12.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("coming_soon_dialog_${feature.name.lowercase()}")
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = feature.title,
-                        tint = accent,
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = brand.gold.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, brand.gold.copy(alpha = 0.45f))
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = brand.gold,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "COMING SOON",
-                            color = brand.gold,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.8.sp
-                        )
-                    }
-                }
-
-                Text(
-                    text = feature.title,
-                    color = brand.inkPrimary,
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                    textAlign = TextAlign.Center
-                )
-
-                Text(
-                    text = feature.subtitle,
-                    color = accent,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    textAlign = TextAlign.Center
-                )
-
-                Text(
-                    text = feature.detail,
-                    color = brand.inkMuted,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Button(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = brand.accentPrimary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("coming_soon_dismiss_btn")
-                ) {
-                    Text(
-                        text = "Got It",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
-            }
-        }
-    }
-}

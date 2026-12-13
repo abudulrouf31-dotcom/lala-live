@@ -119,6 +119,8 @@ data class UserProfile(
     val faceVerifiedAtMillis: Long = 0L,
     val faceRegistrationBlocked: Boolean = false,
     val faceTemplateId: String? = null,
+    val activePkId: String? = null,
+    val currentLiveRoomId: String? = null,
     val online: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -258,6 +260,9 @@ data class LiveRoom(
     val category: String = "Chatting",
     val language: String = "English",
     val roomType: String = "video",
+    val liveType: String = "VIDEO",
+    val streamId: String = "",
+    val streamPublished: Boolean = false,
     val seatCount: Int = 9,
     val privateRoom: Boolean = false,
     val status: String = "live",
@@ -287,15 +292,20 @@ data class LiveRoom(
     val textBubbleStyle: String = "default",
     val wishTarget: Int = 166,
     val wishProgress: Int = 0,
+    val pkBattleId: String? = null,
     val pkOpponentUid: String? = null,
     val pkOpponentName: String? = null,
     val pkOpponentAvatar: String? = null,
     val pkOpponentRoomId: String? = null,
+    val pkOpponentStreamId: String? = null,
     val pkMode: String = "random", // random, friends, team
     val pkStartedAtMillis: Long = 0L,
+    val pkEndsAtMillis: Long = 0L,
     val pkScoreHost: Int = 0,
     val pkScoreOpponent: Int = 0,
-    val pkDurationSeconds: Int = 240,
+    val pkDurationSeconds: Int = 300,
+    val pkWinnerUid: String? = null,
+    val pkEndedAtMillis: Long = 0L,
     val guardianCount: Int = 0,
     val ambientSoundEnabled: Boolean = false,
     val noiseReductionEnabled: Boolean = true,
@@ -320,17 +330,21 @@ data class LiveRoom(
 data class PkInvitation(
     @DocumentId val id: String = "",
     val mode: String = "random", // random, friends, team
-    val status: String = "pending", // searching, pending, accepted, declined, cancelled, ended
+    val status: String = "pending", // searching, pending, accepted, rejected, declined, cancelled, expired, ended
     val fromUid: String = "",
     val fromName: String = "",
+    val fromLalaId: String = "",
     val fromAvatar: String? = null,
     val fromRoomId: String = "",
     val targetUid: String = "",
     val targetName: String = "",
+    val targetLalaId: String = "",
     val targetAvatar: String? = null,
     val targetRoomId: String = "",
-    val durationSeconds: Int = 180,
+    val durationSeconds: Int = 300,
     val createdAtMillis: Long = 0L,
+    val expiresAtMillis: Long = 0L,
+    val battleId: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -440,6 +454,7 @@ data class SquarePost(
     val giftsCount: Int = 0,
     val giftCoinsTotal: Int = 0,
     val visibility: String = "public",
+    val feedVersion: Int = 0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

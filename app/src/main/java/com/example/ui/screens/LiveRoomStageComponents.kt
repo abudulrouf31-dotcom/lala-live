@@ -25,7 +25,19 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Chair
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -1555,13 +1567,53 @@ fun PkSplitBattleStage(
                         .fillMaxHeight()
                         .background(Brush.verticalGradient(listOf(Color(0xFF311042), Color(0xFF190A26))))
                 ) {
-                    val pkPrimaryRemote = if (!isHost && zegoState.isConfigured) {
+                    val isAudioOnlyPk = com.example.data.live.LiveRoomLifecycleEngine.isAudioPartyRoom(room) && !room.videoParty
+                    val hostSpeakingLevel = zegoState.soundLevelForUser(room.hostUid)
+                    val pkPrimaryRemote = if (!isHost && !isAudioOnlyPk && zegoState.isConfigured) {
                         zegoState.remoteStreams.firstOrNull { it.userId == room.hostUid }
                             ?: zegoState.primaryRemoteVideoStream
                     } else {
                         null
                     }
-                    if (isHost) {
+                    if (isAudioOnlyPk) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (hostSpeakingLevel > 0.12f) 84.dp else 76.dp)
+                                        .clip(CircleShape)
+                                        .border(
+                                            width = if (hostSpeakingLevel > 0.12f) 3.dp else 1.5.dp,
+                                            color = if (hostSpeakingLevel > 0.12f) Color(0xFFEC4899) else Color(0x88FFFFFF),
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    LalaAvatarBadge(
+                                        name = room.hostName,
+                                        avatarUri = room.coverUri,
+                                        size = 70.dp,
+                                        highlightGold = true
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0x88180A26)
+                                ) {
+                                    Text(
+                                        text = if (hostMicMuted) "🔇 Muted" else "🎙 Audio Live",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFFF9A8D4),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (isHost) {
                         if (zegoState.isConfigured) {
                             ZegoLocalPreviewSurface(
                                 onBindView = onBindZegoLocal,
@@ -1661,14 +1713,54 @@ fun PkSplitBattleStage(
                         .background(Brush.verticalGradient(listOf(Color(0xFF0E294B), Color(0xFF0B162C))))
                 ) {
                     val oppName = room.pkOpponentName ?: "Star Rival"
-                    val oppRemoteStream = if (zegoState.isConfigured) {
+                    val isAudioOnlyPkRight = com.example.data.live.LiveRoomLifecycleEngine.isAudioPartyRoom(room) && !room.videoParty
+                    val oppSpeakingLevel = zegoState.soundLevelForUser(room.pkOpponentUid)
+                    val oppRemoteStream = if (!isAudioOnlyPkRight && zegoState.isConfigured) {
                         val oppUid = room.pkOpponentUid.orEmpty()
                         zegoState.remoteStreams.firstOrNull { oppUid.isNotBlank() && it.userId == oppUid }
                             ?: zegoState.remoteStreams.firstOrNull { it.userId != room.hostUid }
                     } else {
                         null
                     }
-                    if (oppRemoteStream != null) {
+                    if (isAudioOnlyPkRight) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (oppSpeakingLevel > 0.12f) 84.dp else 76.dp)
+                                        .clip(CircleShape)
+                                        .border(
+                                            width = if (oppSpeakingLevel > 0.12f) 3.dp else 1.5.dp,
+                                            color = if (oppSpeakingLevel > 0.12f) Color(0xFF38BDF8) else Color(0x88FFFFFF),
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    LalaAvatarBadge(
+                                        name = oppName,
+                                        avatarUri = room.pkOpponentAvatar,
+                                        size = 70.dp,
+                                        highlightGold = false
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = Color(0x880B162C)
+                                ) {
+                                    Text(
+                                        text = if (opponentAudioMuted) "🔇 Muted" else "🎙 Audio PK",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF7DD3FC),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (oppRemoteStream != null) {
                         ZegoRemoteVideoSurface(
                             streamId = oppRemoteStream.streamId,
                             onBindRemoteView = onBindZegoRemote,

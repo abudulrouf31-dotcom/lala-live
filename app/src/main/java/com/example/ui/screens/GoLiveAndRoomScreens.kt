@@ -29,7 +29,39 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Duo
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.EventSeat
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MailOutline
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.VideoCall
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -55,6 +87,7 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.*
 import com.example.data.live.*
+import com.example.data.pk.*
 import com.example.live.music.LiveMusicTrack
 import com.example.live.music.LiveMusicUiState
 import com.example.live.network.ConnectivityUiState
@@ -549,6 +582,25 @@ fun GoLiveSetupScreen(
                                             readiness.profileAndCoverRequired && !readiness.hasProfilePhoto -> onOpenEditProfile()
                                             readiness.effectiveCoverRequired && !readiness.hasCoverPhoto -> showPartyCoverSheet = true
                                         }
+                                        return@clickable
+                                    }
+                                    val needsCameraForParty = partySubMode == "video" || partySubMode == "voice_video"
+                                    val audioGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    val cameraGranted = !needsCameraForParty ||
+                                        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                    hasAudioPerm = audioGranted
+                                    if (needsCameraForParty) hasCameraPerm = cameraGranted
+                                    if (!audioGranted || !cameraGranted) {
+                                        val req = buildList {
+                                            if (!audioGranted) add(Manifest.permission.RECORD_AUDIO)
+                                            if (!cameraGranted) add(Manifest.permission.CAMERA)
+                                        }
+                                        readinessWarning = if (needsCameraForParty) {
+                                            "Camera and microphone permissions are required to start Video Party."
+                                        } else {
+                                            "Microphone permission is required to start Audio Live."
+                                        }
+                                        permLauncher.launch(req.toTypedArray())
                                         return@clickable
                                     }
                                     val cleanTitle = title.trim().ifEmpty { "${profile?.displayName ?: "Lala"}'s $category Party" }
@@ -1091,6 +1143,25 @@ fun GoLiveSetupScreen(
                                     }
                                     return@clickable
                                 }
+                                val needsCamera = !isPartyMode || partySubMode == "video"
+                                val audioGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                val cameraGranted = !needsCamera ||
+                                    ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                                hasAudioPerm = audioGranted
+                                if (needsCamera) hasCameraPerm = cameraGranted
+                                if (!audioGranted || !cameraGranted) {
+                                    val req = buildList {
+                                        if (!audioGranted) add(Manifest.permission.RECORD_AUDIO)
+                                        if (!cameraGranted) add(Manifest.permission.CAMERA)
+                                    }
+                                    readinessWarning = if (needsCamera) {
+                                        "Camera and microphone permissions are required to start Video Live."
+                                    } else {
+                                        "Microphone permission is required to start Audio Live."
+                                    }
+                                    permLauncher.launch(req.toTypedArray())
+                                    return@clickable
+                                }
                                 val finalTitle = title.trim().ifEmpty {
                                     if (isPartyMode) "$category Party Lounge" else "$category Live"
                                 }
@@ -1581,11 +1652,20 @@ fun LiveRoomScreen(
     onSendGiftToTarget: ((gift: GiftCenterItem, quantity: Int, targetUid: String, targetName: String) -> Unit)? = null,
     pkInvitations: List<PkInvitation> = emptyList(),
     activeRandomPkSearchId: String? = null,
+    activePkBattle: PkBattleDoc? = null,
+    pkBattleHistory: List<PkBattleDoc> = emptyList(),
+    pkWinnerAnnouncement: PkBattleResultAnnouncement? = null,
+    defaultPkDurationSeconds: Int = 300,
     followedUids: Set<String> = emptySet(),
     onInitiateRandomPk: (durationSeconds: Int) -> Unit = {},
     onCancelRandomPk: () -> Unit = {},
     onSendPkInvite: (targetRoom: LiveRoom, mode: String, durationSeconds: Int) -> Unit = { _, _, _ -> },
+    onSendPkInviteById: (targetIdQuery: String, mode: String, durationSeconds: Int) -> Unit = { _, _, _ -> },
+    onCancelPkInvite: (invitationId: String) -> Unit = {},
     onRespondPkInvite: (PkInvitation, Boolean) -> Unit = { _, _ -> },
+    onMutePkOpponentAudio: (Boolean) -> Unit = {},
+    onPkTimerExpired: () -> Unit = {},
+    onDismissPkWinnerAnnouncement: () -> Unit = {},
     onToggleFollowUser: (PublicProfile) -> Unit = {},
     onOpenDirectChatWithUser: (PublicProfile) -> Unit = {},
     roomModeration: RoomModerationProps = RoomModerationProps(),
@@ -1608,9 +1688,29 @@ fun LiveRoomScreen(
     val isRoomStaffOrOwner = myRoomRole == RoomRole.OWNER || myRoomRole == RoomRole.ADMIN || myRoomRole == RoomRole.MODERATOR
     val isPartyRoom = room.roomType == "voice_party"
     var elapsedSeconds by remember { mutableIntStateOf(0) }
-    var pkRemainingSeconds by remember(room.pkActive, room.pkDurationSeconds) {
-        mutableIntStateOf(room.pkDurationSeconds.coerceAtLeast(60))
+    val serverPkEndsAtMillis = remember(
+        activePkBattle?.endsAtMillis,
+        room.pkEndsAtMillis,
+        room.pkStartedAtMillis,
+        room.pkDurationSeconds
+    ) {
+        when {
+            (activePkBattle?.endsAtMillis ?: 0L) > 0L -> activePkBattle!!.endsAtMillis
+            room.pkEndsAtMillis > 0L -> room.pkEndsAtMillis
+            room.pkStartedAtMillis > 0L -> room.pkStartedAtMillis + room.pkDurationSeconds.coerceAtLeast(60) * 1000L
+            else -> 0L
+        }
     }
+    var pkRemainingSeconds by remember(room.pkActive, room.pkBattleId, serverPkEndsAtMillis) {
+        mutableIntStateOf(
+            if (room.pkActive && serverPkEndsAtMillis > 0L) {
+                ((serverPkEndsAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
+            } else {
+                room.pkDurationSeconds.coerceAtLeast(60)
+            }
+        )
+    }
+    var pkNowTickMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     var chatFilter by remember { mutableStateOf("All") }
     var showChatInputBar by remember { mutableStateOf(false) }
@@ -1773,15 +1873,32 @@ fun LiveRoomScreen(
         while (true) {
             delay(1000L)
             elapsedSeconds++
+            pkNowTickMs = System.currentTimeMillis()
         }
     }
 
-    LaunchedEffect(room.pkActive, room.id) {
-        if (room.pkActive) {
-            while (pkRemainingSeconds > 0) {
-                delay(1000L)
-                pkRemainingSeconds--
+    LaunchedEffect(room.pkActive, room.id, room.pkBattleId, serverPkEndsAtMillis) {
+        if (room.pkActive && serverPkEndsAtMillis > 0L) {
+            var expirationTriggered = false
+            while (true) {
+                val rem = ((serverPkEndsAtMillis - System.currentTimeMillis()).coerceAtLeast(0L) / 1000L).toInt()
+                pkRemainingSeconds = rem
+                if (rem <= 0) {
+                    if (!expirationTriggered) {
+                        expirationTriggered = true
+                        onPkTimerExpired()
+                    }
+                    break
+                }
+                delay(500L)
             }
+        }
+    }
+
+    LaunchedEffect(pkWinnerAnnouncement?.battleId) {
+        if (pkWinnerAnnouncement != null) {
+            delay(8_000L)
+            onDismissPkWinnerAnnouncement()
         }
     }
 
@@ -2339,10 +2456,13 @@ fun LiveRoomScreen(
             }
 
             // --- INCOMING REAL-TIME PK CHALLENGE BANNER (for Live Host) ---
-            val incomingPkInvite = remember(pkInvitations, currentUid, isHost, room.pkActive) {
+            val incomingPkInvite = remember(pkInvitations, currentUid, isHost, room.pkActive, pkNowTickMs) {
                 if (!isHost || room.pkActive) null
                 else pkInvitations.firstOrNull {
-                    it.targetUid == currentUid && it.status == "pending" && it.fromUid != currentUid
+                    it.targetUid == currentUid &&
+                        it.status == "pending" &&
+                        it.fromUid != currentUid &&
+                        (it.expiresAtMillis == 0L || it.expiresAtMillis > pkNowTickMs)
                 }
             }
             incomingPkInvite?.let { pkInv ->
@@ -2351,6 +2471,57 @@ fun LiveRoomScreen(
                     onAccept = { onRespondPkInvite(pkInv, true) },
                     onDecline = { onRespondPkInvite(pkInv, false) }
                 )
+            }
+
+            // --- AUTHORITATIVE PK RESULT BANNER (WIN / LOSE / DRAW) ---
+            pkWinnerAnnouncement?.let { result ->
+                val accent = when (result.outcome) {
+                    PkResultType.WIN -> Color(0xFFFACC15)
+                    PkResultType.DRAW -> Color(0xFF38BDF8)
+                    PkResultType.LOSE -> Color(0xFFFB7185)
+                }
+                val title = when (result.outcome) {
+                    PkResultType.WIN -> "🏆 PK VICTORY!"
+                    PkResultType.DRAW -> "🤝 PK DRAW"
+                    PkResultType.LOSE -> "⚔️ PK FINISHED"
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xEC161028),
+                    border = BorderStroke(1.2.dp, accent),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .clickable { onDismissPkWinnerAnnouncement() }
+                        .testTag("pk_winner_announcement_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.weight(1f)) {
+                            Text(title, color = accent, fontSize = 13.sp, fontWeight = FontWeight.Black)
+                            Text(
+                                text = "Winner: ${result.winnerName} • Score ${result.myScore} - ${result.opponentScore} vs ${result.opponentName}",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss PK result",
+                            tint = Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
 
             // --- STAGE AREA: PK Split-Screen OR Party Multi-Seat Grid OR Full-Screen Video Spacer ---
@@ -2368,8 +2539,11 @@ fun LiveRoomScreen(
                             onZegoMicMute(!it.muted)
                         }
                     },
-                    onToggleOpponentAudio = { opponentAudioMuted = !opponentAudioMuted },
-                    onBoostFlower = onBoostPkFlower,
+                    onToggleOpponentAudio = {
+                        opponentAudioMuted = !opponentAudioMuted
+                        onMutePkOpponentAudio(opponentAudioMuted)
+                    },
+                    onBoostFlower = { showGiftSheet = true },
                     onOpenGiftSheet = { showGiftSheet = true },
                     onOpponentClick = {
                         val oppUid = room.pkOpponentUid.orEmpty()
@@ -2915,6 +3089,8 @@ fun LiveRoomScreen(
         friendsList = friendsList,
         pkInvitations = pkInvitations,
         activeRandomPkSearchId = activeRandomPkSearchId,
+        defaultPkDurationSeconds = defaultPkDurationSeconds,
+        pkBattleHistory = pkBattleHistory,
         followedUids = followedUids,
         zegoState = zegoState,
         connectivityState = connectivityState,
@@ -2946,6 +3122,8 @@ fun LiveRoomScreen(
         onInitiateRandomPk = onInitiateRandomPk,
         onCancelRandomPk = onCancelRandomPk,
         onSendPkInvite = onSendPkInvite,
+        onSendPkInviteById = onSendPkInviteById,
+        onCancelPkInvite = onCancelPkInvite,
         onEndPkBattle = onEndPkBattle,
         onUpdateBeautySettings = onUpdateBeautySettings,
         onAutoStreamQualityChange = onAutoStreamQualityChange,
@@ -3294,6 +3472,17 @@ private fun ColumnScope.LiveRoomChatAndBottomBar(
                 testTagName = "live_bar_mic_btn",
                 onClick = { if (isHost) onOpenPartySeatMode() else onOpenMicSheet() }
             )
+
+            if (isHost) {
+                PartyTranslucentBarButton(
+                    icon = Icons.Default.Bolt,
+                    contentDesc = if (room.videoParty) "Video PK Battle" else "Audio PK Battle",
+                    tint = if (room.pkActive) Color(0xFFFDE68A) else Color.White,
+                    bg = if (room.pkActive) Color(0x88EC4899) else Color(0x48FFFFFF),
+                    testTagName = "live_bar_party_pk_btn",
+                    onClick = onOpenPkOrBoost
+                )
+            }
 
             PartyTranslucentBarButton(
                 icon = Icons.Default.MailOutline,
@@ -3828,6 +4017,8 @@ private fun LiveRoomProfilePkAndExitModals(
     friendsList: List<PublicProfile>,
     pkInvitations: List<PkInvitation>,
     activeRandomPkSearchId: String?,
+    defaultPkDurationSeconds: Int = 300,
+    pkBattleHistory: List<PkBattleDoc> = emptyList(),
     followedUids: Set<String>,
     zegoState: ZegoSessionUiState,
     connectivityState: ConnectivityUiState,
@@ -3859,6 +4050,8 @@ private fun LiveRoomProfilePkAndExitModals(
     onInitiateRandomPk: (Int) -> Unit,
     onCancelRandomPk: () -> Unit,
     onSendPkInvite: (LiveRoom, String, Int) -> Unit,
+    onSendPkInviteById: (String, String, Int) -> Unit = { _, _, _ -> },
+    onCancelPkInvite: (String) -> Unit = {},
     onEndPkBattle: () -> Unit,
     onUpdateBeautySettings: (ZegoBeautySettings) -> Unit,
     onAutoStreamQualityChange: (Boolean) -> Unit,
@@ -3903,7 +4096,11 @@ private fun LiveRoomProfilePkAndExitModals(
                     )
                 )
             },
-            onDismiss = onDismissPkSheet
+            onDismiss = onDismissPkSheet,
+            defaultDurationSeconds = defaultPkDurationSeconds,
+            pkBattleHistory = pkBattleHistory,
+            onSendPkInviteById = onSendPkInviteById,
+            onCancelPkInvite = onCancelPkInvite
         )
     }
 

@@ -1,10 +1,17 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,7 +29,26 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AlternateEmail
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FaceRetouchingNatural
+import androidx.compose.material.icons.filled.FilterVintage
+import androidx.compose.material.icons.filled.FlashOff
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SentimentSatisfiedAlt
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,6 +58,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -52,19 +79,29 @@ import kotlinx.coroutines.delay
  * Full-screen Poppo-style Post Moments composer.
  * Supports photos, videos, reels (via ReelRecorderStudioScreen), emoji, @mentions, #topics, and privacy sheet.
  */
+internal fun createMomentCameraCaptureUri(context: Context): Uri {
+    val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+    val file = File(dir, "moment_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PostMomentsScreen(
     publicProfiles: List<PublicProfile>,
+    initialMediaType: String = "text",
+    initialPickedUris: List<Uri> = emptyList(),
     onPublish: (topic: String, content: String, mediaType: String, pickedUris: List<Uri>, visibility: String) -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
+    val context = LocalContext.current
     var caption by remember { mutableStateOf("") }
     var selectedTopic by remember { mutableStateOf("") }
-    var selectedMediaType by remember { mutableStateOf("text") } // text, image, video, reel
-    var pickedUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    var selectedMediaType by remember(initialMediaType) { mutableStateOf(initialMediaType) } // text, image, video, reel
+    var pickedUris by remember(initialPickedUris) { mutableStateOf(initialPickedUris) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var privacy by remember { mutableStateOf("public") } // public ("Everyone") or private ("Only me")
     var showMediaSheet by remember { mutableStateOf(false) }
     var showPrivacySheet by remember { mutableStateOf(false) }
@@ -72,6 +109,46 @@ fun PostMomentsScreen(
     var showMentionSheet by remember { mutableStateOf(false) }
     var showReelStudio by remember { mutableStateOf(false) }
     var previewComposerVideoUri by remember { mutableStateOf<String?>(null) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val captured = pendingCameraUri
+        pendingCameraUri = null
+        if (success && captured != null) {
+            val existing = if (selectedMediaType == "image") pickedUris else emptyList()
+            pickedUris = (existing + captured).distinct().take(3)
+            selectedMediaType = "image"
+        }
+    }
+
+    val launchCameraCapture: () -> Unit = {
+        runCatching {
+            val uri = createMomentCameraCaptureUri(context)
+            pendingCameraUri = uri
+            cameraLauncher.launch(uri)
+        }.onFailure {
+            Toast.makeText(context, "Unable to open camera on this device", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            launchCameraCapture()
+        } else {
+            Toast.makeText(context, "Camera permission is required to take a photo", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val openCameraWithPermission: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) launchCameraCapture() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+    }
 
     val multiPhotoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 3)
@@ -311,17 +388,20 @@ fun PostMomentsScreen(
 
                 Spacer(Modifier.height(10.dp))
 
-                // Toolbar icons: Photo, Video/Reel Camera, Emoji, @, #
+                // Toolbar icons: Camera, Picture Gallery, Video Picker, Emoji, @, #
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ComposerToolIcon(Icons.Default.PhotoCamera, "Add photo") {
+                    ComposerToolIcon(Icons.Default.PhotoCamera, "Open camera") {
+                        openCameraWithPermission()
+                    }
+                    ComposerToolIcon(Icons.Default.PhotoLibrary, "Choose photo") {
                         launchPhotoPicker()
                     }
-                    ComposerToolIcon(Icons.Default.Videocam, "Record or upload reel") {
-                        showReelStudio = true
+                    ComposerToolIcon(Icons.Default.Videocam, "Choose video") {
+                        videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
                     }
                     ComposerToolIcon(Icons.Default.SentimentSatisfiedAlt, "Emoji") {
                         showEmojiBar = !showEmojiBar
@@ -465,6 +545,21 @@ fun PostMomentsScreen(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Text(
+                    text = "Take photo (Camera)",
+                    color = PoppoPalette.InkDark,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            showMediaSheet = false
+                            openCameraWithPermission()
+                        }
+                        .padding(vertical = 15.dp)
+                )
+                HorizontalDivider(color = PoppoPalette.Hairline)
                 Text(
                     text = "Add photos",
                     color = PoppoPalette.InkDark,

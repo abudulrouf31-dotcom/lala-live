@@ -3,18 +3,24 @@ package com.example.ui.components
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.Gavel
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -24,12 +30,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.LegalPolicyConfig
+import com.example.ui.theme.LocalLalaBrand
+import com.example.ui.theme.lalaScreenCanvasBrush
 
 /**
- * Full-screen crisp white Poppo-style Legal Policy Reader for Lala Live.
- * Dynamically renders live CEO-published Terms of Service or Privacy Protection Summary
- * from Firestore `/legalPolicies/current` with structured headings, clean editorial spacing,
- * and tappable contact email links.
+ * Full-screen cohesive Legal Policy Reader for Lala Live.
+ * Adapts to the active Lala theme & Light/Dark mode while dynamically rendering
+ * live CEO-published Terms of Service or Privacy Protection Summary from Firestore.
  */
 @Composable
 fun LegalPolicyReaderScreen(
@@ -39,6 +46,7 @@ fun LegalPolicyReaderScreen(
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
+    val brand = LocalLalaBrand.current
 
     val isPrivacy = section == LegalPolicySection.PRIVACY_POLICY
     val headerTitle = if (isPrivacy) {
@@ -56,23 +64,23 @@ fun LegalPolicyReaderScreen(
             .filter { it.isNotEmpty() }
     }
 
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("legal_policy_reader_screen"),
-        color = Color.White
+            .background(lalaScreenCanvasBrush())
+            .testTag("legal_policy_reader_screen")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
         ) {
-            // Crisp white Poppo-style top navigation header
+            // Cohesive themed top navigation header
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
-                    .background(Color.White)
+                    .height(58.dp)
+                    .background(brand.cardSurface.copy(alpha = 0.94f))
                     .padding(horizontal = 8.dp)
             ) {
                 IconButton(
@@ -85,16 +93,16 @@ fun LegalPolicyReaderScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                         contentDescription = "Back",
-                        tint = Color(0xFF1A1A22),
+                        tint = brand.inkPrimary,
                         modifier = Modifier.size(30.dp)
                     )
                 }
 
                 Text(
                     text = headerTitle,
-                    color = Color(0xFF22222A),
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = brand.inkPrimary,
+                    fontSize = 17.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -104,46 +112,82 @@ fun LegalPolicyReaderScreen(
                 )
             }
 
-            HorizontalDivider(thickness = 0.6.dp, color = Color(0xFFF0F1F5))
+            HorizontalDivider(thickness = 0.8.dp, color = brand.cardBorder)
 
-            // Scrollable clean editorial policy document
+            // Scrollable editorial policy document
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // "Latest updated: November, 2026" line matching reference screenshots
-                Text(
-                    text = "Latest updated: ${policy.lastUpdatedLabel}  •  v${policy.policyVersion}",
-                    color = Color(0xFF22222A),
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    lineHeight = 22.sp
-                )
+                // Official Policy Badge Card
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = brand.cardSurface,
+                    border = BorderStroke(1.dp, brand.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(brand.accentPrimary, brand.accentSecondary)
+                                    )
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPrivacy) Icons.Rounded.VerifiedUser else Icons.Rounded.Gavel,
+                                contentDescription = headerTitle,
+                                tint = Color.White,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = headerTitle,
+                                color = brand.inkPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Latest updated: ${policy.lastUpdatedLabel} • v${policy.policyVersion}",
+                                color = brand.accentPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
 
                 blocks.forEach { block ->
                     val lines = block.lines().map { it.trim() }.filter { it.isNotEmpty() }
                     when {
-                        // Major numbered section heading e.g. "1. Lala Live Privacy Protection Summary"
                         lines.size == 1 && Regex("^\\d+\\.\\s+.*").matches(lines.first()) -> {
                             Text(
                                 text = lines.first(),
-                                color = Color(0xFF1A1A22),
-                                fontSize = 17.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                color = brand.inkPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.ExtraBold,
                                 lineHeight = 24.sp,
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
-                        // Sub-section heading e.g. "1.1 What information do you need to provide..."
                         lines.size == 1 && Regex("^\\d+\\.\\d+\\s+.*").matches(lines.first()) -> {
                             Text(
                                 text = lines.first(),
-                                color = Color(0xFF1A1A22),
-                                fontSize = 16.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                color = brand.accentPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
                                 lineHeight = 23.sp,
                                 modifier = Modifier.padding(top = 4.dp)
                             )
@@ -173,24 +217,24 @@ fun LegalPolicyReaderScreen(
                                         ) {
                                             Text(
                                                 text = parts.firstOrNull().orEmpty(),
-                                                color = Color(0xFF333642),
-                                                fontSize = 15.5.sp,
+                                                color = brand.inkSecondary,
+                                                fontSize = 15.sp,
                                                 lineHeight = 24.sp
                                             )
                                             Text(
                                                 text = policy.contactEmail,
-                                                color = Color(0xFF3B74E6),
-                                                fontSize = 15.5.sp,
-                                                fontWeight = FontWeight.Medium,
+                                                color = brand.accentPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
                                                 lineHeight = 24.sp
                                             )
                                         }
                                     } else {
                                         Text(
                                             text = line,
-                                            color = Color(0xFF333642),
-                                            fontSize = 15.5.sp,
-                                            lineHeight = 25.sp
+                                            color = brand.inkSecondary,
+                                            fontSize = 15.sp,
+                                            lineHeight = 24.sp
                                         )
                                     }
                                 }
@@ -204,3 +248,4 @@ fun LegalPolicyReaderScreen(
         }
     }
 }
+

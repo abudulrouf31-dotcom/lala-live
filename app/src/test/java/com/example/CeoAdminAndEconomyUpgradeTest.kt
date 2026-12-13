@@ -384,7 +384,7 @@ class CeoAdminAndEconomyUpgradeTest {
         val legacyHost = host.copy(withdrawalDiamonds = 0L, rewardPointsBalance = 3_500L)
         assertEquals(3_500L, legacyHost.effectiveWithdrawalDiamonds())
 
-        // Self-gifting blocked
+        // Self-gifting allowed with exact 100% coin debit and 70/30 diamond settlement
         val selfGift = CeoAdminEconomyEngine.computeGiftDiamondSettlement(
             txId = "gift_self",
             senderUid = "uid_host_2",
@@ -394,7 +394,10 @@ class CeoAdminAndEconomyUpgradeTest {
             receiverRewardPoints = 0,
             coinsSpent = 500
         )
-        assertTrue(selfGift.isFailure)
+        assertTrue(selfGift.isSuccess)
+        assertEquals(9_500, selfGift.getOrThrow().senderCoinsAfter)
+        assertEquals(350, selfGift.getOrThrow().diamondsAwarded)
+        assertEquals(150, selfGift.getOrThrow().platformShareCoins)
 
         // Insufficient sender coins blocked
         val brokeSender = CeoAdminEconomyEngine.computeGiftDiamondSettlement(

@@ -23,8 +23,26 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.EventSeat
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -327,9 +345,7 @@ fun PartyGiftCenterSheet(
                                 else Brush.horizontalGradient(PartyActionGradient)
                             )
                             .clickable(enabled = !isSendingGift) {
-                                if (currentUid.isNotBlank() && selectedTargetUid == currentUid) {
-                                    localWarning = "Select another user/seat to send a gift (cannot gift yourself)."
-                                } else if (!canAfford) {
+                                if (!canAfford) {
                                     localWarning = "Not enough coins (need $requiredCoins 🪙). Tap balance to recharge."
                                 } else {
                                     localWarning = null

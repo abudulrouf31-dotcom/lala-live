@@ -29,10 +29,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayCircleFilled
 import androidx.compose.material.icons.outlined.Group
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.rounded.*
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -107,10 +118,12 @@ fun MessageScreen(
     onStartAudioCall: (String, String) -> Unit = { _, _ -> },
     onStartVideoCall: (String, String) -> Unit = { _, _ -> },
     onBlockUser: (String, String, String?) -> Unit,
+    onClearChat: (String) -> Unit = {},
     onReportUser: (String, String) -> Unit,
     onNavigateAnnouncementTarget: (String) -> Unit,
     onOpenHelpCenter: () -> Unit,
     initialOpenConvId: String? = null,
+    initialOpenConversation: Conversation? = null,
     onConsumedInitialOpenConv: () -> Unit = {},
     mutualFriendUids: Set<String> = emptySet(),
     newFollowersCount: Int = 0,
@@ -118,12 +131,14 @@ fun MessageScreen(
     onOpenFriendsList: () -> Unit = {},
     onOpenEventCenter: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onOpenPartyTab: () -> Unit = {}
+    onOpenPartyTab: () -> Unit = {},
+    onOpenVideoMatchHub: () -> Unit = {}
 ) {
     var activeConversation by remember { mutableStateOf<Conversation?>(null) }
     var activeConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var subView by remember { mutableStateOf(MessageSubView.NONE) }
     var inspectedPeerProfile by remember { mutableStateOf<PublicProfile?>(null) }
+    var fetchedChatPeerProfile by remember { mutableStateOf<PublicProfile?>(null) }
 
     val profilesByUid = remember(allPublicProfiles) {
         allPublicProfiles.associateBy { it.userId }
@@ -144,12 +159,24 @@ fun MessageScreen(
         }
     }
 
-    LaunchedEffect(initialOpenConvId, conversations) {
+    // Open direct chat immediately when navigated from any Profile -> Message button or Notification tap
+    LaunchedEffect(initialOpenConvId, initialOpenConversation, conversations) {
+        val directObj = initialOpenConversation
+        if (directObj != null && directObj.id.isNotBlank()) {
+            val matched = conversations.firstOrNull { it.id == directObj.id } ?: directObj
+            activeConversation = matched
+            activeConversationId = matched.id
+            subView = MessageSubView.NONE
+            onOpenConversation(matched.id)
+            onConsumedInitialOpenConv()
+            return@LaunchedEffect
+        }
         val targetId = initialOpenConvId?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val match = conversations.firstOrNull { it.id == targetId }
         if (match != null) {
             activeConversation = match
             activeConversationId = match.id
+            subView = MessageSubView.NONE
             onOpenConversation(match.id)
             onConsumedInitialOpenConv()
         }
@@ -182,11 +209,31 @@ fun MessageScreen(
 
     if (activeConvLive != null) {
         val currentConv = activeConvLive
-        val peerUid = currentConv.participantUids.firstOrNull { it != currentUid } ?: "peer"
-        val peerProfile = profilesByUid[peerUid]
+        val peerUid = currentConv.participantUids.firstOrNull { it != currentUid } ?: ""
+        LaunchedEffect(peerUid, currentConv.isGroup) {
+            if (currentConv.isGroup || peerUid.isBlank()) {
+                fetchedChatPeerProfile = null
+                return@LaunchedEffect
+            }
+            val fresh = runCatching {
+                val dbId = msgContext.getString(com.example.R.string.firestore_database_id)
+                val fs = com.google.firebase.firestore.FirebaseFirestore.getInstance(dbId)
+                val snap = fs.collection("publicProfiles").document(peerUid).get().await()
+                snap.toObject(PublicProfile::class.java)?.copy(userId = peerUid)
+            }.getOrNull()
+            if (fresh != null) fetchedChatPeerProfile = fresh
+        }
+        val peerProfile = profilesByUid[peerUid] ?: fetchedChatPeerProfile?.takeIf { it.userId == peerUid }
+        val resolvedPeerName = if (currentConv.isGroup) {
+            currentConv.peerName.ifBlank { "Group Chat" }
+        } else {
+            peerProfile?.displayName?.takeIf { it.isNotBlank() }
+                ?: currentConv.peerName.ifBlank { "Lala User" }
+        }
+        val resolvedPeerLalaId = peerProfile?.lalaId?.takeIf { it.isNotBlank() } ?: currentConv.peerLalaId
         DirectChatView(
             currentUid = currentUid,
-            conversation = currentConv,
+            conversation = currentConv.copy(peerName = resolvedPeerName, peerLalaId = resolvedPeerLalaId),
             peerProfile = peerProfile,
             messages = activeMessages,
             onBack = {
@@ -202,18 +249,24 @@ fun MessageScreen(
             onTypingChanged = { typing -> onTypingChanged(currentConv.id, typing) },
             onMarkDelivered = { ids -> onMarkDelivered(currentConv.id, ids) },
             onMarkRead = { unreadIds -> onMarkRead(currentConv, unreadIds) },
-            onStartAudioCall = { onStartAudioCall(peerUid, currentConv.peerName) },
-            onStartVideoCall = { onStartVideoCall(peerUid, currentConv.peerName) },
+            onStartAudioCall = { onStartAudioCall(peerUid, resolvedPeerName) },
+            onStartVideoCall = { onStartVideoCall(peerUid, resolvedPeerName) },
             onInspectPeerProfile = {
-                if (!currentConv.isGroup && peerUid.isNotBlank() && peerUid != "peer") {
+                if (!currentConv.isGroup && peerUid.isNotBlank()) {
                     inspectedPeerProfile = peerProfile ?: PublicProfile(
                         userId = peerUid,
-                        displayName = currentConv.peerName.ifBlank { "Lala User" },
-                        lalaId = currentConv.peerLalaId.orEmpty()
+                        displayName = resolvedPeerName,
+                        lalaId = resolvedPeerLalaId.orEmpty()
                     )
                 }
             },
-            onBlock = { onBlockUser(peerUid, currentConv.peerName, currentConv.peerLalaId) },
+            onClearChat = { onClearChat(currentConv.id) },
+            onBlock = {
+                onBlockUser(peerUid, resolvedPeerName, resolvedPeerLalaId)
+                onTypingChanged(currentConv.id, false)
+                activeConversation = null
+                activeConversationId = null
+            },
             onReport = { onReportUser(peerUid, "Reported from Direct Message") }
         )
         inspectedPeerProfile?.let { target ->
@@ -348,6 +401,7 @@ fun MessageScreen(
         onOpenEventCenter = onOpenEventCenter,
         onOpenSettings = onOpenSettings,
         onOpenPartyTab = onOpenPartyTab,
+        onOpenVideoMatchHub = onOpenVideoMatchHub,
         onInspectUserProfile = { target -> inspectedPeerProfile = target }
     )
     inspectedPeerProfile?.let { target ->
@@ -544,12 +598,14 @@ private fun DirectChatView(
     onStartAudioCall: () -> Unit,
     onStartVideoCall: () -> Unit,
     onInspectPeerProfile: () -> Unit = {},
+    onClearChat: () -> Unit = {},
     onBlock: () -> Unit,
     onReport: () -> Unit
 ) {
     val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     var showMenu by remember { mutableStateOf(false) }
+    var showClearChatConfirm by remember { mutableStateOf(false) }
     var showStickers by remember { mutableStateOf(false) }
     var playingChatVideoUrl by remember { mutableStateOf<String?>(null) }
     var previewPhotoUrl by remember { mutableStateOf<String?>(null) }
@@ -765,8 +821,9 @@ private fun DirectChatView(
                                                 .background(if (peerIsTyping) brand.accentPrimary else Color(0xFF22C55E))
                                         )
                                     }
+                                    val idTag = conversation.peerLalaId?.takeIf { it.isNotBlank() && !conversation.isGroup }
                                     Text(
-                                        text = presenceLabel,
+                                        text = if (idTag != null) "ID: $idTag • $presenceLabel" else presenceLabel,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = if (isPeerOnline || peerIsTyping) FontWeight.SemiBold else FontWeight.Normal,
                                         color = when {
@@ -805,6 +862,15 @@ private fun DirectChatView(
                                     shape = RoundedCornerShape(14.dp)
                                 ) {
                                     DropdownMenuItem(
+                                        text = { Text("Clear Chat", style = MaterialTheme.typography.bodyMedium, color = brand.inkPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = brand.accentPrimary, modifier = Modifier.size(18.dp)) },
+                                        onClick = {
+                                            showMenu = false
+                                            showClearChatConfirm = true
+                                        },
+                                        modifier = Modifier.testTag("chat_menu_clear_chat")
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Report User", style = MaterialTheme.typography.bodyMedium, color = brand.inkPrimary) },
                                         leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = brand.inkMuted, modifier = Modifier.size(18.dp)) },
                                         onClick = {
@@ -822,6 +888,25 @@ private fun DirectChatView(
                                     )
                                 }
                             }
+                        }
+                        if (showClearChatConfirm) {
+                            AlertDialog(
+                                onDismissRequest = { showClearChatConfirm = false },
+                                title = { Text("Clear Chat History?", fontWeight = FontWeight.Bold) },
+                                text = { Text("All messages in this chat will be cleared from your screen. Any new messages will still appear and be saved.") },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            showClearChatConfirm = false
+                                            onClearChat()
+                                        },
+                                        modifier = Modifier.testTag("chat_clear_confirm_btn")
+                                    ) { Text("Clear Chat") }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { showClearChatConfirm = false }) { Text("Cancel") }
+                                }
+                            )
                         }
                         HorizontalDivider(color = brand.cardBorder, thickness = 0.8.dp)
                     }

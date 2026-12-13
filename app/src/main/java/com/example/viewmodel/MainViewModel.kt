@@ -13,6 +13,7 @@ import com.example.core.PreferencesStore
 import com.example.data.*
 import com.example.data.level.*
 import com.example.data.live.*
+import com.example.data.pk.*
 import com.example.data.media.FirebaseMediaRepository
 import com.example.data.media.MediaFolder
 import com.example.data.media.MediaMigrationManager
@@ -73,6 +74,8 @@ class MainViewModel(
     }
 
     private val repo = LalaRepository(application)
+    private val pkRepo by lazy { PkBattleRepository(application) }
+    private val liveSessionRepo by lazy { LiveSessionRepository() }
     private val seatLockRepo = SeatLockRepository(application)
     private val levelVipRepo = LevelAndVipRepository(application)
     private val officialAnnouncementRepo = OfficialAnnouncementRepository(application)
@@ -234,6 +237,78 @@ class MainViewModel(
     private val _liveStartError = MutableStateFlow<String?>(null)
     val liveStartError: StateFlow<String?> = _liveStartError.asStateFlow()
 
+    private val _needsProfileOnboarding = MutableStateFlow(false)
+    val needsProfileOnboarding: StateFlow<Boolean> = _needsProfileOnboarding.asStateFlow()
+
+    private val _onboardingSaving = MutableStateFlow(false)
+    val onboardingSaving: StateFlow<Boolean> = _onboardingSaving.asStateFlow()
+
+    private fun onboardingPrefs() =
+        getApplication<Application>().getSharedPreferences("lala_onboarding_prefs", android.content.Context.MODE_PRIVATE)
+
+    fun completeProfileOnboarding(
+        displayName: String,
+        countryCode: String,
+        countryName: String,
+        pickedAvatarUri: Uri?,
+        onFinished: () -> Unit = {}
+    ) {
+        val current = _userProfile.value ?: return
+        val cleanName = displayName.trim().take(60)
+        if (cleanName.length < 2) {
+            notify("Please enter your name (at least 2 characters).")
+            return
+        }
+        viewModelScope.launch {
+            _onboardingSaving.value = true
+            try {
+                var uploadedAvatarUrl: String? = null
+                if (pickedAvatarUri != null) {
+                    val mediaRepo = com.example.data.media.FirebaseMediaRepository(getApplication())
+                    val uploadRes = runCatching {
+                        mediaRepo.uploadPickedImage(
+                            uri = pickedAvatarUri,
+                            folder = com.example.data.media.MediaFolder.USER_AVATAR,
+                            linkedCollection = "users",
+                            linkedDocId = uid,
+                            linkedField = "avatarUri"
+                        )
+                    }.getOrNull()
+                    val url = uploadRes?.getOrNull()?.record?.downloadUrl
+                    if (!url.isNullOrBlank()) {
+                        uploadedAvatarUrl = url
+                        runCatching {
+                            SocialEconomyRepository(getApplication()).updateProfileMediaAndPrivacy(avatarUri = url)
+                        }
+                    }
+                }
+                repo.updateProfile(
+                    displayName = cleanName,
+                    countryCode = countryCode,
+                    countryName = countryName,
+                    bio = current.bio.orEmpty().ifBlank { "Welcome to my Lala Live stage!" },
+                    gender = current.gender.orEmpty().ifBlank { "unspecified" }
+                )
+                val updated = (_userProfile.value ?: current).copy(
+                    displayName = cleanName,
+                    countryCode = countryCode,
+                    countryName = countryName,
+                    avatarUri = uploadedAvatarUrl ?: (_userProfile.value ?: current).avatarUri
+                )
+                _userProfile.value = updated
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { SocialEconomyRepository(getApplication()).syncPublicProfile(updated) }
+                }
+                onboardingPrefs().edit().putBoolean("onboarding_done_$uid", true).apply()
+                _needsProfileOnboarding.value = false
+                notify("Welcome to LALA LIVE, $cleanName!")
+                onFinished()
+            } finally {
+                _onboardingSaving.value = false
+            }
+        }
+    }
+
     private val _liveRoomSyncError = MutableStateFlow<String?>(null)
     val liveRoomSyncError: StateFlow<String?> = _liveRoomSyncError.asStateFlow()
     private var pendingLiveSyncRetry: (() -> Unit)? = null
@@ -275,7 +350,24 @@ class MainViewModel(
     private val _activeRandomPkSearchId = MutableStateFlow<String?>(null)
     val activeRandomPkSearchId: StateFlow<String?> = _activeRandomPkSearchId.asStateFlow()
 
-    private val handledAcceptedPkIds = mutableSetOf<String>()
+    private val _activePkBattle = MutableStateFlow<PkBattleDoc?>(null)
+    val activePkBattle: StateFlow<PkBattleDoc?> = _activePkBattle.asStateFlow()
+
+    private val _pkBattleHistory = MutableStateFlow<List<PkBattleDoc>>(emptyList())
+    val pkBattleHistory: StateFlow<List<PkBattleDoc>> = _pkBattleHistory.asStateFlow()
+
+    private val _pkWinnerAnnouncement = MutableStateFlow<PkBattleResultAnnouncement?>(null)
+    val pkWinnerAnnouncement: StateFlow<PkBattleResultAnnouncement?> = _pkWinnerAnnouncement.asStateFlow()
+
+    fun dismissPkWinnerAnnouncement() {
+        _pkWinnerAnnouncement.value = null
+    }
+
+    private var activePkBattleJob: Job? = null
+    private var activePkBattleObservedId: String? = null
+    private var randomPkPollJob: Job? = null
+    private val endedPkBattleIds = mutableSetOf<String>()
+    private val notifiedInviteTerminalIds = mutableSetOf<String>()
 
     private val _levelConfig = MutableStateFlow(LevelConfig())
     val levelConfig: StateFlow<LevelConfig> = _levelConfig.asStateFlow()
@@ -351,6 +443,11 @@ class MainViewModel(
                     ?.onSuccess { ensuredProfile ->
                         if (_userProfile.value == null) {
                             _userProfile.value = ensuredProfile
+                        }
+                        if (repo.newlyCreatedProfileUid == uid &&
+                            !onboardingPrefs().getBoolean("onboarding_done_$uid", false)
+                        ) {
+                            _needsProfileOnboarding.value = true
                         }
                         val isRestricted = !isCeo && (
                             ensuredProfile.accountStatus.equals("banned", ignoreCase = true) ||
@@ -532,48 +629,53 @@ class MainViewModel(
         }
         sessionJobs += collectSafe("squarePosts", repo.observePublicSquarePosts()) { _squarePosts.value = it }
         sessionJobs += collectSafe("conversations", repo.observeConversations(uid)) { _conversations.value = it }
+        sessionJobs += collectSafe("blockedUsers", repo.observeBlockedUsers(uid)) { _blockedUsers.value = it }
         sessionJobs += collectSafe("notifications", repo.observeNotifications(uid)) { _notifications.value = it }
     }
 
-    /** Lazy on-demand PK invitations listener — started only when entering or hosting a Live/Party room. */
+    /** Lazy on-demand PK invitations, matchmaking queue & battle history listeners. */
     fun ensurePkInvitationsStarted() {
         if (pkStreamStarted) return
         pkStreamStarted = true
-        sessionJobs += collectSafe("pkInvitations", repo.observePkInvitations()) { invites ->
+        sessionJobs += collectSafe("pkMatchQueue", pkRepo.observeMyQueueEntry(uid)) { entry ->
+            if (entry != null && entry.status.equals("searching", ignoreCase = true)) {
+                _activeRandomPkSearchId.value = entry.userId
+            } else {
+                _activeRandomPkSearchId.value = null
+                randomPkPollJob?.cancel()
+                randomPkPollJob = null
+            }
+        }
+        var inviteBaselineSeeded = false
+        sessionJobs += collectSafe("pkInvitations", pkRepo.observeMyPkInvitations(uid)) { invites ->
             _pkInvitations.value = invites
-            val myHostedRoom = activeObservedRoom?.takeIf { it.hostUid == uid && it.status == "live" }
-                ?: _myHostRooms.value.firstOrNull { it.hostUid == uid && it.status == "live" }
-            if (myHostedRoom != null && !myHostedRoom.pkActive) {
-                val newlyAccepted = invites.firstOrNull { inv ->
-                    inv.fromUid == uid &&
-                        inv.status == "accepted" &&
-                        inv.targetUid.isNotBlank() &&
-                        inv.id !in handledAcceptedPkIds &&
-                        (inv.fromRoomId == myHostedRoom.id || inv.fromRoomId.isBlank())
-                }
-                if (newlyAccepted != null) {
-                    handledAcceptedPkIds.add(newlyAccepted.id)
-                    if (_activeRandomPkSearchId.value == newlyAccepted.id) {
-                        _activeRandomPkSearchId.value = null
+            if (!inviteBaselineSeeded) {
+                invites.filter { it.status in setOf("rejected", "declined", "expired", "cancelled", "accepted") }
+                    .forEach { notifiedInviteTerminalIds.add(it.id) }
+                inviteBaselineSeeded = true
+            } else {
+                invites.forEach { inv ->
+                    if (inv.fromUid == uid && inv.id !in notifiedInviteTerminalIds) {
+                        when (inv.status.lowercase()) {
+                            "rejected", "declined" -> {
+                                notifiedInviteTerminalIds.add(inv.id)
+                                notify("${inv.targetName.ifBlank { "Host" }} declined your PK invitation.")
+                            }
+                            "expired" -> {
+                                notifiedInviteTerminalIds.add(inv.id)
+                                notify("PK invitation to ${inv.targetName.ifBlank { "Host" }} expired.")
+                            }
+                            "accepted" -> {
+                                notifiedInviteTerminalIds.add(inv.id)
+                                notify("${inv.targetName.ifBlank { "Host" }} accepted! PK Battle starting...")
+                            }
+                        }
                     }
-                    startPkBattle(
-                        room = myHostedRoom,
-                        opponentUid = newlyAccepted.targetUid,
-                        opponentName = newlyAccepted.targetName.ifBlank { "PK Challenger" },
-                        opponentAvatar = newlyAccepted.targetAvatar?.takeIf { it.isNotBlank() },
-                        durationSeconds = newlyAccepted.durationSeconds,
-                        opponentRoomId = newlyAccepted.targetRoomId.takeIf { it.isNotBlank() },
-                        pkMode = newlyAccepted.mode
-                    )
                 }
             }
-            val currentSearchId = _activeRandomPkSearchId.value
-            if (currentSearchId != null) {
-                val searchObj = invites.firstOrNull { it.id == currentSearchId }
-                if (searchObj != null && searchObj.status != "searching") {
-                    _activeRandomPkSearchId.value = null
-                }
-            }
+        }
+        sessionJobs += collectSafe("pkBattleHistory", pkRepo.observeMyPkHistory(uid)) { history ->
+            _pkBattleHistory.value = history
         }
     }
 
@@ -602,7 +704,6 @@ class MainViewModel(
         secondaryProfileStreamsStarted = true
         sessionJobs += collectSafe("inventory", repo.observeInventory(uid)) { _inventory.value = it }
         sessionJobs += collectSafe("watchHistory", repo.observeWatchHistory(uid)) { _watchHistory.value = it }
-        sessionJobs += collectSafe("blockedUsers", repo.observeBlockedUsers(uid)) { _blockedUsers.value = it }
     }
 
     /** Lazy on-demand Live Events & Official Announcements streams. */
@@ -672,6 +773,12 @@ class MainViewModel(
         publicRoomsSweeperJob = null
         pauseCeoControlStreams()
         roomDetailJob?.cancel(); roomDetailJob = null
+        activePkBattleJob?.cancel(); activePkBattleJob = null
+        activePkBattleObservedId = null
+        randomPkPollJob?.cancel(); randomPkPollJob = null
+        _activePkBattle.value = null
+        _activeRandomPkSearchId.value = null
+        _pkWinnerAnnouncement.value = null
         viewerPresenceJob?.cancel(); viewerPresenceJob = null
         activePublishRoomJob?.cancel(); activePublishRoomJob = null
         postCommentJob?.cancel(); postCommentJob = null
@@ -700,6 +807,10 @@ class MainViewModel(
                 }
                 if (hostedRoomOnExit != null) {
                     runCatching {
+                        if (hostedRoomOnExit.pkActive && !hostedRoomOnExit.pkBattleId.isNullOrBlank()) {
+                            pkRepo.endPkBattle(hostedRoomOnExit.pkBattleId, reason = "host_disconnected")
+                        }
+                        pkRepo.cancelPkQueue()
                         seatLockRepo.cleanupAllRoomSeatsOnClose(hostedRoomOnExit.id)
                         repo.updateLiveRoomHostControls(hostedRoomOnExit.id, status = "ended", durationSeconds = hostedRoomOnExit.durationSeconds)
                         repo.cleanupOtherLiveRoomsForHost(uid, excludeRoomId = null)
@@ -808,6 +919,17 @@ class MainViewModel(
                 .onSuccess { fetched ->
                     _rawPublicLiveRooms.value = fetched
                     reprojectPublicRooms()
+                }
+        }
+    }
+
+    /** Pulls a fresh server snapshot of Moments posts (excluding old legacy posts). */
+    fun refreshSquarePosts() {
+        viewModelScope.launch {
+            repo.fetchFreshSquarePosts(limit = 250L)
+                .onSuccess { fresh ->
+                    _squarePosts.value = fresh
+                    notify("Moments refreshed")
                 }
         }
     }
@@ -1211,180 +1333,227 @@ class MainViewModel(
             cleanupPreviousRoomBeforeSwitch(previousActiveOrMini)
         }
 
-        val preGenRoomId = "room_${java.util.UUID.randomUUID().toString().replace("-", "").take(16)}"
         val nowMs = System.currentTimeMillis()
         val effectiveSeats = if (requestedType == "voice_party") seatCount.coerceIn(3, 25) else 0
         val resolvedCoverUri = (coverUri ?: profile.coverUri)?.take(248_000)?.takeIf { it.isNotBlank() }
         val resolvedTitle = title.trim().take(100).ifEmpty { "${profile.displayName.trim().ifBlank { "Lala Host" }}'s Stage" }
         val cleanLalaId = profile.lalaId.replace(Regex("[^0-9]"), "").ifBlank { "5000000" }.take(24)
+        val isVideoBroadcast = requestedType == "video" || (requestedType == "voice_party" && videoParty)
+        val canonicalLiveType = if (isVideoBroadcast) "VIDEO" else "AUDIO"
+        val hostDisplayName = profile.displayName.trim().ifBlank { "Lala Host" }.take(60)
 
-        val instantRoom = LiveRoom(
-            id = preGenRoomId,
-            hostUid = uid,
-            hostName = profile.displayName.trim().ifBlank { "Lala Host" }.take(60),
-            hostLalaId = cleanLalaId,
-            hostCountry = (profile.countryName ?: profile.countryCode).trim().ifBlank { "Global" }.take(32),
-            title = resolvedTitle,
-            description = description,
-            category = category.trim().ifBlank { "Chatting" }.take(40),
-            language = language.trim().ifBlank { "English" }.take(40),
-            roomType = requestedType,
-            seatCount = effectiveSeats,
-            privateRoom = privateRoom,
-            status = "live",
-            sessionId = LiveRoomLifecycleEngine.generateSessionId(uid),
-            lastHeartbeatMillis = nowMs,
-            endedAtMillis = 0L,
-            hostStreamingLevel = profile.streamingLevel.coerceIn(1, 25),
-            hostFrameId = profile.equippedFrameId?.take(64),
-            viewerCount = 0,
-            roomTheme = roomTheme,
-            roomPassword = roomPassword?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
-            videoParty = requestedType == "voice_party" && videoParty,
-            coverUri = resolvedCoverUri,
-            coverMode = if (coverMode == "chill") "chill" else "professional",
-            allowAudienceGifts = allowAudienceGifts,
-            invisibleSpectators = invisibleSpectators,
-            micApprovalRequired = micApprovalRequired,
-            micRequestScope = micRequestScope,
-            roomIntro = roomIntro?.trim()?.take(300)?.takeIf { it.isNotEmpty() },
-            createdAt = com.google.firebase.Timestamp.now(),
-            updatedAt = com.google.firebase.Timestamp.now()
-        )
-
-        // Open Live Room / Party Seats IMMEDIATELY (0ms) — never trap the user on an endless loading spinner!
-        _minimizedLiveSession.value = null
-        activeObservedRoom = instantRoom
-        _activeRoomSnapshot.value = instantRoom
-        reconnectCoordinator.markSessionActive(instantRoom.id)
-        upsertLocalActiveRoom(instantRoom)
-        val initialSeats = if (effectiveSeats > 0) {
-            buildInitialPartySeats(instantRoom, profile, nowMs)
-        } else {
-            emptyList()
-        }
-        observeRoomDetails(instantRoom.id, initialSeats = initialSeats)
-        _isStartingLive.value = false
-        reconnectCoordinator.releaseRoomLaunchLock()
-        onCreated(instantRoom)
-
-        runCatching { joinZegoForRoom(instantRoom, asHost = true) }
-        runCatching {
-            LiveSessionForegroundService.startOrUpdate(
-                context = getApplication(),
-                roomTitle = instantRoom.title,
-                hostName = instantRoom.hostName,
-                isHost = true,
-                isParty = instantRoom.roomType == "voice_party",
-                cameraOn = instantRoom.roomType == "video" || instantRoom.videoParty,
-                micMuted = false
-            )
-        }
-        startHostHeartbeatLoop(instantRoom)
-
-        // Publish live room + seats to Firestore immediately in background with zombie-room race protection
+        _isStartingLive.value = true
         _liveRoomSyncError.value = null
         pendingLiveSyncRetry = null
         activePublishRoomJob?.cancel()
 
-        suspend fun publishRoomToFirestore(cleanOldSeats: Boolean) {
-            if (preGenRoomId in endedRoomIds) return
-            if (cleanOldSeats) {
-                _myHostRooms.value.filter { it.id != preGenRoomId && it.status.equals("live", ignoreCase = true) }.forEach { oldRoom ->
-                    viewModelScope.launch { runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(oldRoom.id) } }
-                }
-            }
-            val retryDelaysMs = listOf(800L, 1_500L, 2_500L, 4_000L)
-            var createResult = repo.createLiveRoom(
-                profile = profile,
-                title = title,
-                description = description,
-                category = category,
-                language = language,
-                roomType = requestedType,
-                seatCount = seatCount,
-                privateRoom = privateRoom,
-                coverUri = resolvedCoverUri,
-                coverMode = coverMode,
-                allowAudienceGifts = allowAudienceGifts,
-                invisibleSpectators = invisibleSpectators,
-                micApprovalRequired = micApprovalRequired,
-                micRequestScope = micRequestScope,
-                roomIntro = roomIntro,
-                roomPassword = roomPassword,
-                videoParty = videoParty,
-                roomTheme = roomTheme,
-                preGeneratedRoomId = preGenRoomId,
-                initializeSubcollectionsInline = false
-            )
-            for (backoffMs in retryDelaysMs) {
-                if (createResult.isSuccess || preGenRoomId in endedRoomIds) break
-                delay(backoffMs)
-                if (preGenRoomId in endedRoomIds) return
-                createResult = repo.createLiveRoom(
-                    profile = profile,
-                    title = title,
-                    description = description,
-                    category = category,
-                    language = language,
-                    roomType = requestedType,
-                    seatCount = seatCount,
-                    privateRoom = privateRoom,
-                    coverUri = resolvedCoverUri,
-                    coverMode = coverMode,
-                    allowAudienceGifts = allowAudienceGifts,
-                    invisibleSpectators = invisibleSpectators,
-                    micApprovalRequired = micApprovalRequired,
-                    micRequestScope = micRequestScope,
-                    roomIntro = roomIntro,
-                    roomPassword = roomPassword,
-                    videoParty = videoParty,
-                    roomTheme = roomTheme,
-                    preGeneratedRoomId = preGenRoomId,
-                    initializeSubcollectionsInline = false
-                )
-            }
-            createResult
-                .onSuccess { confirmedRoom ->
-                    if (preGenRoomId in endedRoomIds) {
-                        // Host tapped End Live while Firestore create was still in flight — immediately close it permanently!
-                        runCatching {
-                            repo.updateLiveRoomHostControls(confirmedRoom.id, status = "ended", durationSeconds = 0)
-                            repo.cleanupOtherLiveRoomsForHost(uid, excludeRoomId = null)
-                        }
-                        return@onSuccess
-                    }
-                    _liveRoomSyncError.value = null
-                    pendingLiveSyncRetry = null
-                    if (activeObservedRoom?.id == confirmedRoom.id) {
-                        activeObservedRoom = confirmedRoom
-                        _activeRoomSnapshot.value = confirmedRoom
-                    }
-                    upsertLocalActiveRoom(confirmedRoom)
-                    repo.initializeLiveRoomSubcollections(confirmedRoom, profile)
-                    viewModelScope.launch(Dispatchers.IO) {
-                        runCatching { SocialEconomyRepository(getApplication()).updateProfileMediaAndPrivacy(online = true) }
-                    }
-                    if (!confirmedRoom.privateRoom) {
-                        viewModelScope.launch(Dispatchers.IO) {
-                            runCatching { repo.notifyFollowersLiveStarted(confirmedRoom) }
-                        }
-                    }
-                }
-                .onFailure { err ->
-                    if (preGenRoomId in endedRoomIds) return@onFailure
-                    val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: "connection interrupted"
-                    Log.w(TAG, "Background live room publish notice: $errMsg")
-                    _liveRoomSyncError.value = "Room sync failed ($errMsg). Viewers may not see your room yet."
-                    pendingLiveSyncRetry = {
-                        activePublishRoomJob = viewModelScope.launch { publishRoomToFirestore(cleanOldSeats = false) }
-                    }
-                    notify("Live sync failed: $errMsg")
-                }
-        }
-
+        // PUBLISH-BEFORE-LIVE GATE:
+        // 1. Initialize live room on backend in status="initializing" (NOT visible in discovery yet) + mint server Token04
+        // 2. Connect ZEGOCLOUD and AWAIT ZegoPublisherState.PUBLISHING (camera+mic for VIDEO, mic-only for AUDIO)
+        // 3. ONLY after real streaming starts: confirmLiveSessionPublished -> status="live", ONLINE, publish to discovery, notify followers!
         activePublishRoomJob = viewModelScope.launch {
-            publishRoomToFirestore(cleanOldSeats = true)
+            try {
+                // Clean up seats of any prior live rooms before creating a new session
+                _myHostRooms.value.filter { it.status.equals("live", ignoreCase = true) }.forEach { oldRoom ->
+                    launch { runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(oldRoom.id) } }
+                }
+
+                val resolvedCountry = (profile.countryName ?: profile.countryCode).trim().ifBlank { "Global" }.take(32)
+                val resolvedCategory = category.trim().ifBlank { "Chatting" }.take(40)
+                val resolvedLanguage = language.trim().ifBlank { "English" }.take(40)
+                val isVideoPartyFlag = requestedType == "voice_party" && videoParty
+
+                val initResult = liveSessionRepo.startLiveSession(
+                    title = resolvedTitle,
+                    country = resolvedCountry,
+                    category = resolvedCategory,
+                    roomType = requestedType,
+                    liveType = canonicalLiveType,
+                    videoParty = isVideoPartyFlag,
+                    seatCount = effectiveSeats,
+                    coverUri = resolvedCoverUri.orEmpty(),
+                    privateRoom = privateRoom,
+                    roomPasswordHash = roomPassword?.trim()?.take(24).orEmpty()
+                )
+
+                val confirmedLiveRoom: LiveRoom = if (initResult.isSuccess) {
+                    val init = initResult.getOrThrow()
+                    if (init.roomId in endedRoomIds) {
+                        runCatching { liveSessionRepo.endLiveSession(init.roomId, 0, "cancelled_during_init") }
+                        _isStartingLive.value = false
+                        reconnectCoordinator.releaseRoomLaunchLock()
+                        return@launch
+                    }
+
+                    // Step 2: Connect ZEGOCLOUD with server-issued Token04 when configured
+                    val confirmedStreamId = if (init.zegoToken != null || zegoManager.state.value.isConfigured) {
+                        val publishResult = zegoManager.joinRoomAndAwaitPublish(
+                            roomId = init.roomId,
+                            uid = uid,
+                            displayName = hostDisplayName,
+                            isVideoRoom = isVideoBroadcast,
+                            cameraEnabled = isVideoBroadcast,
+                            useFrontCamera = true,
+                            micMuted = false,
+                            prefetchedToken = init.zegoToken
+                        )
+                        if (publishResult.isFailure) {
+                            val pubErr = publishResult.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Streaming engine failed to start publishing."
+                            Log.w(TAG, "ZEGOCLOUD publish check failed: $pubErr")
+                            runCatching { zegoManager.leaveRoom() }
+                            runCatching { liveSessionRepo.endLiveSession(init.roomId, 0, "publish_failed") }
+                            _liveStartError.value = pubErr
+                            _isStartingLive.value = false
+                            reconnectCoordinator.releaseRoomLaunchLock()
+                            notify(pubErr)
+                            return@launch
+                        }
+                        publishResult.getOrNull()?.takeIf { it.isNotBlank() } ?: init.streamId
+                    } else {
+                        init.streamId
+                    }
+
+                    // Step 3: Promote session from "initializing" -> "live" atomically on server
+                    val confirmResult = liveSessionRepo.confirmLiveSessionPublished(
+                        roomId = init.roomId,
+                        streamId = confirmedStreamId
+                    )
+                    if (confirmResult.isFailure) {
+                        val confirmErr = confirmResult.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Could not publish live session to server."
+                        runCatching { zegoManager.leaveRoom() }
+                        runCatching { liveSessionRepo.endLiveSession(init.roomId, 0, "confirm_failed") }
+                        _liveStartError.value = confirmErr
+                        _isStartingLive.value = false
+                        reconnectCoordinator.releaseRoomLaunchLock()
+                        notify(confirmErr)
+                        return@launch
+                    }
+
+                    val liveNowMs = System.currentTimeMillis()
+                    LiveRoom(
+                        id = init.roomId,
+                        hostUid = uid,
+                        hostName = hostDisplayName,
+                        hostLalaId = cleanLalaId,
+                        hostCountry = resolvedCountry,
+                        title = resolvedTitle,
+                        description = description,
+                        category = resolvedCategory,
+                        language = resolvedLanguage,
+                        roomType = init.roomType,
+                        liveType = init.liveType,
+                        streamId = confirmedStreamId,
+                        streamPublished = true,
+                        seatCount = effectiveSeats,
+                        privateRoom = privateRoom,
+                        status = "live",
+                        sessionId = LiveRoomLifecycleEngine.generateSessionId(uid),
+                        lastHeartbeatMillis = liveNowMs,
+                        endedAtMillis = 0L,
+                        hostStreamingLevel = profile.streamingLevel.coerceIn(1, 25),
+                        hostFrameId = profile.equippedFrameId?.take(64),
+                        viewerCount = 0,
+                        roomTheme = roomTheme,
+                        roomPassword = roomPassword?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
+                        videoParty = init.videoParty,
+                        coverUri = resolvedCoverUri,
+                        coverMode = if (coverMode == "chill") "chill" else "professional",
+                        allowAudienceGifts = allowAudienceGifts,
+                        invisibleSpectators = invisibleSpectators,
+                        micApprovalRequired = micApprovalRequired,
+                        micRequestScope = micRequestScope,
+                        roomIntro = roomIntro?.trim()?.take(300)?.takeIf { it.isNotEmpty() },
+                        createdAt = com.google.firebase.Timestamp.now(),
+                        updatedAt = com.google.firebase.Timestamp.now()
+                    )
+                } else {
+                    // Fallback when Cloud Function `startLiveSession` is not deployed (e.g. NOT_FOUND / UNIMPLEMENTED / UNAVAILABLE):
+                    // Register the real live room directly in Firestore so Video Live & Party Live always start cleanly
+                    // and appear immediately to every active user, and disappear immediately when the host ends live.
+                    val initErr = initResult.exceptionOrNull()
+                    Log.w(TAG, "Cloud Function startLiveSession unavailable (${initErr?.message}); using direct Firestore live room creation")
+                    val created = repo.createLiveRoom(
+                        profile = profile,
+                        title = resolvedTitle,
+                        description = description,
+                        category = resolvedCategory,
+                        language = resolvedLanguage,
+                        roomType = requestedType,
+                        seatCount = effectiveSeats,
+                        privateRoom = privateRoom,
+                        coverUri = resolvedCoverUri,
+                        coverMode = coverMode,
+                        allowAudienceGifts = allowAudienceGifts,
+                        invisibleSpectators = invisibleSpectators,
+                        micApprovalRequired = micApprovalRequired,
+                        micRequestScope = micRequestScope,
+                        roomIntro = roomIntro,
+                        roomPassword = roomPassword,
+                        videoParty = isVideoPartyFlag,
+                        roomTheme = roomTheme
+                    ).getOrElse { fsErr ->
+                        val errMsg = fsErr.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Unable to start live session. Please check your connection."
+                        _liveStartError.value = errMsg
+                        _isStartingLive.value = false
+                        reconnectCoordinator.releaseRoomLaunchLock()
+                        notify(errMsg)
+                        return@launch
+                    }
+                    // Connect ZEGOCLOUD audio/video streaming in background when configured
+                    runCatching { joinZegoForRoom(created, asHost = true) }
+                    created
+                }
+
+                val liveNowMs = System.currentTimeMillis()
+                _minimizedLiveSession.value = null
+                activeObservedRoom = confirmedLiveRoom
+                _activeRoomSnapshot.value = confirmedLiveRoom
+                reconnectCoordinator.markSessionActive(confirmedLiveRoom.id)
+                upsertLocalActiveRoom(confirmedLiveRoom)
+
+                val initialSeats = if (effectiveSeats > 0) {
+                    buildInitialPartySeats(confirmedLiveRoom, profile, liveNowMs)
+                } else {
+                    emptyList()
+                }
+                observeRoomDetails(confirmedLiveRoom.id, initialSeats = initialSeats)
+
+                // Initialize party seats / welcome message subcollections & clean prior host rooms in background
+                launch(Dispatchers.IO) {
+                    runCatching { repo.initializeLiveRoomSubcollections(confirmedLiveRoom, profile) }
+                    runCatching { SocialEconomyRepository(getApplication()).updateProfileMediaAndPrivacy(online = true) }
+                }
+
+                runCatching {
+                    LiveSessionForegroundService.startOrUpdate(
+                        context = getApplication(),
+                        roomTitle = confirmedLiveRoom.title,
+                        hostName = confirmedLiveRoom.hostName,
+                        isHost = true,
+                        isParty = confirmedLiveRoom.roomType == "voice_party",
+                        cameraOn = isVideoBroadcast,
+                        micMuted = false
+                    )
+                }
+                startHostHeartbeatLoop(confirmedLiveRoom)
+
+                _isStartingLive.value = false
+                reconnectCoordinator.releaseRoomLaunchLock()
+                onCreated(confirmedLiveRoom)
+            } catch (ce: CancellationException) {
+                _isStartingLive.value = false
+                reconnectCoordinator.releaseRoomLaunchLock()
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Failed to start live broadcast."
+                _liveStartError.value = msg
+                _isStartingLive.value = false
+                reconnectCoordinator.releaseRoomLaunchLock()
+                notify(msg)
+            }
         }
     }
 
@@ -1424,27 +1593,174 @@ class MainViewModel(
     @Volatile
     private var activeObservedRoom: LiveRoom? = null
 
-    private fun resolveZegoRoomId(room: LiveRoom): String {
-        val oppUid = room.pkOpponentUid?.takeIf { it.isNotBlank() }
-        return if (room.pkActive && oppUid != null && room.hostUid.isNotBlank()) {
-            LiveRoomLifecycleEngine.buildSharedPkZegoRoomId(room.hostUid, oppUid)
+    /**
+     * Each host and their viewers remain continuously connected in their own ZegoCloud room (`room.id`)
+     * with ZERO room disconnect/flicker when a PK battle begins or ends. During PK, the opponent host's
+     * Zego stream is pulled cross-room via [ZegoExpressManager.startPkOpponentStream].
+     */
+    private fun resolveZegoRoomId(room: LiveRoom): String = room.id
+
+    private fun syncPkRoomStateAndZego(prevRoom: LiveRoom?, roomDoc: LiveRoom) {
+        val battleId = roomDoc.pkBattleId?.takeIf { it.isNotBlank() }
+        if (roomDoc.status.equals("live", ignoreCase = true) &&
+            roomDoc.pkActive &&
+            !roomDoc.pkOpponentUid.isNullOrBlank()
+        ) {
+            val oppUid = roomDoc.pkOpponentUid
+            val oppName = roomDoc.pkOpponentName?.ifBlank { "PK Opponent" } ?: "PK Opponent"
+            val oppStreamId = roomDoc.pkOpponentStreamId?.takeIf { it.isNotBlank() }
+                ?: roomDoc.pkOpponentRoomId?.takeIf { it.isNotBlank() }?.let { oppRoom ->
+                    ZegoStreamNaming.streamIdFor(oppRoom, oppUid, isHost = true)
+                }
+            if (!oppStreamId.isNullOrBlank()) {
+                zegoManager.startPkOpponentStream(
+                    opponentStreamId = oppStreamId,
+                    opponentUid = oppUid,
+                    opponentName = oppName
+                )
+            }
+            if (roomDoc.hostUid == uid && _activeRandomPkSearchId.value != null) {
+                _activeRandomPkSearchId.value = null
+                randomPkPollJob?.cancel()
+                randomPkPollJob = null
+            }
+            if (battleId != null && battleId != activePkBattleObservedId) {
+                observeActivePkBattleDoc(battleId, roomDoc.hostUid)
+            }
         } else {
-            room.id
+            zegoManager.stopPkOpponentStream()
+            // Detect authoritative PK completion (timer ended, manual end, or opponent disconnected)
+            if (prevRoom?.pkActive == true && !roomDoc.pkActive) {
+                val finishedBattleId = prevRoom.pkBattleId?.takeIf { it.isNotBlank() }
+                    ?: _activePkBattle.value?.battleId
+                    ?: "pk_${roomDoc.id}_${roomDoc.pkEndedAtMillis}"
+                val battleDoc = _activePkBattle.value?.takeIf { it.battleId == finishedBattleId }
+                val winnerUid = roomDoc.pkWinnerUid?.takeIf { it.isNotBlank() }
+                    ?: battleDoc?.winnerId?.takeIf { it.isNotBlank() }
+                    ?: when {
+                        roomDoc.pkScoreHost > roomDoc.pkScoreOpponent -> roomDoc.hostUid
+                        roomDoc.pkScoreOpponent > roomDoc.pkScoreHost -> prevRoom.pkOpponentUid.orEmpty()
+                        else -> "draw"
+                    }
+                val oppName = prevRoom.pkOpponentName?.ifBlank { "Opponent" } ?: "Opponent"
+                val outcome = when {
+                    winnerUid.equals("draw", ignoreCase = true) -> PkResultType.DRAW
+                    winnerUid == roomDoc.hostUid -> PkResultType.WIN
+                    else -> PkResultType.LOSE
+                }
+                val winnerName = when (outcome) {
+                    PkResultType.DRAW -> "Draw"
+                    PkResultType.WIN -> roomDoc.hostName.ifBlank { "Host" }
+                    PkResultType.LOSE -> oppName
+                }
+                _pkWinnerAnnouncement.value = PkBattleResultAnnouncement(
+                    battleId = finishedBattleId,
+                    myScore = battleDoc?.scoreForHost(roomDoc.hostUid) ?: roomDoc.pkScoreHost,
+                    opponentScore = battleDoc?.opponentScoreForHost(roomDoc.hostUid) ?: roomDoc.pkScoreOpponent,
+                    opponentName = oppName,
+                    winnerId = winnerUid,
+                    winnerName = winnerName,
+                    outcome = outcome,
+                    endReason = battleDoc?.endReason ?: "completed"
+                )
+            }
+            if (!roomDoc.pkActive && battleId == null && activePkBattleObservedId != null) {
+                activePkBattleJob?.cancel()
+                activePkBattleJob = null
+                activePkBattleObservedId = null
+                _activePkBattle.value = null
+            }
+        }
+    }
+
+    private fun observeActivePkBattleDoc(battleId: String, roomHostUid: String) {
+        activePkBattleJob?.cancel()
+        activePkBattleObservedId = battleId
+        activePkBattleJob = viewModelScope.launch {
+            try {
+                pkRepo.observePkBattle(battleId).collect { doc ->
+                    _activePkBattle.value = doc
+                    if (doc != null && doc.active) {
+                        val oppUid = doc.opponentUidForHost(roomHostUid)
+                        val oppStreamId = doc.opponentStreamIdForHost(roomHostUid)
+                        val oppName = doc.opponentNameForHost(roomHostUid).ifBlank { "PK Opponent" }
+                        if (oppUid.isNotBlank() && oppStreamId.isNotBlank()) {
+                            zegoManager.startPkOpponentStream(
+                                opponentStreamId = oppStreamId,
+                                opponentUid = oppUid,
+                                opponentName = oppName
+                            )
+                        }
+                    } else if (doc != null && doc.status.equals("ended", ignoreCase = true)) {
+                        zegoManager.stopPkOpponentStream()
+                        val myScore = doc.scoreForHost(roomHostUid)
+                        val oppScore = doc.opponentScoreForHost(roomHostUid)
+                        val oppName = doc.opponentNameForHost(roomHostUid).ifBlank { "Opponent" }
+                        val winnerUid = doc.winnerId?.takeIf { it.isNotBlank() } ?: "draw"
+                        val outcome = when {
+                            winnerUid.equals("draw", ignoreCase = true) -> PkResultType.DRAW
+                            winnerUid == roomHostUid -> PkResultType.WIN
+                            else -> PkResultType.LOSE
+                        }
+                        if (_pkWinnerAnnouncement.value?.battleId != doc.battleId) {
+                            _pkWinnerAnnouncement.value = PkBattleResultAnnouncement(
+                                battleId = doc.battleId,
+                                myScore = myScore,
+                                opponentScore = oppScore,
+                                opponentName = oppName,
+                                winnerId = winnerUid,
+                                winnerName = doc.winnerName?.ifBlank { null } ?: if (outcome == PkResultType.DRAW) "Draw" else oppName,
+                                outcome = outcome,
+                                endReason = doc.endReason ?: "completed"
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
         }
     }
 
     private fun joinZegoForRoom(room: LiveRoom, asHost: Boolean) {
         val displayName = _userProfile.value?.displayName ?: "Creator"
-        val isVideoRoom = room.roomType == "video" || room.videoParty
+        val isVideoRoom = LiveRoomLifecycleEngine.isVideoRoom(room)
         val role = if (asHost) ZegoStreamRole.HOST else ZegoStreamRole.AUDIENCE
         val targetZegoRoomId = resolveZegoRoomId(room)
+        val expectedHostStreamId = room.streamId.takeIf { it.isNotBlank() }
+            ?: ZegoStreamNaming.streamIdFor(targetZegoRoomId, room.hostUid, isHost = true)
+
+        if (!asHost) {
+            // Audience join: fetch server-validated viewer presence + read-only Token04 (canPublish=false)
+            viewModelScope.launch {
+                val joinRes = liveSessionRepo.joinLiveSession(room.id).getOrNull()
+                if (activeObservedRoom?.id != room.id && _activeRoomSnapshot.value?.id != room.id) {
+                    return@launch
+                }
+                val resolvedHostSid = joinRes?.streamId?.takeIf { it.isNotBlank() } ?: expectedHostStreamId
+                zegoManager.joinRoom(
+                    roomId = targetZegoRoomId,
+                    uid = uid,
+                    displayName = displayName,
+                    role = ZegoStreamRole.AUDIENCE,
+                    isVideoRoom = isVideoRoom,
+                    cameraEnabled = false,
+                    useFrontCamera = true,
+                    micMuted = true,
+                    prefetchedToken = joinRes?.zegoToken,
+                    expectedHostStreamId = resolvedHostSid
+                )
+            }
+            return
+        }
+
         zegoManager.joinRoom(
             roomId = targetZegoRoomId,
             uid = uid,
             displayName = displayName,
             role = role,
             isVideoRoom = isVideoRoom,
-            cameraEnabled = asHost && isVideoRoom,
+            cameraEnabled = isVideoRoom,
             useFrontCamera = true,
             micMuted = false
         )
@@ -1713,18 +2029,22 @@ class MainViewModel(
                 if (exactActiveViewers > activeHostPeakViewers) {
                     activeHostPeakViewers = exactActiveViewers
                 }
-                val hbResult = repo.sendLiveRoomHeartbeat(
+                val isPublishingNow = zegoManager.state.value.isPublishing
+                val serverHb = liveSessionRepo.sendHeartbeat(
                     roomId = room.id,
                     durationSeconds = elapsed,
-                    viewerCount = exactActiveViewers
+                    streamPublished = isPublishingNow
                 )
-                if (hbResult.isSuccess) {
+                if (serverHb.isSuccess) {
                     activeHostVerifiedHeartbeats++
                 } else {
-                    val err = hbResult.exceptionOrNull()
-                    val isNotFound = err is FirebaseFirestoreException && err.code == FirebaseFirestoreException.Code.NOT_FOUND
-                    if (isNotFound) {
-                        pendingLiveSyncRetry?.invoke()
+                    val hbResult = repo.sendLiveRoomHeartbeat(
+                        roomId = room.id,
+                        durationSeconds = elapsed,
+                        viewerCount = exactActiveViewers
+                    )
+                    if (hbResult.isSuccess) {
+                        activeHostVerifiedHeartbeats++
                     } else if (room.id !in endedRoomIds) {
                         delay(3_000L)
                         repo.sendLiveRoomHeartbeat(room.id, elapsed + 3, viewerCount = exactActiveViewers)
@@ -1911,6 +2231,28 @@ class MainViewModel(
         }
     }
 
+    private val vipPrefs by lazy {
+        getApplication<Application>().getSharedPreferences("lala_vip_prefs", android.content.Context.MODE_PRIVATE)
+    }
+
+    private val _vipStealthEntry = MutableStateFlow(false)
+    val vipStealthEntry: StateFlow<Boolean> = _vipStealthEntry.asStateFlow()
+
+    fun refreshVipStealthPref() {
+        _vipStealthEntry.value = vipPrefs.getBoolean("vip_stealth_entry_$uid", false)
+    }
+
+    fun setVipStealthEntry(enabled: Boolean) {
+        val currentVip = _userProfile.value?.vipTier ?: 0
+        if (enabled && !VipEngine.supportsStealthEntry(currentVip) && !isCeo) {
+            notify("Stealth / Hidden Room Entry requires VIP 9 or VIP 10.")
+            return
+        }
+        vipPrefs.edit().putBoolean("vip_stealth_entry_$uid", enabled).apply()
+        _vipStealthEntry.value = enabled
+        notify(if (enabled) "VIP Stealth Mode enabled — you will enter live rooms invisibly" else "VIP Stealth Mode disabled")
+    }
+
     fun kickUserFromRoom(room: LiveRoom, targetUid: String, targetName: String) {
         val actorRole = resolveRoomRole(room)
         val actorPerms = resolveRoomPermissions(room)
@@ -1920,6 +2262,15 @@ class MainViewModel(
             return
         }
         viewModelScope.launch {
+            if (!isCeo) {
+                val targetVipTier = runCatching {
+                    SocialEconomyRepository(getApplication()).fetchPublicProfileByUid(targetUid).getOrNull()?.vipTier ?: 0
+                }.getOrDefault(0)
+                if (VipEngine.hasAntiKickImmunity(targetVipTier)) {
+                    notify("VIP 10 Anti-Kick Immunity: Sovereign VIP 10 members cannot be kicked.")
+                    return@launch
+                }
+            }
             repo.kickUserFromRoom(room.id, targetUid, targetName)
                 .onSuccess { notify("Kicked $targetName out of the live room") }
                 .onFailure { notify(it.localizedMessage ?: "Could not kick user") }
@@ -2167,18 +2518,28 @@ class MainViewModel(
         }
         if (room.hostUid != uid) {
             activeJoinedRoomId = room.id
-            startViewerPresenceLoop(room.id)
+            val effectiveProfile = resolveEffectiveProfile()
+            val isStealthVip = (effectiveProfile != null &&
+                VipEngine.supportsStealthEntry(effectiveProfile.vipTier) &&
+                vipPrefs.getBoolean("vip_stealth_entry_$uid", false))
+            if (!isStealthVip) {
+                startViewerPresenceLoop(room.id)
+            }
             viewModelScope.launch {
-                repo.adjustRoomViewerCount(room.id, +1)
-                val profile = resolveEffectiveProfile()
-                if (profile != null && !room.invisibleSpectators) {
+                if (!isStealthVip) {
+                    repo.adjustRoomViewerCount(room.id, +1)
+                }
+                val profile = effectiveProfile ?: resolveEffectiveProfile()
+                if (profile != null && !room.invisibleSpectators && !isStealthVip) {
+                    val entryId = profile.equippedEntryEffectId?.takeIf { it.isNotBlank() }
+                        ?: if (profile.vipTier > 0) VipEngine.entryEffectIdForTier(profile.vipTier) else null
                     repo.sendRoomMessage(
                         roomId = room.id,
                         profile = profile,
                         text = "Entered the live stage",
                         type = "join",
                         isModerator = uid in room.moderatorUids,
-                        entryEffectId = profile.equippedEntryEffectId
+                        entryEffectId = entryId
                     )
                 }
             }
@@ -2313,22 +2674,12 @@ class MainViewModel(
                     repo.observeSingleLiveRoom(roomId).collect { roomDoc ->
                         if (roomDoc != null) {
                             val prevSnap = _activeRoomSnapshot.value
-                            val prevZegoRoom = prevSnap?.let { resolveZegoRoomId(it) }
-                            val nextZegoRoom = resolveZegoRoomId(roomDoc)
                             _activeRoomSnapshot.value = roomDoc
                             if (activeObservedRoom?.id == roomDoc.id) {
                                 activeObservedRoom = roomDoc
                             }
-                            // Seamlessly bridge BOTH hosts and ALL viewers into the shared ZEGOCLOUD PK channel
-                            if (roomDoc.status.equals("live", ignoreCase = true) &&
-                                prevSnap != null &&
-                                prevZegoRoom != nextZegoRoom &&
-                                zegoManager.state.value.activeRoomId != nextZegoRoom
-                            ) {
-                                runCatching {
-                                    joinZegoForRoom(roomDoc, asHost = roomDoc.hostUid == uid)
-                                }
-                            }
+                            // Sync cross-room ZegoCloud opponent PK video/audio stream + authoritative battle doc
+                            syncPkRoomStateAndZego(prevSnap, roomDoc)
                             // Notify room owner in real time when a viewer submits a new mic/call join request
                             val currentRequests = roomDoc.micRequests.toSet()
                             val prev = previousMicRequestSet
@@ -2505,8 +2856,8 @@ class MainViewModel(
                     runCatching { seatLockRepo.releaseSeatAtomic(seatToReleaseRoomId, seatToReleaseId) }
                 }
                 if (leftId != null) {
+                    runCatching { liveSessionRepo.leaveLiveSession(leftId) }
                     runCatching { repo.removeRoomViewerPresence(leftId, uid) }
-                    runCatching { repo.adjustRoomViewerCount(leftId, -1) }
                 }
             }
         }
@@ -2517,6 +2868,12 @@ class MainViewModel(
             _activeRoomRoles.value = emptyList()
             _activeRoomBans.value = emptyList()
             _myActiveRoomBan.value = null
+            activePkBattleJob?.cancel()
+            activePkBattleJob = null
+            activePkBattleObservedId = null
+            _activePkBattle.value = null
+            _pkWinnerAnnouncement.value = null
+            zegoManager.stopPkOpponentStream()
             musicController.stopAndHide(clearQueue = false)
             zegoManager.leaveRoom()
             LiveSessionForegroundService.stop(getApplication())
@@ -2594,10 +2951,6 @@ class MainViewModel(
         val profile = _userProfile.value ?: return
         if (!room.allowAudienceGifts && room.hostUid != uid) {
             notify("Host has disabled audience gifting in this room.")
-            return
-        }
-        if (room.hostUid == uid) {
-            notify("Cannot send gifts to yourself.")
             return
         }
         if (!liveGiftInFlight.compareAndSet(false, true)) {
@@ -2696,131 +3049,250 @@ class MainViewModel(
         opponentUid: String,
         opponentName: String,
         opponentAvatar: String?,
-        durationSeconds: Int = 180,
+        durationSeconds: Int = 300,
         opponentRoomId: String? = null,
-        pkMode: String = "random"
+        pkMode: String = "friends"
     ) {
-        if (room.hostUid != uid) return
-        val profile = _userProfile.value ?: return
+        if (room.hostUid != uid) {
+            notify("Only the room host can initiate a PK Battle.")
+            return
+        }
+        if (!LiveRoomLifecycleEngine.isVideoRoom(room)) {
+            notify("PK Battles are only available in Video Live rooms.")
+            return
+        }
+        if (opponentUid.isBlank()) {
+            initiateRandomPkMatch(room, durationSeconds)
+            return
+        }
         viewModelScope.launch {
-            repo.startPkBattle(
-                roomId = room.id,
-                opponentUid = opponentUid,
-                opponentName = opponentName,
-                opponentAvatar = opponentAvatar,
+            pkRepo.sendPkInvitation(
+                senderRoomId = room.id,
+                targetUid = opponentUid,
                 durationSeconds = durationSeconds,
-                opponentRoomId = opponentRoomId,
-                pkMode = pkMode
-            )
-                .onSuccess {
-                    repo.sendRoomMessage(
-                        roomId = room.id,
-                        profile = profile,
-                        text = "⚡ PK Battle started vs $opponentName! Send gifts to help your host win!",
-                        type = "system"
-                    )
-                    notify("PK Battle started vs $opponentName!")
-                }
-                .onFailure { notify("Could not start PK: ${it.localizedMessage}") }
+                mode = pkMode
+            ).onSuccess {
+                notify("PK invitation sent to ${it.receiverName.ifBlank { opponentName }}!")
+            }.onFailure { err ->
+                notify(PkErrorMapper.toUserMessage(err, "Could not send PK invitation."))
+            }
         }
     }
 
-    fun initiateRandomPkMatch(room: LiveRoom, durationSeconds: Int = 180) {
-        if (room.hostUid != uid) return
+    fun initiateRandomPkMatch(room: LiveRoom, durationSeconds: Int = 300) {
+        if (room.hostUid != uid) {
+            notify("Only the live host can start Random PK.")
+            return
+        }
+        val isVideoMode = LiveRoomLifecycleEngine.isVideoRoom(room)
+        if (!isVideoMode && !LiveRoomLifecycleEngine.isAudioPartyRoom(room)) {
+            notify("Random PK requires an active Video Live or Audio Live broadcast.")
+            return
+        }
+        if (room.pkActive) {
+            notify("You are already in an active PK Battle.")
+            return
+        }
+        randomPkPollJob?.cancel()
         viewModelScope.launch {
-            repo.startRandomPkSearch(room, durationSeconds)
-                .onSuccess { inv ->
-                    if (inv.status == "accepted") {
+            pkRepo.joinPkQueue(room.id, durationSeconds)
+                .onSuccess { res ->
+                    if (res.matched) {
                         _activeRandomPkSearchId.value = null
-                        handledAcceptedPkIds.add(inv.id)
-                        startPkBattle(
-                            room = room,
-                            opponentUid = inv.fromUid,
-                            opponentName = inv.fromName.ifBlank { "Live Host" },
-                            opponentAvatar = inv.fromAvatar?.takeIf { it.isNotBlank() },
-                            durationSeconds = inv.durationSeconds,
-                            opponentRoomId = inv.fromRoomId.takeIf { it.isNotBlank() },
-                            pkMode = "random"
-                        )
+                        notify("Matched with ${res.opponentName ?: "Live Host"}! Starting ${if (isVideoMode) "Video" else "Audio"} PK Battle...")
                     } else {
-                        _activeRandomPkSearchId.value = inv.id
-                        notify("Matching with a live host...")
+                        _activeRandomPkSearchId.value = uid
+                        notify("Searching for an online ${if (isVideoMode) "Video Live" else "Audio Live"} opponent...")
+                        startRandomPkPolling(room.id, durationSeconds)
                     }
                 }
-                .onFailure { notify("PK match failed: ${it.localizedMessage}") }
+                .onFailure { err ->
+                    _activeRandomPkSearchId.value = null
+                    notify(PkErrorMapper.toUserMessage(err, "Random PK match failed."))
+                }
+        }
+    }
+
+    private fun startRandomPkPolling(liveRoomId: String, durationSeconds: Int) {
+        randomPkPollJob?.cancel()
+        randomPkPollJob = viewModelScope.launch {
+            var attempts = 0
+            var stopLoop = false
+            while (isActive && !stopLoop && _activeRandomPkSearchId.value != null && attempts < 20) {
+                delay(4_000L)
+                attempts++
+                val currentRoom = _activeRoomSnapshot.value ?: activeObservedRoom
+                if (currentRoom == null || currentRoom.id != liveRoomId || currentRoom.pkActive || !currentRoom.status.equals("live", ignoreCase = true)) {
+                    _activeRandomPkSearchId.value = null
+                    break
+                }
+                val result = pkRepo.findRandomOpponent(liveRoomId, durationSeconds)
+                result.onSuccess { res ->
+                    if (res.matched) {
+                        _activeRandomPkSearchId.value = null
+                        notify("Matched with ${res.opponentName ?: "Live Host"}! Starting PK Battle...")
+                        stopLoop = true
+                    }
+                }.onFailure { err ->
+                    val msg = PkErrorMapper.toUserMessage(err)
+                    if (msg.contains("busy", ignoreCase = true) || msg.contains("live", ignoreCase = true)) {
+                        _activeRandomPkSearchId.value = null
+                        notify(msg)
+                        stopLoop = true
+                    }
+                }
+            }
+            if (!stopLoop && _activeRandomPkSearchId.value != null && attempts >= 20) {
+                pkRepo.cancelPkQueue()
+                _activeRandomPkSearchId.value = null
+                notify("No online PK opponent available right now. Please try again.")
+            }
         }
     }
 
     fun cancelRandomPkMatch() {
-        val searchId = _activeRandomPkSearchId.value ?: return
+        randomPkPollJob?.cancel()
+        randomPkPollJob = null
         _activeRandomPkSearchId.value = null
         viewModelScope.launch {
-            repo.updatePkInvitationStatus(searchId, "cancelled")
-            notify("PK match cancelled")
+            pkRepo.cancelPkQueue()
+                .onSuccess { notify("Random PK search cancelled.") }
+                .onFailure { err -> notify(PkErrorMapper.toUserMessage(err, "Could not cancel PK search.")) }
         }
     }
 
-    fun sendPkInviteToRoom(fromRoom: LiveRoom, targetRoom: LiveRoom, mode: String = "friends", durationSeconds: Int = 180) {
-        if (fromRoom.hostUid != uid) return
+    fun sendPkInviteToRoom(fromRoom: LiveRoom, targetRoom: LiveRoom, mode: String = "friends", durationSeconds: Int = 300) {
+        if (fromRoom.hostUid != uid) {
+            notify("Only the room host can send PK invitations.")
+            return
+        }
+        val fromIsVideo = LiveRoomLifecycleEngine.isVideoRoom(fromRoom)
+        val targetIsVideo = LiveRoomLifecycleEngine.isVideoRoom(targetRoom)
+        if (fromIsVideo != targetIsVideo) {
+            notify(
+                if (fromIsVideo) "Video PK can only match with another Video Live host."
+                else "Audio PK can only match with another Audio Live host."
+            )
+            return
+        }
         viewModelScope.launch {
-            repo.sendPkInvitation(fromRoom, targetRoom, mode = mode, durationSeconds = durationSeconds)
-                .onSuccess { notify("PK invitation sent to ${targetRoom.hostName}!") }
-                .onFailure { notify("Could not send PK invite: ${it.localizedMessage}") }
+            pkRepo.sendPkInvitation(
+                senderRoomId = fromRoom.id,
+                targetUid = targetRoom.hostUid,
+                targetLalaId = targetRoom.hostLalaId.takeIf { it.isNotBlank() },
+                durationSeconds = durationSeconds,
+                mode = mode
+            )
+                .onSuccess { res ->
+                    notify("PK invitation sent to ${res.receiverName.ifBlank { targetRoom.hostName }}!")
+                }
+                .onFailure { err ->
+                    notify(PkErrorMapper.toUserMessage(err, "Could not send PK invitation."))
+                }
+        }
+    }
+
+    fun sendPkInviteByLalaId(fromRoom: LiveRoom, targetIdQuery: String, mode: String = "friends", durationSeconds: Int = 300) {
+        if (fromRoom.hostUid != uid) {
+            notify("Only the room host can send PK invitations.")
+            return
+        }
+        val cleanQuery = targetIdQuery.trim()
+        if (cleanQuery.isBlank()) {
+            notify("Enter a valid User ID or Lala ID to invite.")
+            return
+        }
+        val digitsOnly = cleanQuery.all { it.isDigit() }
+        viewModelScope.launch {
+            pkRepo.sendPkInvitation(
+                senderRoomId = fromRoom.id,
+                targetUid = if (!digitsOnly) cleanQuery else null,
+                targetLalaId = if (digitsOnly) cleanQuery else null,
+                durationSeconds = durationSeconds,
+                mode = mode
+            )
+                .onSuccess { res ->
+                    notify("PK invitation sent to ${res.receiverName.ifBlank { cleanQuery }}!")
+                }
+                .onFailure { err ->
+                    notify(PkErrorMapper.toUserMessage(err, "Could not find an online host with that ID."))
+                }
+        }
+    }
+
+    fun cancelOutgoingPkInvite(invitationId: String) {
+        if (invitationId.isBlank()) return
+        viewModelScope.launch {
+            pkRepo.cancelPkInvitation(invitationId)
+                .onSuccess { notify("PK invitation cancelled.") }
+                .onFailure { err -> notify(PkErrorMapper.toUserMessage(err, "Could not cancel invitation.")) }
         }
     }
 
     fun respondToPkInvite(invite: PkInvitation, myRoom: LiveRoom, accept: Boolean) {
+        if (myRoom.hostUid != uid) {
+            notify("Only the live host can respond to PK invitations.")
+            return
+        }
         viewModelScope.launch {
-            val nextStatus = if (accept) "accepted" else "declined"
-            repo.updatePkInvitationStatus(invite.id, nextStatus)
-                .onSuccess {
-                    if (accept) {
-                        handledAcceptedPkIds.add(invite.id)
-                        startPkBattle(
-                            room = myRoom,
-                            opponentUid = invite.fromUid,
-                            opponentName = invite.fromName.ifBlank { "PK Host" },
-                            opponentAvatar = invite.fromAvatar?.takeIf { it.isNotBlank() },
-                            durationSeconds = invite.durationSeconds,
-                            opponentRoomId = invite.fromRoomId.takeIf { it.isNotBlank() },
-                            pkMode = invite.mode
-                        )
-                    } else {
-                        notify("Declined PK request from ${invite.fromName}")
+            if (accept) {
+                pkRepo.acceptPkInvitation(invite.id)
+                    .onSuccess { res ->
+                        notify("PK Battle started vs ${invite.fromName}!")
+                        if (res.battleId.isNotBlank()) {
+                            observeActivePkBattleDoc(res.battleId, myRoom.hostUid)
+                        }
                     }
-                }
-                .onFailure { notify("Could not respond to PK request") }
+                    .onFailure { err ->
+                        notify(PkErrorMapper.toUserMessage(err, "Could not accept PK invitation."))
+                    }
+            } else {
+                pkRepo.rejectPkInvitation(invite.id)
+                    .onSuccess { notify("Declined PK request from ${invite.fromName}.") }
+                    .onFailure { err -> notify(PkErrorMapper.toUserMessage(err, "Could not decline PK invitation.")) }
+            }
         }
     }
 
     fun boostPkFlower(room: LiveRoom, forHost: Boolean = true, delta: Int = 10) {
-        val profile = _userProfile.value ?: return
+        // Zero-trust rule: PK scores can ONLY increase from verified gift transactions on the server.
+        notify("Send a gift from the Gift Box to boost ${room.hostName}'s verified PK score!")
+    }
+
+    fun setPkOpponentAudioMuted(muted: Boolean) {
+        zegoManager.setPkOpponentAudioMuted(muted)
+    }
+
+    fun endActivePkBattle(room: LiveRoom, reason: String = "manual_end") {
+        val battleId = room.pkBattleId?.takeIf { it.isNotBlank() }
+            ?: _activePkBattle.value?.battleId?.takeIf { it.isNotBlank() }
+            ?: return
+        if (reason == "timer_expired" && !endedPkBattleIds.add(battleId)) {
+            return
+        }
         viewModelScope.launch {
-            repo.boostPkScore(room.id, forHost = forHost, delta = delta)
-                .onSuccess {
-                    val oppRoomId = room.pkOpponentRoomId
-                    if (!oppRoomId.isNullOrBlank() && oppRoomId != room.id) {
-                        repo.boostPkScore(oppRoomId, forHost = !forHost, delta = delta)
+            pkRepo.endPkBattle(battleId, reason)
+                .onSuccess { res ->
+                    if (reason == "manual_end") {
+                        notify(if (res.draw) "PK Battle ended in a Draw!" else "PK Battle ended • Winner: ${res.winnerName}")
                     }
-                    repo.sendRoomMessage(
-                        roomId = room.id,
-                        profile = profile,
-                        text = "sent 🌸 PK Flower Boost (+$delta)!",
-                        type = "megaphone"
-                    )
+                }
+                .onFailure { err ->
+                    if (reason == "timer_expired") {
+                        endedPkBattleIds.remove(battleId)
+                    } else {
+                        notify(PkErrorMapper.toUserMessage(err, "Could not end PK Battle."))
+                    }
                 }
         }
     }
 
     fun toggleRoomPk(room: LiveRoom) {
         if (room.hostUid != uid) return
-        viewModelScope.launch {
-            if (room.pkActive) {
-                repo.endPkBattle(room.id).onSuccess { notify("PK Battle Ended") }
-            } else {
-                repo.updateLiveRoomHostControls(room.id, pkActive = true)
-                    .onSuccess { notify("PK Battle Started!") }
-            }
+        if (room.pkActive) {
+            endActivePkBattle(room, reason = "manual_end")
+        } else {
+            initiateRandomPkMatch(room)
         }
     }
 
@@ -3040,6 +3512,17 @@ class MainViewModel(
         endedRoomIds.add(room.id)
         activePublishRoomJob?.cancel()
         activePublishRoomJob = null
+        randomPkPollJob?.cancel()
+        randomPkPollJob = null
+        activePkBattleJob?.cancel()
+        activePkBattleJob = null
+        activePkBattleObservedId = null
+        val activeBattleIdOnEnd = room.pkBattleId?.takeIf { it.isNotBlank() }
+            ?: _activePkBattle.value?.battleId?.takeIf { it.isNotBlank() }
+        val wasSearchingPk = _activeRandomPkSearchId.value != null
+        _activePkBattle.value = null
+        _activeRandomPkSearchId.value = null
+        _pkWinnerAnnouncement.value = null
         pendingLiveSyncRetry = null
         _liveRoomSyncError.value = null
         _minimizedLiveSession.value = null
@@ -3070,23 +3553,39 @@ class MainViewModel(
         // 2. Non-cancellable authoritative Firebase closure (runs to completion even after screen navigates away)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             if (room.hostUid == uid) {
-                runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(room.id) }
                 var closeSuccess = false
-                for (attempt in 1..3) {
-                    val res = if (hostProfile != null) {
-                        repo.endLiveRoomWithBroadcast(room.id, hostProfile, durationSeconds)
-                    } else {
-                        repo.updateLiveRoomHostControls(room.id, status = "ended", pkActive = false, durationSeconds = durationSeconds)
+                // Primary: atomic server-side Live Off (ends room, ends active PK, clears seats & queue, notifies viewers, sets host offline)
+                val serverEnd = liveSessionRepo.endLiveSession(
+                    roomId = room.id,
+                    durationSeconds = durationSeconds,
+                    reason = "host_ended"
+                )
+                if (serverEnd.isSuccess) {
+                    closeSuccess = true
+                } else {
+                    if (room.pkActive && !activeBattleIdOnEnd.isNullOrBlank()) {
+                        runCatching { pkRepo.endPkBattle(activeBattleIdOnEnd, reason = "host_ended_live") }
                     }
-                    if (res.isSuccess) {
-                        closeSuccess = true
-                        break
+                    if (wasSearchingPk) {
+                        runCatching { pkRepo.cancelPkQueue() }
                     }
-                    delay(1_000L * attempt)
+                    runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(room.id) }
+                    for (attempt in 1..3) {
+                        val res = if (hostProfile != null) {
+                            repo.endLiveRoomWithBroadcast(room.id, hostProfile, durationSeconds)
+                        } else {
+                            repo.updateLiveRoomHostControls(room.id, status = "ended", durationSeconds = durationSeconds)
+                        }
+                        if (res.isSuccess) {
+                            closeSuccess = true
+                            break
+                        }
+                        delay(1_000L * attempt)
+                    }
                 }
                 if (!closeSuccess) {
                     runCatching {
-                        repo.updateLiveRoomHostControls(room.id, status = "ended", pkActive = false, durationSeconds = durationSeconds)
+                        repo.updateLiveRoomHostControls(room.id, status = "ended", durationSeconds = durationSeconds)
                     }
                 }
                 // Guarantee zero lingering/ghost live rooms remain for this host across all devices
@@ -3365,43 +3864,78 @@ class MainViewModel(
     }
 
     fun startConversation(peerName: String, peerLalaId: String?, firstMessage: String, onCreated: (String) -> Unit) {
-        if (peerName.isBlank()) return notify("Enter recipient name")
+        if (peerName.isBlank() && peerLalaId.isNullOrBlank()) return notify("Enter recipient name or Lala ID")
         viewModelScope.launch {
-            val peerUid = "peer_${peerLalaId?.ifBlank { peerName } ?: peerName}"
-            repo.createOrOpenConversation(peerUid, peerName, peerLalaId, firstMessage.ifBlank { "Hi!" })
-                .onSuccess { convId -> onCreated(convId) }
-                .onFailure { notify("Could not start chat: ${it.localizedMessage}") }
+            // Resolve real user UID via GlobalUserSearchStore instead of creating a fake peer_ UID
+            val query = peerLalaId?.trim()?.takeIf { it.isNotBlank() } ?: peerName.trim()
+            val matched = com.example.data.GlobalUserSearchStore.searchUsersPaginated(
+                context = getApplication(),
+                query = query,
+                pageSize = 10
+            ).getOrNull()?.users?.firstOrNull { it.userId.isNotBlank() && it.userId != uid }
+            if (matched == null) {
+                notify("User \"$query\" not found. Check their Lala ID and try again.")
+                return@launch
+            }
+            val cleanId = matched.lalaId.replace(Regex("[^0-9]"), "").ifBlank { matched.lalaId }
+            repo.createOrOpenConversation(
+                peerUid = matched.userId,
+                peerName = matched.displayName.ifBlank { peerName },
+                peerLalaId = cleanId,
+                initialMessage = firstMessage.trim()
+            ).onSuccess { convId ->
+                openConversation(convId)
+                onCreated(convId)
+            }.onFailure {
+                notify("Could not start chat: ${it.localizedMessage}")
+            }
         }
     }
 
-    fun startDirectChatWithProfile(target: PublicProfile, onOpened: (Conversation) -> Unit) {
-        val existing = _conversations.value.firstOrNull { conv ->
-            !conv.isGroup && conv.participantUids.contains(target.userId)
+    fun startDirectChatWithProfile(
+        target: PublicProfile,
+        initialMessage: String = "",
+        onOpened: (Conversation) -> Unit
+    ) {
+        val targetUid = target.userId.trim()
+        if (targetUid.isBlank() || targetUid == uid || targetUid.startsWith("peer_")) {
+            notify("You cannot message your own account.")
+            return
         }
-        if (existing != null) {
-            openConversation(existing.id)
-            onOpened(existing)
+        val cleanId = target.lalaId.replace(Regex("[^0-9]"), "").ifBlank { target.lalaId }
+        val safeName = target.displayName.trim().ifBlank { "Lala User" }
+        val existing = _conversations.value.firstOrNull { conv ->
+            !conv.isGroup && conv.participantUids.contains(targetUid)
+        }
+        if (existing != null && initialMessage.isBlank()) {
+            val resolvedConv = existing.copy(peerName = safeName, peerLalaId = cleanId.ifBlank { existing.peerLalaId })
+            openConversation(resolvedConv.id)
+            onOpened(resolvedConv)
             return
         }
         viewModelScope.launch {
-            val cleanId = target.lalaId.replace(Regex("[^0-9]"), "").ifBlank { target.lalaId }
             repo.createOrOpenConversation(
-                peerUid = target.userId,
-                peerName = target.displayName,
+                peerUid = targetUid,
+                peerName = safeName,
                 peerLalaId = cleanId,
-                initialMessage = "Hi ${target.displayName}!"
+                initialMessage = initialMessage.trim()
             ).onSuccess { convId ->
-                openConversation(convId)
-                onOpened(
-                    Conversation(
-                        id = convId,
-                        participantUids = listOf(uid, target.userId),
-                        peerName = target.displayName,
-                        peerLalaId = cleanId,
-                        isGroup = false,
-                        lastMessage = "Hi ${target.displayName}!"
-                    )
+                val sortedPair = listOf(uid, targetUid).sorted()
+                val openedConv = _conversations.value.firstOrNull { it.id == convId }?.copy(
+                    peerName = safeName,
+                    peerLalaId = cleanId.ifBlank { null }
+                ) ?: Conversation(
+                    id = convId,
+                    participantUids = sortedPair,
+                    peerName = safeName,
+                    peerLalaId = cleanId.ifBlank { null },
+                    isGroup = false,
+                    lastMessage = initialMessage.trim(),
+                    lastSenderUid = if (initialMessage.isNotBlank()) uid else null,
+                    lastReadBy = listOf(uid)
                 )
+                openConversation(convId)
+                onOpened(openedConv)
             }.onFailure {
                 notify("Could not open chat: ${it.localizedMessage}")
             }
@@ -3433,8 +3967,23 @@ class MainViewModel(
         }
     }
 
+    fun clearChat(convId: String) {
+        if (convId.isBlank()) return
+        _activeDirectMessages.value = emptyList()
+        viewModelScope.launch {
+            repo.clearConversationChat(convId)
+                .onSuccess {
+                    _activeDirectMessages.value = emptyList()
+                    notify("Chat cleared")
+                }
+                .onFailure { notify("Could not clear chat: ${it.localizedMessage}") }
+        }
+    }
+
     fun deleteConversations(convIds: List<String>) {
         if (convIds.isEmpty()) return
+        val idSet = convIds.toSet()
+        _conversations.value = _conversations.value.filterNot { it.id in idSet }
         viewModelScope.launch {
             repo.deleteConversations(convIds)
                 .onSuccess { count -> notify("Deleted $count chat conversation${if (count == 1) "" else "s"}") }
@@ -3444,11 +3993,18 @@ class MainViewModel(
 
     fun emptyMessageList() {
         val allIds = _conversations.value.map { it.id }
+        repo.markInboxClearedNow(uid)
+        _conversations.value = emptyList()
+        _activeDirectMessages.value = emptyList()
         if (allIds.isEmpty()) {
-            notify("Your message list is already empty")
+            notify("Inbox cleared")
             return
         }
-        deleteConversations(allIds)
+        viewModelScope.launch {
+            repo.deleteConversations(allIds)
+                .onSuccess { notify("Inbox cleared") }
+                .onFailure { notify("Inbox cleared locally") }
+        }
     }
 
     fun openConversation(convId: String) {
@@ -3460,7 +4016,10 @@ class MainViewModel(
     }
 
     fun sendDirectMessage(conversation: Conversation, text: String, msgType: String = "text") {
-        val profile = _userProfile.value ?: return
+        val profile = _userProfile.value ?: UserProfile(
+            userId = uid,
+            displayName = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser?.displayName?.ifBlank { "Creator" } ?: "Creator"
+        )
         if (text.isBlank()) return
         viewModelScope.launch {
             repo.sendDirectMessage(conversation, profile, text, msgType)
@@ -3579,6 +4138,30 @@ class MainViewModel(
                     onCreated(ticket)
                 }
                 .onFailure { notify("Could not submit ticket: ${it.localizedMessage}") }
+        }
+    }
+
+    fun purchaseGuardianTier(
+        tierId: String,
+        tierTitle: String,
+        costCoins: Long,
+        targetHost: PublicProfile?
+    ) {
+        viewModelScope.launch {
+            repo.purchaseGuardianTierAtomic(
+                tierId = tierId,
+                tierTitle = tierTitle,
+                costCoins = costCoins,
+                targetHostUid = targetHost?.userId,
+                targetHostName = targetHost?.displayName
+            )
+                .onSuccess {
+                    val hostText = targetHost?.displayName?.let { " for $it" }.orEmpty()
+                    notify("$tierTitle activated$hostText! Badge added to Backpack.")
+                }
+                .onFailure {
+                    notify(it.localizedMessage ?: "Could not activate Guardian tier")
+                }
         }
     }
 

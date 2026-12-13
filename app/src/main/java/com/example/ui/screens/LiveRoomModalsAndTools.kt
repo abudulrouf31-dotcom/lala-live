@@ -16,7 +16,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Message
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.ChairAlt
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicNone
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -1385,14 +1409,15 @@ fun PkMatchSelectorSheet(
                 }
             }
 
-            // Random PK Quick Match button
-            val randomCandidateRoom = otherLiveRooms.firstOrNull { it.hostUid != currentRoom.hostUid && it.status == "live" }
-            val randomCandidateProfile = otherProfiles.firstOrNull { it.userId != currentRoom.hostUid }
+            // Random PK Quick Match button (routes through server-authoritative matchmaking)
+            val randomCandidateRoom = otherLiveRooms.firstOrNull {
+                it.hostUid != currentRoom.hostUid && it.status == "live" && it.roomType == "video"
+            }
             Button(
                 onClick = {
-                    val uid = randomCandidateRoom?.hostUid ?: randomCandidateProfile?.userId ?: "pk_rival_${System.currentTimeMillis() % 999}"
-                    val name = randomCandidateRoom?.hostName ?: randomCandidateProfile?.displayName ?: "Star Host Rival"
-                    val avatar = randomCandidateRoom?.coverUri ?: randomCandidateProfile?.avatarUri
+                    val uid = randomCandidateRoom?.hostUid.orEmpty()
+                    val name = randomCandidateRoom?.hostName.orEmpty()
+                    val avatar = randomCandidateRoom?.coverUri
                     onStartPk(uid, name, avatar, durationSeconds)
                     onDismiss()
                 },

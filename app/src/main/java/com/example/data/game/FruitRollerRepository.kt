@@ -115,6 +115,7 @@ class FruitRollerRepository(context: Context) {
         }
         val reg = betsCol
             .whereEqualTo("roundId", roundId)
+            .limit(150L)
             .addSnapshotListener { snap, err ->
                 if (err != null) {
                     handleFirestoreError(err, OperationType.LIST, "fruitRollerBets")
@@ -293,6 +294,11 @@ class FruitRollerRepository(context: Context) {
                         config.initialTestCoins
                     }
                 } else {
+                    val isFrozen = userSnap.getBoolean("coinFreezeActive") == true ||
+                        userSnap.getBoolean("completeFinancialFreeze") == true
+                    if (isFrozen) {
+                        throw IllegalStateException("COIN_FROZEN|Your coin wallet is currently frozen by Admin.")
+                    }
                     userSnap.getLong("coinsBalance") ?: 0L
                 }
 

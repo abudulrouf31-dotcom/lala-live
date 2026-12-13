@@ -366,13 +366,17 @@ class LevelAndVipRepository(context: Context) {
                     nowMillis = now
                 )
 
-                // Deduct coins & update ONLY vipTier + vipExpiresAtMillis (NEVER touch userLevel/totalGiftedCoins)
+                // Deduct coins, update vipTier + vipExpiresAtMillis, and auto-equip this tier's VIP Frame & Entry Effect
+                val vipFrameId = VipEngine.frameIdForTier(tierConfig.tier)
+                val vipEntryId = VipEngine.entryEffectIdForTier(tierConfig.tier)
                 tx.update(
                     userRef,
                     mapOf(
                         "coinsBalance" to balanceAfter,
                         "vipTier" to tierConfig.tier,
                         "vipExpiresAtMillis" to newExpiry,
+                        "equippedFrameId" to vipFrameId,
+                        "equippedEntryEffectId" to vipEntryId,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -433,13 +437,15 @@ class LevelAndVipRepository(context: Context) {
                 )
             }.await()
 
-            // Best-effort sync to publicProfiles
+            // Best-effort sync to publicProfiles (including auto-equipped VIP Frame & Entry Effect)
             runCatching {
                 db.collection("publicProfiles").document(myUid).set(
                     mapOf(
                         "userId" to myUid,
                         "vipTier" to resultMembership.tier,
                         "vipExpiresAtMillis" to resultMembership.expiresAtMillis,
+                        "equippedFrameId" to VipEngine.frameIdForTier(resultMembership.tier),
+                        "equippedEntryEffectId" to VipEngine.entryEffectIdForTier(resultMembership.tier),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ),
                     SetOptions.merge()

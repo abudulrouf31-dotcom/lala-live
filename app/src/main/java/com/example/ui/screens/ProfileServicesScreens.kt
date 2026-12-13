@@ -10,7 +10,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -75,12 +89,15 @@ fun RankingScreen(
     val luxuryCard = Color(0xFF151024)
     val royalPurple = Color(0xFF6B18F0)
 
-    var selectedCategory by remember { mutableStateOf(RankingCategory.FOR_YOU) }
+    @Suppress("UNUSED_EXPRESSION")
+    policy; onClaimYesterdayReward
+    val displayCategories = remember {
+        RankingCategory.entries.filter { it != RankingCategory.FOR_YOU }
+    }
+    var selectedCategory by remember { mutableStateOf(RankingCategory.HOST) }
     var periodTab by remember { mutableStateOf("Daily") } // Daily, Weekly, Monthly
     var selectedCountry by remember { mutableStateOf("ALL") }
     var showRules by remember { mutableStateOf(false) }
-
-    val lb = policy.leaderboardPolicy
 
     // Auto-refresh tick so "For You" and live rankings stay fresh when party seats/gifts update
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -114,12 +131,6 @@ fun RankingScreen(
         }.getOrElse { emptyList() }
     }
 
-    val top1PrizeLabel = when (periodTab) {
-        "Weekly" -> "Top 1: ${lb.weeklyCharmTop1Gems} Gems + Exclusive 3D Gold Frame"
-        "Monthly" -> "Top Monthly Pool: ${lb.monthlyTopAgencyBonusGems} Gems + Royal Title"
-        else -> "Top 1 Daily: ${lb.dailyWeekdayTop1Gems} Gems (Pool $${lb.dailyWeekdayPoolUsd.toInt()})"
-    }
-
     Scaffold(
         containerColor = obsidian,
         topBar = {
@@ -142,10 +153,10 @@ fun RankingScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 1. Primary Category Tabs (For You | Host | Gift | Wealth | Agency | Country)
+            // 1. Primary Category Tabs (Host | Gift | Wealth | Agency | Country)
             item(key = "ranking_category_tabs") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(RankingCategory.entries, key = { it.name }) { cat ->
+                    items(displayCategories, key = { it.name }) { cat ->
                         val active = selectedCategory == cat
                         Surface(
                             shape = RoundedCornerShape(999.dp),
@@ -310,46 +321,7 @@ fun RankingScreen(
                 }
             }
 
-            // 4. Policy Prize Banner & Optional Claim Button
-            item(key = "ranking_prize_banner") {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = luxuryCard,
-                    border = BorderStroke(1.dp, gold.copy(alpha = 0.38f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "👑 ${selectedCategory.label} • $periodTab Rewards (v${policy.version})",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = gold
-                        )
-                        Text(
-                            text = top1PrizeLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFE2E8F0)
-                        )
-                        if (lb.manualYesterdayClaimEnabled && onClaimYesterdayReward != null) {
-                            Button(
-                                onClick = {
-                                    val reward = (lb.dailyWeekdayTop1Gems / 10).coerceAtLeast(1000L)
-                                    onClaimYesterdayReward("${selectedCategory.name.lowercase()}_${periodTab.lowercase()}", 1, reward)
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = gold, contentColor = Color(0xFF141008)),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth().testTag("claim_yesterday_leaderboard_btn")
-                            ) {
-                                Icon(Icons.Default.Diamond, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Claim Yesterday's Ranking Diamonds", fontWeight = FontWeight.ExtraBold)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 5. Ranked Leaderboard Rows (100% unique composite keys — crash-proof)
+            // 4. Ranked Leaderboard Rows (100% unique composite keys — crash-proof)
             if (rankedEntries.isEmpty()) {
                 item(key = "ranking_empty") {
                     LalaEmptyState(
@@ -1361,6 +1333,7 @@ fun SettingsScreen(
     var notifPrefs by remember(context) { mutableStateOf(NotificationPreferencesStore.load(context)) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showBlacklistDialog by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
     var showLegalDialog by remember { mutableStateOf(false) }
     var fullPolicySection by remember { mutableStateOf<LegalPolicySection?>(null) }
@@ -1731,14 +1704,18 @@ fun SettingsScreen(
                         ListItem(
                             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                             headlineContent = { Text("About Lala Live", style = MaterialTheme.typography.titleSmall) },
-                            supportingContent = { Text("Version 1.0.0 • LALA LIVE Pro Ecosystem", style = MaterialTheme.typography.bodySmall) },
+                            supportingContent = { Text("Version 1.0.0 • Official Policies, Terms & Guidelines", style = MaterialTheme.typography.bodySmall) },
                             leadingContent = {
                                 Icon(
                                     imageVector = Icons.Default.Verified,
                                     contentDescription = "About Lala Live",
                                     tint = brand.gold
                                 )
-                            }
+                            },
+                            trailingContent = { Icon(Icons.Default.ChevronRight, contentDescription = null, tint = brand.inkMuted) },
+                            modifier = Modifier
+                                .clickable { showAboutDialog = true }
+                                .testTag("settings_about_lala_live_row")
                         )
                     }
                 }
@@ -1813,22 +1790,197 @@ fun SettingsScreen(
     if (showBlacklistDialog) {
         AlertDialog(
             onDismissRequest = { showBlacklistDialog = false },
-            title = { Text("Blacklist (${blockedUsers.size})") },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Block, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Text("Blacklist (${blockedUsers.size})", fontWeight = FontWeight.Bold)
+                }
+            },
             text = {
                 if (blockedUsers.isEmpty()) {
-                    Text("You have not blocked any users.")
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            "No blocked accounts.",
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            "Only users you block appear here. Blocked accounts cannot send you messages, call you, or view your active presence until you unblock them.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        blockedUsers.forEach { b ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(b.targetName, style = MaterialTheme.typography.bodyMedium)
-                                TextButton(onClick = { onUnblockUser(b.id) }) { Text("Unblock") }
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(blockedUsers, key = { it.id.ifBlank { it.targetUserId } }) { b ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = b.targetName.ifBlank { "Blocked User" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = buildString {
+                                                if (!b.targetLalaId.isNullOrBlank()) append("ID: ${b.targetLalaId} • ")
+                                                append("Blocked from chat & calls")
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onUnblockUser(b.id.ifBlank { b.targetUserId }) },
+                                        modifier = Modifier.testTag("unblock_user_btn_${b.targetUserId}")
+                                    ) {
+                                        Text("Unblock", fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             },
             confirmButton = { Button(onClick = { showBlacklistDialog = false }) { Text("Done") } }
+        )
+    }
+
+    if (showAboutDialog) {
+        var expandedPolicyIdx by remember { mutableIntStateOf(0) }
+        val policyBlocks = remember {
+            listOf(
+                "1. Live Streaming & Community Guidelines" to
+                    "• Users must be 18+ to broadcast or send gifts on LALA LIVE.\n" +
+                    "• Nudity, violence, hate speech, harassment, illegal acts, or impersonation are strictly prohibited.\n" +
+                    "• Hosts and Party Room owners must maintain respectful rooms; violations result in immediate room termination or account suspension.",
+                "2. Coins, Diamonds & Anti-Fraud Policy" to
+                    "• All gifts settle atomically in real time: 100% coins deducted from sender, 70% credited to receiver withdrawal diamonds, and 30% platform service share.\n" +
+                    "• Unauthorized off-platform coin trading, chargeback abuse, or scam links are prohibited and will freeze wallets under audit.",
+                "3. Host, Agency & Payroll Policy" to
+                    "• Hosts may join verified agencies using the Agent's official numeric Agency ID.\n" +
+                    "• Verified withdrawals (Easypaisa, JazzCash, USDT/Binance, Bank) are processed via authorized Payroll Agents with receipt confirmation and dispute protection.",
+                "4. Privacy, Blocking & 24/7 Safety Policy" to
+                    "• Blocking a user immediately hides their profile, live rooms, posts, and messages, and prevents them from messaging or calling you until unblocked.\n" +
+                    "• Face verification protects one-account authenticity; verified status is encrypted and never shared publicly.\n" +
+                    "• Contact 24/7 Help & Support inside Settings for any safety or account issue."
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Verified, contentDescription = null, tint = brand.gold)
+                    Column {
+                        Text("About Lala Live", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                        Text(
+                            "Version 1.0.0 • Official Platform Policies",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    showAboutDialog = false
+                                    fullPolicySection = LegalPolicySection.USER_AGREEMENT
+                                },
+                                modifier = Modifier.weight(1f).testTag("about_open_terms_btn"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Text("User Agreement", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    showAboutDialog = false
+                                    fullPolicySection = LegalPolicySection.PRIVACY_POLICY
+                                },
+                                modifier = Modifier.weight(1f).testTag("about_open_privacy_btn"),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                            ) {
+                                Text("Privacy Policy", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+                    items(policyBlocks.indices.toList()) { idx ->
+                        val (heading, body) = policyBlocks[idx]
+                        val expanded = expandedPolicyIdx == idx
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expandedPolicyIdx = if (expanded) -1 else idx }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = heading,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 12.5.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (expanded) {
+                                    Text(
+                                        text = body,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.5.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showAboutDialog = false }) { Text("Close") }
+            }
         )
     }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,12 +17,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SupportAgent
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -937,25 +943,55 @@ fun VipMembershipCenterScreen(
     vipConfig: VipConfig,
     membership: VipMembership?,
     vipHistory: List<VipHistoryRecord>,
+    stealthEntryEnabled: Boolean = false,
+    onToggleStealthEntry: (Boolean) -> Unit = {},
     onPurchaseOrRenew: (VipTierConfig) -> Unit,
     onBack: () -> Unit
 ) {
     val now = remember { System.currentTimeMillis() }
-    val activeTier = VipEngine.effectiveVipTier(membership, now)
+    val activeTier = maxOf(
+        VipEngine.effectiveVipTier(membership, now),
+        (profile?.vipTier ?: 0).coerceIn(0, 10)
+    )
     val daysLeft = VipEngine.remainingDays(membership, now)
     val coinsBalance = profile?.coinsBalance ?: 0
+    val tiers = remember(vipConfig.tiers) {
+        val base = vipConfig.tiers.sortedBy { it.tier }
+        if (base.size >= 10) base else VipEngine.defaultTiers()
+    }
+    var selectedTierNum by remember(activeTier) {
+        mutableIntStateOf(if (activeTier in 1..10) activeTier else 1)
+    }
+    val selectedTier = remember(tiers, selectedTierNum) {
+        tiers.firstOrNull { it.tier == selectedTierNum } ?: tiers.first()
+    }
     var pendingPurchase by remember { mutableStateOf<VipTierConfig?>(null) }
 
+    val selectedAccent = Color(selectedTier.accentHex)
+    val heroGradient = when (selectedTier.tier) {
+        1, 2 -> listOf(Color(0xFF23180E), Color(0xFF4A3118), Color(0xFF1A1412))
+        3, 4 -> listOf(Color(0xFF0E233A), Color(0xFF1D4D7A), Color(0xFF0E1525))
+        5, 6 -> listOf(Color(0xFF0D2E27), Color(0xFF145368), Color(0xFF131325))
+        7, 8 -> listOf(Color(0xFF3A0E22), Color(0xFF7A1D3D), Color(0xFF1B1024))
+        else -> listOf(Color(0xFF221405), Color(0xFF6B470D), Color(0xFF170E1F))
+    }
+
     Scaffold(
+        containerColor = Color(0xFF0B0914),
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color(0xFF0B0914),
+                    titleContentColor = Color.White,
+                    navigationIconContentColor = Color.White
+                ),
                 title = {
                     Column {
-                        Text("VIP Membership 1–10", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text("Royal VIP Center", fontWeight = FontWeight.Black, fontSize = 18.sp, color = Color(0xFFFFF2C6))
                         Text(
-                            "Paid privilege membership • Separate from free Level 1–100",
+                            "VIP 1 – VIP 10 • Exclusive Frames, Entry Rides & Perks",
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = Color(0xFFCBD5E1)
                         )
                     }
                 },
@@ -970,153 +1006,462 @@ fun VipMembershipCenterScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding),
+                .padding(padding)
+                .testTag("vip_center_screen"),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Active VIP Summary Card
+            // 1. Active Status & Wallet Ribbon
             item {
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = Color(0xFF1C140A),
-                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.7f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFF171324),
+                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (activeTier > 0) "Active: VIP $activeTier" else "No Active VIP Yet",
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.5.sp
+                            )
+                            Text(
+                                text = if (activeTier > 0 && daysLeft > 0) {
+                                    "$daysLeft day(s) left • Balance: ${formatCoins(coinsBalance.toLong())} Coins"
+                                } else {
+                                    "Balance: ${formatCoins(coinsBalance.toLong())} Coins"
+                                },
+                                color = Color(0xFFFDE68A),
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        if (activeTier > 0) {
+                            CompactVipTierBadge(vipTier = activeTier, active = true)
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFFF59E0B).copy(alpha = 0.16f),
+                                border = BorderStroke(0.8.dp, Color(0xFFF59E0B))
+                            ) {
+                                Text(
+                                    text = "VIP 1 – 10",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Horizontal VIP 1 .. VIP 10 Luxury Tier Selector Strip (Strictly VIP 1..10, ZERO T1/T2)
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vip_tier_selector_row")
+                ) {
+                    items(tiers, key = { "vip_tab_${it.tier}" }) { tier ->
+                        val isSelected = tier.tier == selectedTier.tier
+                        val isOwned = tier.tier == activeTier
+                        val tabColor = Color(tier.accentHex)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) tabColor.copy(alpha = 0.24f) else Color(0xFF171324),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) tabColor else Color.White.copy(alpha = 0.12f)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { selectedTierNum = tier.tier }
+                                .testTag("vip_tier_tab_${tier.tier}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.WorkspacePremium,
+                                    contentDescription = "VIP ${tier.tier}",
+                                    tint = if (isSelected) Color(0xFFFFF08A) else tabColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "VIP ${tier.tier}",
+                                    color = if (isSelected) Color.White else Color(0xFFCBD5E1),
+                                    fontSize = 13.sp,
+                                    fontWeight = if (isSelected) FontWeight.Black else FontWeight.Bold
+                                )
+                                if (isOwned) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF22C55E))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Selected VIP Tier Luxury Hero Slab (Live Avatar Frame Preview + Entry Effect + Price + CTA)
+            item {
+                val previewFrameId = VipEngine.frameIdForTier(selectedTier.tier)
+                val previewEntry = remember(selectedTier.tier) {
+                    com.example.data.cosmetics.CosmeticsCatalogAndEngine.entryEffectById(
+                        VipEngine.entryEffectIdForTier(selectedTier.tier)
+                    )
+                }
+                val isCurrentTier = activeTier == selectedTier.tier
+
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.4.dp, selectedAccent.copy(alpha = 0.78f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(Brush.linearGradient(heroGradient))
+                        .testTag("vip_tier_card_${selectedTier.tier}")
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xFF2D1B06), Color(0xFF14111D), Color(0xFF3A2408))
-                                )
-                            )
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.WorkspacePremium,
-                                    contentDescription = "VIP",
-                                    tint = Color(0xFFFBBF24)
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                CompactVipTierBadge(vipTier = selectedTier.tier, active = true)
+                                Text(
+                                    text = "VIP ${selectedTier.tier} Royal Slab",
+                                    color = Color.White,
+                                    fontSize = 21.sp,
+                                    fontWeight = FontWeight.Black
                                 )
                                 Text(
-                                    text = if (activeTier > 0) "Active: VIP $activeTier" else "No Active VIP Plan",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
+                                    text = "${selectedTier.durationDays} Days • Auto-Equips Frame & Entry",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            if (activeTier > 0) {
-                                CompactVipTierBadge(vipTier = activeTier, active = true)
+
+                            // Live preview of user's avatar wearing this VIP tier's exclusive Frame
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                com.example.ui.components.FramedUserAvatar(
+                                    avatarUri = profile?.avatarUri,
+                                    displayName = profile?.displayName ?: "VIP",
+                                    frameId = previewFrameId,
+                                    size = 64.dp,
+                                    userLevel = profile?.userLevel ?: 1,
+                                    vipTier = selectedTier.tier
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "VIP ${selectedTier.tier} Frame",
+                                    color = Color(0xFFFFF08A),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
-                        Text(
-                            text = if (activeTier > 0) {
-                                "$daysLeft day(s) remaining • Wallet: ${formatCoins(coinsBalance.toLong())} coins"
-                            } else {
-                                "Choose any VIP 1–10 plan below • Wallet: ${formatCoins(coinsBalance.toLong())} coins"
-                            },
-                            color = Color(0xFFFDE68A),
-                            fontSize = 12.sp
-                        )
-                        Text(
-                            text = "Note: Paid VIP unlocks exclusive room/profile perks and never alters your free gifting Level (Lv.${profile?.userLevel ?: 1}).",
-                            color = Color(0xFFCBD5E1),
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
 
-            // All 10 Paid VIP Plans
-            items(vipConfig.tiers.sortedBy { it.tier }, key = { it.tier }) { tier ->
-                val isCurrent = activeTier == tier.tier
-                val accent = Color(tier.accentHex)
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(
-                        if (isCurrent) 1.5.dp else 1.dp,
-                        if (isCurrent) Color(0xFFF59E0B) else accent.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("vip_tier_card_${tier.tier}")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        // Entry Effect Preview Bar
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color.Black.copy(alpha = 0.34f),
+                            border = BorderStroke(0.9.dp, selectedAccent.copy(alpha = 0.55f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                CompactVipTierBadge(vipTier = tier.tier, active = tier.enabled)
-                                Column {
-                                    Text(tier.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFFE57F),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        "${tier.durationDays} days validity",
+                                        text = previewEntry?.name ?: "VIP ${selectedTier.tier} Room Entrance",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = previewEntry?.description ?: "Exclusive room arrival animation",
+                                        color = Color(0xFFCBD5E1),
                                         fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        maxLines = 2
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = selectedAccent.copy(alpha = 0.25f)
+                                ) {
+                                    Text(
+                                        text = if (selectedTier.tier >= 8) "ROYAL" else if (selectedTier.tier >= 4) "ANIMATED" else "ENTRY",
+                                        color = Color(0xFFFFF08A),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
                                 }
                             }
-                            Text(
-                                text = "${formatCoins(tier.priceCoins.toLong())} Coins",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp,
-                                color = Color(0xFFF59E0B)
-                            )
                         }
 
-                        tier.benefits.forEach { perk ->
+                        // Special Highlight Functions for VIP 9–10 (Stealth Entry & Anti-Kick Immunity)
+                        if (selectedTier.tier >= 9) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF1F1633),
+                                border = BorderStroke(1.dp, Color(0xFFA855F7).copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = "Stealth Entry",
+                                        tint = Color(0xFFC084FC),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Stealth / Hidden Room Entry",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "Enter live & party rooms invisibly without public join alerts",
+                                            color = Color(0xFFCBD5E1),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    if (activeTier >= 9) {
+                                        Switch(
+                                            checked = stealthEntryEnabled,
+                                            onCheckedChange = onToggleStealthEntry,
+                                            modifier = Modifier.testTag("vip_stealth_mode_switch")
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Lock,
+                                            contentDescription = "Unlock at VIP 9",
+                                            tint = Color(0xFF94A3B8),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (selectedTier.tier >= 10) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF2B1C07),
+                                border = BorderStroke(1.dp, Color(0xFFFFD700).copy(alpha = 0.7f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Shield,
+                                        contentDescription = "Anti-Kick Protection",
+                                        tint = Color(0xFFFFD700),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "VIP 10 Anti-Kick Immunity",
+                                            color = Color(0xFFFFF08A),
+                                            fontWeight = FontWeight.Black,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "Hosts & room moderators cannot kick you out of any live or party room",
+                                            color = Color(0xFFFDE68A),
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Privilege List
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "• $perk",
+                                text = "VIP ${selectedTier.tier} Exclusive Privileges",
+                                color = Color(0xFFFDE68A),
                                 fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Button(
-                            onClick = { pendingPurchase = tier },
-                            enabled = tier.enabled,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                                .testTag("vip_buy_button_${tier.tier}"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    !tier.enabled -> "Currently Unavailable"
-                                    isCurrent -> "Renew ${tier.badgeTitle} (+${tier.durationDays}d)"
-                                    else -> "Activate ${tier.badgeTitle}"
-                                },
                                 fontWeight = FontWeight.Bold
                             )
+                            selectedTier.benefits.forEach { perk ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = selectedAccent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = perk,
+                                        fontSize = 12.5.sp,
+                                        color = Color(0xFFF1F5F9),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        // Price + Activate / Renew Button
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "${formatCoins(selectedTier.priceCoins.toLong())} Coins",
+                                    color = Color(0xFFFFD700),
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Text(
+                                    text = "${selectedTier.durationDays} days validity",
+                                    color = Color(0xFFCBD5E1),
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Button(
+                                onClick = { pendingPurchase = selectedTier },
+                                enabled = selectedTier.enabled,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = selectedAccent,
+                                    contentColor = Color(0xFF140D05)
+                                ),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .height(46.dp)
+                                    .testTag("vip_buy_button_${selectedTier.tier}")
+                            ) {
+                                Text(
+                                    text = when {
+                                        !selectedTier.enabled -> "Unavailable"
+                                        isCurrentTier -> "Renew VIP ${selectedTier.tier}"
+                                        else -> "Activate VIP ${selectedTier.tier}"
+                                    },
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 13.5.sp
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // VIP History Section
+            // 4. All VIP 1–10 Quick Comparison List
+            item {
+                Text(
+                    text = "All VIP Tiers (VIP 1 – VIP 10)",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            items(tiers, key = { "vip_row_${it.tier}" }) { tier ->
+                val isSelected = tier.tier == selectedTier.tier
+                val accent = Color(tier.accentHex)
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) Color(0xFF1F1830) else Color(0xFF141020),
+                    border = BorderStroke(
+                        if (isSelected) 1.3.dp else 0.8.dp,
+                        if (isSelected) accent else Color.White.copy(alpha = 0.08f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedTierNum = tier.tier }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CompactVipTierBadge(vipTier = tier.tier, active = tier.enabled)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tier.benefits.firstOrNull() ?: "VIP ${tier.tier} Exclusive Perks",
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${tier.durationDays}d • ${formatCoins(tier.priceCoins.toLong())} Coins",
+                                color = Color(0xFFFDE68A),
+                                fontSize = 11.sp
+                            )
+                        }
+                        Text(
+                            text = if (activeTier == tier.tier) "ACTIVE" else "View",
+                            color = if (activeTier == tier.tier) Color(0xFF4ADE80) else accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            // 5. VIP History Section
             if (vipHistory.isNotEmpty()) {
                 item {
                     Text(
                         "VIP Activity History",
+                        color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
                         modifier = Modifier.padding(top = 6.dp)
@@ -1125,7 +1470,7 @@ fun VipMembershipCenterScreen(
                 items(vipHistory, key = { it.id.ifBlank { "${it.tier}_${it.expiresAtMillis}" } }) { rec ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        color = Color(0xFF171324),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1134,11 +1479,11 @@ fun VipMembershipCenterScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(rec.note.ifBlank { "VIP ${rec.tier} (${rec.action})" }, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text("Action: ${rec.action.uppercase()} • ${rec.durationDays}d", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(rec.note.ifBlank { "VIP ${rec.tier} (${rec.action})" }, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Action: ${rec.action.uppercase()} • ${rec.durationDays}d", fontSize = 11.sp, color = Color(0xFF94A3B8))
                             }
                             if (rec.coinsPaid > 0) {
-                                Text("-${formatCoins(rec.coinsPaid.toLong())} Coins", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFEF4444))
+                                Text("-${formatCoins(rec.coinsPaid.toLong())} Coins", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF87171))
                             }
                         }
                     }
@@ -1150,11 +1495,12 @@ fun VipMembershipCenterScreen(
     pendingPurchase?.let { target ->
         AlertDialog(
             onDismissRequest = { pendingPurchase = null },
-            title = { Text("Confirm ${target.name}") },
+            title = { Text("Activate VIP ${target.tier}?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Deduct ${formatCoins(target.priceCoins.toLong())} Coins from your wallet for ${target.durationDays} days of ${target.badgeTitle}?\n\n" +
-                        "Current Coins: ${formatCoins(coinsBalance.toLong())}"
+                    "Deduct ${formatCoins(target.priceCoins.toLong())} Coins from your wallet for ${target.durationDays} days of VIP ${target.tier}?\n\n" +
+                        "This will automatically equip your VIP ${target.tier} Avatar Frame & Room Entry Effect.\n" +
+                        "Current Balance: ${formatCoins(coinsBalance.toLong())} Coins"
                 )
             },
             confirmButton = {
@@ -1166,7 +1512,7 @@ fun VipMembershipCenterScreen(
                     },
                     modifier = Modifier.testTag("confirm_vip_purchase_button")
                 ) {
-                    Text("Confirm Purchase")
+                    Text("Confirm VIP ${target.tier}")
                 }
             },
             dismissButton = {

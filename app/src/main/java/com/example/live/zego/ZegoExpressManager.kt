@@ -38,6 +38,7 @@ import im.zego.zegoexpress.entity.ZegoRoomConfig
 import im.zego.zegoexpress.entity.ZegoStream
 import im.zego.zegoexpress.entity.ZegoUser
 import im.zego.zegoexpress.entity.ZegoVideoConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
@@ -56,20 +58,22 @@ import java.util.concurrent.ConcurrentHashMap
  * ZEGOCLOUD Express Video SDK controller for LALA LIVE.
  *
  * Key guarantees:
- * - Dual-mode authentication: Production Token04 server (`ZEGO_TOKEN_SERVER_URL`) OR direct AppSign (`ZEGO_APP_SIGN`).
+ * - Zero-Trust Server Token04 authentication via Firebase Cloud Function `generateZegoToken` (or custom HTTPS `ZEGO_TOKEN_SERVER_URL`).
+ *   NEVER embeds ZEGO_SERVER_SECRET or ZEGO_APP_SIGN in the Android APK.
  * - Real built-in ZEGOCLOUD GPU Beauty Studio (`startEffectsEnv`, `enableEffectsBeauty`,
  *   `setEffectsBeautyParam`, `setLowlightEnhancement`) for BOTH pre-live preview and live broadcast.
  * - Hardware encoder/decoder + adaptive traffic control + upload/download telemetry + hysteresis quality optimizer.
+ * - Deterministic `joinRoomAndAwaitPublish` so Live On ONLY marks a host LIVE after `ZegoPublisherState.PUBLISHING`.
+ * - Strict Audio-only camera guard: Audio Live sessions NEVER activate the camera.
  * - Bounded exponential auto-reconnect & seamless recovery without creating duplicate live rooms.
- * - Survives in-app MiniLivePlayerOverlay, app switching, screen lock, and Android PiP transitions.
- * - Idempotent TextureView binding to avoid redundant camera restarts and battery drain on recomposition.
  */
 class ZegoExpressManager(
     private val application: Application,
     val config: ZegoClientConfig = ZegoClientConfig.fromStrings(
         appIdRaw = BuildConfig.ZEGO_APP_ID,
         tokenServerUrlRaw = BuildConfig.ZEGO_TOKEN_SERVER_URL,
-        appSignRaw = BuildConfig.ZEGO_APP_SIGN
+        appSignRaw = null,
+        enableFirebaseFunctionsAuth = true
     ),
     private val reconnectCoordinator: LiveReconnectCoordinator = LiveReconnectCoordinator()
 ) {
@@ -108,6 +112,18 @@ class ZegoExpressManager(
     private var lastSessionSpec: ActiveSessionSpec? = null
     @Volatile
     private var activeZegoRoomId: String? = null
+    @Volatile
+    private var expectedHostStreamIdForRoom: String? = null
+    @Volatile
+    private var pendingPublishDeferred: CompletableDeferred<Result<String>>? = null
+    @Volatile
+    private var activePkOpponentStreamId: String? = null
+    @Volatile
+    private var activePkOpponentUid: String? = null
+    @Volatile
+    private var activePkOpponentName: String = "Opponent"
+    @Volatile
+    private var pkOpponentAudioMuted: Boolean = false
     private val playingStreamIds: MutableSet<String> =
         java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
@@ -311,15 +327,25 @@ class ZegoExpressManager(
             errorCode: Int,
             extendedData: JSONObject?
         ) {
-            val publishing = state == ZegoPublisherState.PUBLISHING
+            val publishing = state == ZegoPublisherState.PUBLISHING && errorCode == 0
+            val resolvedSid = streamID?.takeIf { it.isNotBlank() } ?: _state.value.localStreamId.orEmpty()
             _state.update { current ->
                 current.copy(
                     isPublishing = publishing,
-                    lastError = if (errorCode != 0) "Publish issue (code $errorCode)" else current.lastError
+                    lastError = if (errorCode != 0) "Publish issue (code $errorCode)" else if (publishing) null else current.lastError
                 )
             }
-            if (errorCode != 0 && state == ZegoPublisherState.NO_PUBLISH && _state.value.role.canPublish) {
-                scheduleAutoReconnect(resetBudget = false)
+            if (publishing && resolvedSid.isNotBlank()) {
+                pendingPublishDeferred?.complete(Result.success(resolvedSid))
+                pendingPublishDeferred = null
+            } else if (errorCode != 0 && state == ZegoPublisherState.NO_PUBLISH) {
+                pendingPublishDeferred?.complete(
+                    Result.failure(IllegalStateException("Stream publish failed (code $errorCode)"))
+                )
+                pendingPublishDeferred = null
+                if (_state.value.role.canPublish) {
+                    scheduleAutoReconnect(resetBudget = false)
+                }
             }
         }
 
@@ -330,13 +356,23 @@ class ZegoExpressManager(
             extendedData: JSONObject?
         ) {
             val sid = streamID ?: return
-            val isPlaying = state == ZegoPlayerState.PLAYING
+            val isPlaying = state == ZegoPlayerState.PLAYING && errorCode == 0
             _state.update { current ->
                 current.copy(
                     remoteStreams = current.remoteStreams.map {
                         if (it.streamId == sid) it.copy(playing = isPlaying) else it
                     }
                 )
+            }
+            // Automatic viewer playback recovery if playback drops while still connected to the room
+            if (errorCode != 0 && state == ZegoPlayerState.NO_PLAY && activeZegoRoomId != null && playingStreamIds.contains(sid)) {
+                Log.w(TAG, "Playback interrupted for stream=$sid code=$errorCode; retrying...")
+                scope.launch {
+                    delay(1200L)
+                    if (activeZegoRoomId != null && playingStreamIds.contains(sid)) {
+                        startPlayingInternal(sid, remoteVideoViews[sid]?.get(), forceRebind = true)
+                    }
+                }
             }
         }
 
@@ -661,7 +697,59 @@ class ZegoExpressManager(
     }
 
     /**
-     * Joins a ZEGOCLOUD room using a fresh Token04 fetched from the authenticated token server.
+     * Joins a room as a publishing host and suspends until ZEGOCLOUD actually confirms
+     * `ZegoPublisherState.PUBLISHING` (or fails fast on auth/login/hardware/timeout error).
+     * Guarantees the app NEVER marks a host LIVE before real streaming starts!
+     */
+    suspend fun joinRoomAndAwaitPublish(
+        roomId: String,
+        uid: String,
+        displayName: String,
+        isVideoRoom: Boolean,
+        cameraEnabled: Boolean = isVideoRoom,
+        useFrontCamera: Boolean = true,
+        micMuted: Boolean = false,
+        prefetchedToken: ZegoIssuedToken? = null,
+        timeoutMillis: Long = 15_000L
+    ): Result<String> {
+        if (!config.isConfigured) {
+            return Result.failure(
+                IllegalStateException(config.validationError ?: "ZEGOCLOUD streaming is not configured.")
+            )
+        }
+        val deferred = CompletableDeferred<Result<String>>()
+        pendingPublishDeferred?.cancel()
+        pendingPublishDeferred = deferred
+
+        joinRoom(
+            roomId = roomId,
+            uid = uid,
+            displayName = displayName,
+            role = ZegoStreamRole.HOST,
+            isVideoRoom = isVideoRoom,
+            cameraEnabled = isVideoRoom && cameraEnabled,
+            useFrontCamera = useFrontCamera,
+            micMuted = micMuted,
+            forceReconnect = true,
+            prefetchedToken = prefetchedToken
+        )
+
+        val result = withTimeoutOrNull(timeoutMillis) { deferred.await() }
+        if (pendingPublishDeferred === deferred) {
+            pendingPublishDeferred = null
+        }
+        return result ?: run {
+            leaveRoom()
+            Result.failure(
+                IllegalStateException(
+                    _state.value.lastError ?: "Live stream timed out before publishing started. Please check your connection."
+                )
+            )
+        }
+    }
+
+    /**
+     * Joins a ZEGOCLOUD room using a fresh Token04 fetched from the authenticated server.
      * If already connected to the same room (e.g. restoring from MiniLivePlayerOverlay or PiP),
      * this is a safe no-op that keeps the live stream unbroken!
      */
@@ -674,35 +762,42 @@ class ZegoExpressManager(
         cameraEnabled: Boolean = isVideoRoom,
         useFrontCamera: Boolean = true,
         micMuted: Boolean = false,
-        forceReconnect: Boolean = false
+        forceReconnect: Boolean = false,
+        prefetchedToken: ZegoIssuedToken? = null,
+        expectedHostStreamId: String? = null
     ) {
+        val effectiveCameraEnabled = isVideoRoom && cameraEnabled
         currentUid = uid
         currentDisplayName = displayName.ifBlank { "Creator" }
+        expectedHostStreamIdForRoom = expectedHostStreamId?.trim()?.takeIf { it.isNotBlank() }
         lastSessionSpec = ActiveSessionSpec(
             roomId = roomId,
             uid = uid,
             displayName = currentDisplayName,
             role = role,
             isVideoRoom = isVideoRoom,
-            cameraEnabled = cameraEnabled,
+            cameraEnabled = effectiveCameraEnabled,
             useFrontCamera = useFrontCamera,
             micMuted = micMuted
         )
 
         if (!config.isConfigured) {
+            val errMsg = config.validationError ?: "ZEGOCLOUD is not configured."
             _state.update {
                 it.copy(
                     isConfigured = false,
-                    configurationNotice = config.validationError,
+                    configurationNotice = errMsg,
                     connectionState = ZegoConnectionState.UNCONFIGURED,
                     activeRoomId = roomId,
                     role = role,
                     isVideoRoom = isVideoRoom,
-                    cameraEnabled = cameraEnabled,
+                    cameraEnabled = effectiveCameraEnabled,
                     useFrontCamera = useFrontCamera,
                     micMuted = micMuted
                 )
             }
+            pendingPublishDeferred?.complete(Result.failure(IllegalStateException(errMsg)))
+            pendingPublishDeferred = null
             return
         }
 
@@ -739,14 +834,15 @@ class ZegoExpressManager(
                 configurationNotice = null,
                 connectionState = when {
                     forceReconnect -> ZegoConnectionState.RECONNECTING
-                    config.usesTokenServer -> ZegoConnectionState.FETCHING_TOKEN
+                    config.usesTokenServer && prefetchedToken == null -> ZegoConnectionState.FETCHING_TOKEN
                     else -> ZegoConnectionState.CONNECTING
                 },
                 activeRoomId = roomId,
                 role = role,
                 isVideoRoom = isVideoRoom,
+                isPublishing = false,
                 localStreamId = targetStreamId,
-                cameraEnabled = cameraEnabled,
+                cameraEnabled = effectiveCameraEnabled,
                 useFrontCamera = useFrontCamera,
                 micMuted = micMuted,
                 isPreLivePreviewActive = false,
@@ -756,23 +852,38 @@ class ZegoExpressManager(
         }
 
         activeJoinJob = scope.launch {
-            val zego = ensureEngine() ?: return@launch
+            val zego = ensureEngine() ?: run {
+                val initErr = _state.value.lastError ?: "Failed to initialize streaming engine."
+                pendingPublishDeferred?.complete(Result.failure(IllegalStateException(initErr)))
+                pendingPublishDeferred = null
+                return@launch
+            }
             if (config.usesTokenServer) {
-                val tokenResult = tokenClient.fetchRoomToken(
-                    roomId = roomId,
-                    role = role,
-                    streamId = targetStreamId
-                )
+                val tokenResult = if (prefetchedToken != null && prefetchedToken.token.startsWith("04")) {
+                    Result.success(prefetchedToken)
+                } else {
+                    tokenClient.fetchRoomToken(
+                        roomId = roomId,
+                        role = role,
+                        streamId = targetStreamId
+                    )
+                }
                 tokenResult
                     .onFailure { err ->
-                        Log.w(TAG, "Token fetch failed for room=$roomId: ${err.message}")
+                        val msg = err.message ?: "Unable to fetch live streaming token"
+                        Log.w(TAG, "Token fetch failed for room=$roomId: $msg")
                         _state.update {
                             it.copy(
                                 connectionState = ZegoConnectionState.ERROR,
-                                lastError = err.message ?: "Unable to fetch live streaming token"
+                                lastError = msg
                             )
                         }
-                        scheduleAutoReconnect(resetBudget = false)
+                        if (pendingPublishDeferred != null) {
+                            pendingPublishDeferred?.complete(Result.failure(IllegalStateException(msg)))
+                            pendingPublishDeferred = null
+                        } else {
+                            scheduleAutoReconnect(resetBudget = false)
+                        }
                     }
                     .onSuccess { issued ->
                         loginRoomInternal(
@@ -781,7 +892,7 @@ class ZegoExpressManager(
                             uid = uid,
                             role = role,
                             isVideoRoom = isVideoRoom,
-                            cameraEnabled = cameraEnabled,
+                            cameraEnabled = effectiveCameraEnabled,
                             useFrontCamera = useFrontCamera,
                             micMuted = micMuted,
                             targetStreamId = targetStreamId,
@@ -790,14 +901,14 @@ class ZegoExpressManager(
                         )
                     }
             } else {
-                // Direct AppSign mode (configured via ZEGO_APP_ID + ZEGO_APP_SIGN in AI Studio Secrets)
+                // Legacy/unit-test AppSign mode (never enabled in production builds)
                 loginRoomInternal(
                     zego = zego,
                     roomId = roomId,
                     uid = uid,
                     role = role,
                     isVideoRoom = isVideoRoom,
-                    cameraEnabled = cameraEnabled,
+                    cameraEnabled = effectiveCameraEnabled,
                     useFrontCamera = useFrontCamera,
                     micMuted = micMuted,
                     targetStreamId = targetStreamId,
@@ -840,9 +951,9 @@ class ZegoExpressManager(
                 Log.e(TAG, "loginRoom failed room=$roomId code=$errorCode")
                 val readableError = when (errorCode) {
                     1002050, 1002051, 1002052 ->
-                        "Zego auth failed ($errorCode): Check ZEGO_APP_ID & ZEGO_APP_SIGN in AI Studio Secrets"
+                        "Zego token authentication failed ($errorCode): Verify ZEGO_APP_ID and server ZEGO_SERVER_SECRET."
                     1001004 ->
-                        "Invalid ZEGO_APP_ID ($errorCode): Verify AppID in AI Studio Secrets"
+                        "Invalid ZEGO_APP_ID ($errorCode): Verify AppID in AI Studio Secrets."
                     else -> "Zego login failed (code $errorCode)"
                 }
                 _state.update {
@@ -851,7 +962,12 @@ class ZegoExpressManager(
                         lastError = readableError
                     )
                 }
-                scheduleAutoReconnect(resetBudget = false)
+                if (pendingPublishDeferred != null) {
+                    pendingPublishDeferred?.complete(Result.failure(IllegalStateException(readableError)))
+                    pendingPublishDeferred = null
+                } else {
+                    scheduleAutoReconnect(resetBudget = false)
+                }
             } else {
                 reconnectCoordinator.markSessionConnected()
                 _state.update {
@@ -863,7 +979,9 @@ class ZegoExpressManager(
                     )
                 }
                 runCatching { zego.startSoundLevelMonitor(250) }
-                applyBeautySettingsInternal(_state.value.beautySettings)
+                if (isVideoRoom) {
+                    applyBeautySettingsInternal(_state.value.beautySettings)
+                }
                 if (role.canPublish && canPublishAllowed && targetStreamId != null) {
                     startPublishingInternal(
                         streamId = targetStreamId,
@@ -884,6 +1002,31 @@ class ZegoExpressManager(
                         zego.setAudioRouteToSpeaker(_state.value.speakerRouteEnabled)
                     }
                     isLocalPreviewStreaming = false
+                    // Proactively pull host's deterministic streamId if onRoomStreamUpdate hasn't fired yet
+                    val hostSid = expectedHostStreamIdForRoom
+                    if (!hostSid.isNullOrBlank() && _state.value.remoteStreams.none { it.streamId == hostSid }) {
+                        val boundView = remoteVideoViews[hostSid]?.get()
+                        startPlayingInternal(hostSid, boundView, forceRebind = false)
+                        val hostOwnerUid = ZegoStreamNaming.parseOwnerUidPrefix(hostSid) ?: hostSid
+                        _state.update { cur ->
+                            if (cur.remoteStreams.any { it.streamId == hostSid }) cur
+                            else cur.copy(
+                                remoteStreams = cur.remoteStreams + ZegoRemoteStreamInfo(
+                                    streamId = hostSid,
+                                    userId = hostOwnerUid,
+                                    userName = "Host",
+                                    isHostStream = true,
+                                    playing = true
+                                )
+                            )
+                        }
+                    }
+                }
+                // Re-attach active cross-room PK opponent stream immediately once room login completes
+                val pkSid = activePkOpponentStreamId
+                val pkUid = activePkOpponentUid
+                if (!pkSid.isNullOrBlank() && !pkUid.isNullOrBlank()) {
+                    startPkOpponentStream(pkSid, pkUid, activePkOpponentName)
                 }
             }
         }
@@ -928,7 +1071,7 @@ class ZegoExpressManager(
         val cur = _state.value
         applyBeautySettingsInternal(cur.beautySettings)
         val view = localPreviewViewRef?.get()
-        if (view != null && ((cur.activeRoomId != null && cur.role.canPublish && cur.cameraEnabled) || cur.isPreLivePreviewActive)) {
+        if (view != null && ((cur.activeRoomId != null && cur.isVideoRoom && cur.role.canPublish && cur.cameraEnabled) || cur.isPreLivePreviewActive)) {
             runCatching {
                 val canvas = ZegoCanvas(view).apply { viewMode = ZegoViewMode.ASPECT_FILL }
                 zego.enableCamera(true)
@@ -1060,6 +1203,11 @@ class ZegoExpressManager(
             val view = remoteVideoViews[remote.streamId]?.get()
             startPlayingInternal(remote.streamId, view, forceRebind = true)
         }
+        val pkSid = activePkOpponentStreamId
+        val pkUid = activePkOpponentUid
+        if (!pkSid.isNullOrBlank() && !pkUid.isNullOrBlank()) {
+            startPkOpponentStream(pkSid, pkUid, activePkOpponentName)
+        }
     }
 
     /**
@@ -1170,7 +1318,7 @@ class ZegoExpressManager(
         val cur = _state.value
         val zego = engine ?: if (cur.isConfigured) ensureEngine() else null
         if (zego == null) return
-        if (cur.isConfigured && cur.role.canPublish && cur.cameraEnabled) {
+        if (cur.isConfigured && cur.isVideoRoom && cur.role.canPublish && cur.cameraEnabled) {
             runCatching {
                 applyBeautySettingsInternal(cur.beautySettings)
                 val canvas = ZegoCanvas(textureView).apply {
@@ -1182,6 +1330,14 @@ class ZegoExpressManager(
                 zego.startPreview(canvas)
                 isLocalPreviewStreaming = true
             }
+        } else if (!cur.isVideoRoom && cur.activeRoomId != null) {
+            // Strict Audio-only guard: never activate camera in an audio live room
+            runCatching {
+                zego.stopPreview()
+                zego.enableCamera(false)
+                zego.mutePublishStreamVideo(true)
+            }
+            isLocalPreviewStreaming = false
         }
     }
 
@@ -1213,6 +1369,78 @@ class ZegoExpressManager(
                 startPlayingInternal(streamId, null, forceRebind = true)
             }
         }
+    }
+
+    /**
+     * Connects a live PK Battle's cross-room opponent ZEGOCLOUD video & audio stream.
+     * Works for BOTH competing hosts AND ALL viewers in BOTH live rooms using ZEGOCLOUD's
+     * direct stream playback (`startPlayingStream(opponentStreamId, canvas)`).
+     */
+    fun startPkOpponentStream(
+        opponentStreamId: String,
+        opponentUid: String,
+        opponentName: String
+    ) {
+        val cleanSid = opponentStreamId.trim()
+        val cleanUid = opponentUid.trim()
+        if (cleanSid.isBlank() || cleanUid.isBlank() || cleanUid == currentUid) return
+
+        val previousSid = activePkOpponentStreamId
+        if (!previousSid.isNullOrBlank() && previousSid != cleanSid) {
+            stopPkOpponentStream()
+        }
+
+        activePkOpponentStreamId = cleanSid
+        activePkOpponentUid = cleanUid
+        activePkOpponentName = opponentName.ifBlank { "Opponent" }
+
+        _state.update { current ->
+            val existingById = current.remoteStreams.associateBy { it.streamId }.toMutableMap()
+            existingById[cleanSid] = ZegoRemoteStreamInfo(
+                streamId = cleanSid,
+                userId = cleanUid,
+                userName = activePkOpponentName,
+                isHostStream = false,
+                playing = true
+            )
+            current.copy(remoteStreams = existingById.values.toList())
+        }
+
+        if (!config.isConfigured) return
+        val zego = engine ?: ensureEngine() ?: return
+        val boundView = remoteVideoViews[cleanSid]?.get()
+        startPlayingInternal(cleanSid, boundView, forceRebind = false)
+        runCatching { zego.mutePlayStreamAudio(cleanSid, pkOpponentAudioMuted) }
+    }
+
+    /**
+     * Cleanly stops and detaches the PK opponent's cross-room ZEGOCLOUD stream so there are
+     * zero lingering video surfaces or audio leaks after PK finishes or disconnects.
+     */
+    fun stopPkOpponentStream() {
+        val sid = activePkOpponentStreamId
+        activePkOpponentStreamId = null
+        activePkOpponentUid = null
+        activePkOpponentName = "Opponent"
+        pkOpponentAudioMuted = false
+        if (sid.isNullOrBlank()) return
+
+        runCatching { engine?.stopPlayingStream(sid) }
+        playingStreamIds.remove(sid)
+        remoteVideoViews.remove(sid)
+        activeRemoteBoundViews.remove(sid)
+        _state.update { current ->
+            current.copy(remoteStreams = current.remoteStreams.filterNot { it.streamId == sid })
+        }
+    }
+
+    /**
+     * Mutes or unmutes the PK opponent's live audio stream without disrupting video playback.
+     */
+    fun setPkOpponentAudioMuted(muted: Boolean) {
+        pkOpponentAudioMuted = muted
+        val sid = activePkOpponentStreamId ?: return
+        runCatching { engine?.mutePlayStreamAudio(sid, muted) }
     }
 
     fun setCameraEnabled(enabled: Boolean) {
@@ -1459,13 +1687,18 @@ class ZegoExpressManager(
                 }
             } else {
                 zego.stopPreview()
+                zego.enableCamera(false)
+                zego.mutePublishStreamVideo(true)
                 isLocalPreviewStreaming = false
             }
+            _state.update { it.copy(localStreamId = streamId) }
             zego.startPublishingStream(streamId)
-            _state.update { it.copy(isPublishing = true, localStreamId = streamId) }
         }.onFailure { err ->
             Log.e(TAG, "startPublishingStream failed: ${err.message}")
-            _state.update { it.copy(lastError = "Could not start broadcast: ${err.localizedMessage}") }
+            val errMsg = "Could not start broadcast: ${err.localizedMessage}"
+            _state.update { it.copy(isPublishing = false, lastError = errMsg) }
+            pendingPublishDeferred?.complete(Result.failure(IllegalStateException(errMsg)))
+            pendingPublishDeferred = null
         }
     }
 
@@ -1489,7 +1722,8 @@ class ZegoExpressManager(
                 activeRemoteBoundViews.remove(streamId)
             }
             playingStreamIds.add(streamId)
-            zego.mutePlayStreamAudio(streamId, false)
+            val shouldMuteAudio = (streamId == activePkOpponentStreamId) && pkOpponentAudioMuted
+            zego.mutePlayStreamAudio(streamId, shouldMuteAudio)
             zego.mutePlayStreamVideo(streamId, false)
             zego.setPlayVolume(streamId, _state.value.roomPlayVolume.coerceIn(0, 200))
         }.onFailure { err ->
@@ -1503,6 +1737,9 @@ class ZegoExpressManager(
         runCatching {
             runCatching { zego.stopSoundLevelMonitor() }
             if (isRoomSwitch) {
+                activePkOpponentStreamId = null
+                activePkOpponentUid = null
+                pkOpponentAudioMuted = false
                 mediaPlayer?.let { mp ->
                     runCatching { mp.stop() }
                     runCatching { zego.destroyMediaPlayer(mp) }
@@ -1535,6 +1772,13 @@ class ZegoExpressManager(
     private fun leaveRoomInternal(resetEngine: Boolean) {
         val roomIdToLeave = activeZegoRoomId ?: _state.value.activeRoomId
         activeZegoRoomId = null
+        expectedHostStreamIdForRoom = null
+        pendingPublishDeferred?.cancel()
+        pendingPublishDeferred = null
+        activePkOpponentStreamId = null
+        activePkOpponentUid = null
+        activePkOpponentName = "Opponent"
+        pkOpponentAudioMuted = false
         reconnectCoordinator.markExplicitExit()
         reconnectJob?.cancel()
         reconnectJob = null

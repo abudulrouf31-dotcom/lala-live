@@ -8,6 +8,7 @@ import com.example.live.network.LiveStreamTelemetry
 
 enum class ZegoAuthMode {
     UNCONFIGURED,
+    FIREBASE_FUNCTIONS,
     TOKEN_SERVER,
     APP_SIGN
 }
@@ -15,26 +16,31 @@ enum class ZegoAuthMode {
 /**
  * Client configuration for ZEGOCLOUD Express SDK.
  *
- * Supports two authentication modes:
- * 1. Production Token04 Server (`ZEGO_APP_ID` + public HTTPS `ZEGO_TOKEN_SERVER_URL`) — preferred for production.
- * 2. Direct AppSign (`ZEGO_APP_ID` + 64-char hex `ZEGO_APP_SIGN`) — fast prototype/testing setup via AI Studio Secrets.
+ * Production authentication modes (NEVER embeds ZEGO_SERVER_SECRET or ZEGO_APP_SIGN in release APK):
+ * 1. Custom HTTPS Token04 Server (`ZEGO_APP_ID` + public HTTPS `ZEGO_TOKEN_SERVER_URL`).
+ * 2. Firebase Cloud Function Token04 (`ZEGO_APP_ID` + `generateZegoToken` callable in asia-southeast1) — DEFAULT!
+ * 3. Direct AppSign (`ZEGO_APP_ID` + 64-char hex `ZEGO_APP_SIGN`) — legacy/unit-test only.
  */
 data class ZegoClientConfig(
     val appId: Long,
     val tokenServerUrl: String,
-    val appSign: String = ""
+    val appSign: String = "",
+    val enableFirebaseFunctionsAuth: Boolean = false
 ) {
     val authMode: ZegoAuthMode
-        get() = resolveAuthMode(appId, tokenServerUrl, appSign)
+        get() = resolveAuthMode(appId, tokenServerUrl, appSign, enableFirebaseFunctionsAuth)
 
     val usesTokenServer: Boolean
-        get() = authMode == ZegoAuthMode.TOKEN_SERVER
+        get() = authMode == ZegoAuthMode.TOKEN_SERVER || authMode == ZegoAuthMode.FIREBASE_FUNCTIONS
+
+    val usesFirebaseFunctionsToken: Boolean
+        get() = authMode == ZegoAuthMode.FIREBASE_FUNCTIONS
 
     val usesAppSignAuth: Boolean
         get() = authMode == ZegoAuthMode.APP_SIGN
 
     val validationError: String?
-        get() = validate(appId, tokenServerUrl, appSign)
+        get() = validate(appId, tokenServerUrl, appSign, enableFirebaseFunctionsAuth)
 
     val isConfigured: Boolean
         get() = validationError == null
@@ -55,13 +61,15 @@ data class ZegoClientConfig(
         fun fromStrings(
             appIdRaw: String?,
             tokenServerUrlRaw: String?,
-            appSignRaw: String? = null
+            appSignRaw: String? = null,
+            enableFirebaseFunctionsAuth: Boolean = false
         ): ZegoClientConfig {
             val parsedId = appIdRaw?.trim()?.toLongOrNull() ?: 0L
             return ZegoClientConfig(
                 appId = parsedId,
                 tokenServerUrl = tokenServerUrlRaw?.trim().orEmpty(),
-                appSign = appSignRaw?.trim().orEmpty()
+                appSign = appSignRaw?.trim().orEmpty(),
+                enableFirebaseFunctionsAuth = enableFirebaseFunctionsAuth
             )
         }
 
@@ -74,11 +82,15 @@ data class ZegoClientConfig(
         fun resolveAuthMode(
             appId: Long,
             tokenServerUrl: String,
-            appSign: String = ""
+            appSign: String = "",
+            enableFirebaseFunctionsAuth: Boolean = false
         ): ZegoAuthMode {
             if (appId <= 0L) return ZegoAuthMode.UNCONFIGURED
             if (!isPlaceholder(tokenServerUrl) && validateTokenServerUrl(tokenServerUrl) == null) {
                 return ZegoAuthMode.TOKEN_SERVER
+            }
+            if (enableFirebaseFunctionsAuth && (isPlaceholder(tokenServerUrl) || isZegoConsoleWebSocketUrl(tokenServerUrl))) {
+                return ZegoAuthMode.FIREBASE_FUNCTIONS
             }
             if (isValidAppSign(appSign) && (isPlaceholder(tokenServerUrl) || isZegoConsoleWebSocketUrl(tokenServerUrl))) {
                 return ZegoAuthMode.APP_SIGN
@@ -89,12 +101,16 @@ data class ZegoClientConfig(
         fun validate(
             appId: Long,
             tokenServerUrl: String,
-            appSign: String = ""
+            appSign: String = "",
+            enableFirebaseFunctionsAuth: Boolean = false
         ): String? {
             if (appId <= 0L) {
                 return "ZEGO_APP_ID is not set in AI Studio Secrets."
             }
             if (!isPlaceholder(tokenServerUrl) && validateTokenServerUrl(tokenServerUrl) == null) {
+                return null
+            }
+            if (enableFirebaseFunctionsAuth && (isPlaceholder(tokenServerUrl) || isZegoConsoleWebSocketUrl(tokenServerUrl))) {
                 return null
             }
             if (isValidAppSign(appSign) && (isPlaceholder(tokenServerUrl) || isZegoConsoleWebSocketUrl(tokenServerUrl))) {
@@ -106,7 +122,7 @@ data class ZegoClientConfig(
             if (!isPlaceholder(appSign)) {
                 return "ZEGO_APP_SIGN must be a valid 64-character hex string from the ZEGOCLOUD Console."
             }
-            return "Set ZEGO_APP_SIGN (or ZEGO_TOKEN_SERVER_URL) in AI Studio Secrets to enable live audio/video."
+            return "Set ZEGO_APP_ID and configure server-side Token04 (Firebase Functions or ZEGO_TOKEN_SERVER_URL) to enable live audio/video."
         }
 
         private fun validateTokenServerUrl(tokenServerUrl: String): String? {

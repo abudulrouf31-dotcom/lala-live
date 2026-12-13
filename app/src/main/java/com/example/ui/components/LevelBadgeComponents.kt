@@ -91,30 +91,31 @@ fun CompactLevelBadge(
 
     Row(
         modifier = modifier
-            .height(18.dp)
+            .height(20.dp)
+            .shadow(elevation = if (clamped >= 50) 3.dp else 1.5.dp, shape = shape, clip = false)
             .clip(shape)
             .background(grad)
             .border(
-                width = if (clamped >= 80) 1.05.dp else 0.7.dp,
-                color = borderColor.copy(alpha = if (clamped >= 80) 0.95f else 0.72f),
+                width = if (clamped >= 60) 1.15.dp else 0.9.dp,
+                color = borderColor.copy(alpha = 0.95f),
                 shape = shape
             )
             .then(clickMod)
-            .padding(start = 2.dp, end = 6.dp)
+            .padding(start = 2.5.dp, end = 7.dp)
             .testTag("compact_level_badge_$clamped"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(14.dp)
+                .size(15.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = 0.42f), Color(tier.emblemBgHex))
+                        listOf(Color.White.copy(alpha = 0.55f), Color(tier.emblemBgHex))
                     )
                 )
-                .border(0.55.dp, Color.White.copy(alpha = 0.65f), CircleShape),
+                .border(0.75.dp, Color.White.copy(alpha = 0.85f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (!customArtworkUrl.isNullOrBlank()) {
@@ -122,7 +123,7 @@ fun CompactLevelBadge(
                     model = customArtworkUrl,
                     contentDescription = "Wealth level $clamped emblem",
                     modifier = Modifier
-                        .size(11.dp)
+                        .size(12.dp)
                         .clip(CircleShape),
                     contentScale = ContentScale.Crop
                 )
@@ -131,15 +132,15 @@ fun CompactLevelBadge(
                     imageVector = wealthEmblemIconForLevel(clamped),
                     contentDescription = "Wealth level $clamped",
                     tint = if (clamped >= 90) Color(0xFFFFF08A) else Color.White,
-                    modifier = Modifier.size(9.5.dp)
+                    modifier = Modifier.size(10.5.dp)
                 )
             }
         }
         Text(
             text = "$clamped",
-            fontSize = 9.5.sp,
-            lineHeight = 11.sp,
-            fontWeight = FontWeight.ExtraBold,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Black,
             color = Color.White,
             maxLines = 1
         )
@@ -147,7 +148,7 @@ fun CompactLevelBadge(
 }
 
 /**
- * Unified Charm Level Badge (Lv.0–Lv.300) earned from receiving gifts/gems.
+ * Unified HD Charm Level Badge (Lv.0–Lv.300) earned from receiving gifts/gems.
  * Glossy gradient pill with circular glowing heart emblem + crisp level number.
  */
 @Composable
@@ -166,40 +167,41 @@ fun CompactCharmLevelBadge(
 
     Row(
         modifier = modifier
-            .height(18.dp)
+            .height(20.dp)
+            .shadow(elevation = if (clamped >= 50) 3.dp else 1.5.dp, shape = shape, clip = false)
             .clip(shape)
             .background(grad)
             .border(
-                width = if (clamped >= 60) 1.dp else 0.7.dp,
-                color = Color(tier.borderHex).copy(alpha = 0.8f),
+                width = if (clamped >= 60) 1.15.dp else 0.9.dp,
+                color = Color(tier.borderHex).copy(alpha = 0.92f),
                 shape = shape
             )
             .then(clickMod)
-            .padding(start = 2.dp, end = 6.dp)
+            .padding(start = 2.5.dp, end = 7.dp)
             .testTag("compact_charm_badge_$clamped"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(14.dp)
+                .size(15.dp)
                 .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.25f))
-                .border(0.6.dp, Color.White.copy(alpha = 0.7f), CircleShape),
+                .background(Color.White.copy(alpha = 0.30f))
+                .border(0.75.dp, Color.White.copy(alpha = 0.85f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Rounded.Favorite,
                 contentDescription = "Charm level $clamped",
                 tint = Color(tier.heartTintHex),
-                modifier = Modifier.size(9.dp)
+                modifier = Modifier.size(10.dp)
             )
         }
         Text(
             text = "$clamped",
-            fontSize = 9.5.sp,
-            lineHeight = 11.sp,
-            fontWeight = FontWeight.ExtraBold,
+            fontSize = 10.5.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Black,
             color = Color.White,
             maxLines = 1
         )
@@ -337,8 +339,8 @@ fun CompactStreamingLevelBadge(
 }
 
 /**
- * Compact 24.dp Paid VIP Badge (VIP 1–10) with a signature clean white center separator strip —
- * visually and structurally separate from User Level.
+ * Compact HD Paid VIP Badge (VIP 1–10) with distinct luxury metallic tier styling —
+ * strictly displays "VIP 1" through "VIP 10" (never "T1"/"T2").
  */
 @Composable
 fun CompactVipTierBadge(
@@ -350,57 +352,42 @@ fun CompactVipTierBadge(
     if (vipTier <= 0) return
     val clamped = vipTier.coerceIn(1, 10)
     val shape = RoundedCornerShape(12.dp)
-    val bgBrush = if (active) {
-        Brush.horizontalGradient(listOf(Color(0xFF1F1200), Color(0xFF9A4E06), Color(0xFFF5B724)))
-    } else {
-        Brush.horizontalGradient(listOf(Color(0xFF334155), Color(0xFF475569)))
+    val (gradColors, borderHex) = if (!active) {
+        listOf(Color(0xFF334155), Color(0xFF475569)) to Color(0xFF94A3B8)
+    } else when (clamped) {
+        1, 2 -> listOf(Color(0xFF2B2118), Color(0xFF8C5A2B), Color(0xFFD69E5C)) to Color(0xFFF6D5A1)
+        3, 4 -> listOf(Color(0xFF102A43), Color(0xFF1D4ED8), Color(0xFF38BDF8)) to Color(0xFFBAE6FD)
+        5, 6 -> listOf(Color(0xFF3B0764), Color(0xFF7E22CE), Color(0xFFD946EF)) to Color(0xFFF5D0FE)
+        7, 8 -> listOf(Color(0xFF450A0A), Color(0xFFB91C1C), Color(0xFFF59E0B)) to Color(0xFFFDE68A)
+        else -> listOf(Color(0xFF140D05), Color(0xFF854D0E), Color(0xFFFACC15)) to Color(0xFFFFF08A)
     }
+    val bgBrush = Brush.horizontalGradient(gradColors)
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     Row(
         modifier = modifier
             .height(22.dp)
+            .shadow(elevation = if (clamped >= 7) 4.dp else 2.dp, shape = shape, clip = false)
             .clip(shape)
             .background(bgBrush)
-            .border(1.dp, if (active) Color(0xFFFFE57F) else Color(0xFF94A3B8), shape)
+            .border(1.1.dp, borderHex, shape)
             .then(clickMod)
             .padding(horizontal = 7.dp)
             .testTag("compact_vip_badge_$clamped"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.WorkspacePremium,
-                contentDescription = "VIP $clamped",
-                tint = if (active) Color(0xFFFFE885) else Color(0xFFCBD5E1),
-                modifier = Modifier.size(12.dp)
-            )
-            Text(
-                text = "VIP",
-                fontSize = 9.5.sp,
-                lineHeight = 11.sp,
-                fontWeight = FontWeight.Black,
-                color = Color.White,
-                maxLines = 1
-            )
-        }
-        Box(
-            modifier = Modifier
-                .width(1.5.dp)
-                .height(12.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(Color.White.copy(alpha = 0.95f))
-                .testTag("vip_badge_white_strip_$clamped")
+        Icon(
+            imageVector = Icons.Rounded.WorkspacePremium,
+            contentDescription = "VIP $clamped",
+            tint = if (active) Color(0xFFFFF08A) else Color(0xFFCBD5E1),
+            modifier = Modifier.size(12.5.dp)
         )
         Text(
-            text = if (active) "T$clamped" else "EXP",
-            fontSize = 9.5.sp,
+            text = if (active) "VIP $clamped" else "VIP EXP",
+            fontSize = 10.sp,
             lineHeight = 11.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color(0xFFFFFBEB),
+            fontWeight = FontWeight.Black,
+            color = Color.White,
             maxLines = 1
         )
     }

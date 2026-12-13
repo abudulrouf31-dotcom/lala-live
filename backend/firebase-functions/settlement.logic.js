@@ -674,9 +674,6 @@ function computeGiftAndDiamondSettlement({
   if (!senderUid || !receiverUid) {
     return { ok: false, duplicate: false, reason: "invalid_participants" };
   }
-  if (String(senderUid) === String(receiverUid)) {
-    return { ok: false, duplicate: false, reason: "self_gift_forbidden" };
-  }
   const safeCoins = Math.floor(Number(coinsSpent) || 0);
   const safeSenderBal = Math.max(0, Math.floor(Number(senderCoinsBalance) || 0));
   if (safeCoins <= 0) {
