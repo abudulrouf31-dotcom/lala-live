@@ -544,10 +544,16 @@ class PlatformPolicyRepository(
             createdAtMillis = nowMillis
         )
 
+        val userRef = db.collection("users").document(uid)
         db.runTransaction { tx ->
             if (tx.get(claimRef).exists()) {
                 throw IllegalStateException("Task already claimed for today's GMT+8 cycle.")
             }
+            val userSnap = tx.get(userRef)
+            val currentPoints = userSnap.getLong("rewardPointsBalance") ?: 0L
+            val currentDiamonds = userSnap.getLong("withdrawalDiamonds") ?: 0L
+            val currentTotalEarned = userSnap.getLong("totalEarnedDiamonds") ?: 0L
+
             tx.set(
                 claimRef,
                 mapOf(
@@ -565,6 +571,18 @@ class PlatformPolicyRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
+            if (record.rewardAmount > 0L && userSnap.exists()) {
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "rewardPointsBalance" to (currentPoints + record.rewardAmount),
+                        "withdrawalDiamonds" to (currentDiamonds + record.rewardAmount),
+                        "totalEarnedDiamonds" to (currentTotalEarned + record.rewardAmount),
+                        "lastTaskClaimId" to record.id,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
         }.await()
 
         record

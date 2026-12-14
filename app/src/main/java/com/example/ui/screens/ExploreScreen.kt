@@ -689,14 +689,7 @@ private fun LiveBroadcastCard(
             .clickable(onClick = onClick)
             .testTag("live_room_card_${room.id}")
     ) {
-        if (!coverUri.isNullOrBlank()) {
-            LalaAsyncImage(
-                model = coverUri,
-                contentDescription = room.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
+        val fallbackCover: @Composable () -> Unit = {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -715,37 +708,17 @@ private fun LiveBroadcastCard(
                 )
             }
         }
-
-        // Top-Left: Golden Host Purple Pill
-        if (room.featured || room.boosted || room.viewerCount >= 1) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.horizontalGradient(listOf(Color(0xFF8B3CF8), Color(0xFFC026D3)))
-                    )
-                    .padding(horizontal = 7.dp, vertical = 2.5.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = Color(0xFFFFEB85),
-                        modifier = Modifier.size(11.dp)
-                    )
-                    Text(
-                        text = "Golden Host",
-                        color = Color.White,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+        if (!coverUri.isNullOrBlank()) {
+            LalaAsyncImage(
+                model = coverUri,
+                contentDescription = room.title,
+                contentScale = ContentScale.Crop,
+                allowRetryOnError = false,
+                fallbackContent = fallbackCover,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            fallbackCover()
         }
 
         // Top-Right: PK badge OR HD Live Gold Pill

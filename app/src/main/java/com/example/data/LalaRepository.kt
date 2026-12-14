@@ -70,7 +70,7 @@ class LalaRepository(context: Context) {
         val path = "users/$uid"
         return safeCall(OperationType.WRITE, path) {
             val docRef = db.collection("users").document(uid)
-            val numericHash = abs(uid.hashCode()).toString().padStart(7, '5').take(7)
+            val numericHash = (uid.hashCode().toLong() and 0x7FFFFFFFL).toString().padStart(7, '5').take(7)
             val lalaId = numericHash
             val isCeo = isCurrentUserCeo()
             val displayName = (user.displayName?.takeIf { it.isNotBlank() } ?: "Creator ${numericHash.take(4)}").take(60)
@@ -92,7 +92,7 @@ class LalaRepository(context: Context) {
             val ensured = db.runTransaction { tx ->
                 val snap = tx.get(docRef)
                 if (snap.exists()) {
-                    val existing = snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val existing = FirestoreProfileParser.safeToUserProfile(snap)
                     if (existing != null) {
                         val isRestricted = existing.accountStatus.equals("banned", ignoreCase = true) ||
                             existing.accountStatus.equals("suspended", ignoreCase = true)
@@ -208,7 +208,7 @@ class LalaRepository(context: Context) {
                     close(error)
                     return@addSnapshotListener
                 }
-                val profile = snap?.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                val profile = FirestoreProfileParser.safeToUserProfile(snap)
                 trySend(profile)
             }
         awaitClose { reg.remove() }
@@ -224,7 +224,7 @@ class LalaRepository(context: Context) {
                 docRef.get().await()
             }
             if (snap.exists()) {
-                snap.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                FirestoreProfileParser.safeToUserProfile(snap)
             } else {
                 null
             }

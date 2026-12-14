@@ -705,6 +705,8 @@ fun MessageUserSearchScreen(
     currentUid: String,
     allPublicProfiles: List<PublicProfile>,
     conversations: List<Conversation>,
+    followingUids: Set<String> = emptySet(),
+    onToggleFollow: (PublicProfile) -> Unit = {},
     onStartChatWithUser: (PublicProfile) -> Unit,
     onOpenConversation: (Conversation) -> Unit,
     onBack: () -> Unit
@@ -715,8 +717,9 @@ fun MessageUserSearchScreen(
     var remoteUsers by remember { mutableStateOf<List<PublicProfile>>(emptyList()) }
     var isSearchingRemote by remember { mutableStateOf(false) }
 
-    val cleanQuery = query.trim()
-    val numericQuery = cleanQuery.replace(Regex("[^0-9]"), "")
+    val parsedQuery = remember(query) { com.example.data.CeoAdminEconomyEngine.normalizeQuery(query) }
+    val cleanQuery = parsedQuery.raw
+    val numericQuery = parsedQuery.digitsOnly
 
     LaunchedEffect(cleanQuery) {
         if (cleanQuery.isBlank()) {
@@ -936,18 +939,39 @@ fun MessageUserSearchScreen(
                                     maxLines = 1
                                 )
                             }
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = DetailsLinkBlue,
-                                modifier = Modifier.clickable { onStartChatWithUser(user) }
+                            val isFollowing = user.userId in followingUids
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "Message",
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (isFollowing) Color(0xFFECEAF4) else Color(0xFF7C3AED),
+                                    modifier = Modifier
+                                        .clickable { onToggleFollow(user) }
+                                        .testTag("search_user_follow_$pureId")
+                                ) {
+                                    Text(
+                                        text = if (isFollowing) "Following" else "+ Follow",
+                                        color = if (isFollowing) Color(0xFF4B5563) else Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = DetailsLinkBlue,
+                                    modifier = Modifier.clickable { onStartChatWithUser(user) }
+                                ) {
+                                    Text(
+                                        text = "Chat",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
                     }

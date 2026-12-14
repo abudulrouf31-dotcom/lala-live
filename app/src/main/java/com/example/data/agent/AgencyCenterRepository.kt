@@ -734,11 +734,16 @@ class AgencyCenterRepository(
             }
         }
 
-        // Immediately activate Agent flag & numeric Agency Code on users/{uid} and publicProfiles/{uid}
+        // Immediately activate Agent flag, agency_owner role & numeric Agency Code on users/{uid} and publicProfiles/{uid}
+        val effectiveRole = if (targetUser.role.equals("ceo", ignoreCase = true)) "ceo" else "agency_owner"
+        val cleanLalaId = targetUser.lalaId.ifBlank { numericAgencyCode }
+        val cleanDisplayName = targetUser.displayName.ifBlank { cleanName }
         runCatching {
             db.collection("users").document(targetUser.userId).update(
                 mapOf(
                     "agentActive" to true,
+                    "agencyBadge" to true,
+                    "role" to effectiveRole,
                     "agencyName" to cleanName,
                     "agencyCode" to numericAgencyCode,
                     "agencyIdCode" to numericAgencyCode,
@@ -751,11 +756,14 @@ class AgencyCenterRepository(
             db.collection("publicProfiles").document(targetUser.userId).set(
                 mapOf(
                     "userId" to targetUser.userId,
-                    "lalaId" to targetUser.lalaId.ifBlank { numericAgencyCode },
-                    "displayName" to targetUser.displayName.ifBlank { cleanName },
+                    "lalaId" to cleanLalaId,
+                    "lalaIdLower" to cleanLalaId.lowercase(),
+                    "displayName" to cleanDisplayName,
+                    "displayNameLower" to cleanDisplayName.lowercase(),
                     "agencyUid" to targetUser.userId,
                     "agencyName" to cleanName,
                     "agencyCode" to numericAgencyCode,
+                    "agencyBadge" to true,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ),
                 SetOptions.merge()

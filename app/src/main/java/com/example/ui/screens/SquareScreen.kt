@@ -106,9 +106,11 @@ import com.example.ui.components.LalaAsyncImage
 import com.example.ui.components.LalaFullScreenVideoDialog
 import com.example.ui.components.LalaVideoThumbnailCard
 import com.example.ui.components.PoppoPalette
+import com.example.ui.components.TikTokLiveAvatarBadge
 import com.example.ui.components.UniversalDiscoverySearchScreen
 import com.example.ui.components.cleanNumericLalaId
 import com.example.ui.components.formatCompactCount
+import com.example.ui.components.resolveUserActiveLiveRoom
 import com.example.ui.theme.LocalLalaBrand
 import com.example.ui.theme.lalaScreenCanvasBrush
 import java.text.SimpleDateFormat
@@ -443,11 +445,18 @@ fun SquareScreen(
                     items(filteredPosts, key = { it.id }) { post ->
                         val authorProfile = profileByUid[post.authorUid]
                         val isFollowingAuthor = post.authorUid in followingUids
+                        val authorLiveRoom = resolveUserActiveLiveRoom(
+                            targetUid = post.authorUid,
+                            rooms = rooms,
+                            profile = authorProfile
+                        )
                         CrispMomentPostCard(
                             post = post,
                             authorProfile = authorProfile,
+                            authorLiveRoom = authorLiveRoom,
                             currentUid = currentUid,
                             isFollowingAuthor = isFollowingAuthor,
+                            onJoinLiveRoom = onOpenRoom,
                             onToggleFollow = {
                                 val target = authorProfile ?: PublicProfile(
                                     userId = post.authorUid,
@@ -765,8 +774,10 @@ fun SquareScreen(
 private fun CrispMomentPostCard(
     post: SquarePost,
     authorProfile: PublicProfile?,
+    authorLiveRoom: LiveRoom?,
     currentUid: String,
     isFollowingAuthor: Boolean,
+    onJoinLiveRoom: (LiveRoom) -> Unit,
     onToggleFollow: () -> Unit,
     onLike: () -> Unit,
     onOpenComments: () -> Unit,
@@ -818,13 +829,18 @@ private fun CrispMomentPostCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                FramedUserAvatar(
+                TikTokLiveAvatarBadge(
                     avatarUri = avatarModel,
                     displayName = post.authorName,
-                    frameId = authorProfile?.equippedFrameId,
+                    activeLiveRoom = authorLiveRoom,
+                    targetUid = post.authorUid,
                     size = 44.dp,
-                    userLevel = authorProfile?.userLevel ?: 1,
-                    vipTier = authorProfile?.vipTier ?: 0
+                    frameId = authorProfile?.equippedFrameId,
+                    customFrameUrl = authorProfile?.equippedFrameUrl,
+                    onAvatarClick = {
+                        if (post.authorUid != currentUid) onMessageAuthor()
+                    },
+                    onJoinLiveRoom = onJoinLiveRoom
                 )
                 Column(
                     modifier = Modifier.weight(1f),

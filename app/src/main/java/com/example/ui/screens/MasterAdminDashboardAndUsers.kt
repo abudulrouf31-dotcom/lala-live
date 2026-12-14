@@ -813,9 +813,12 @@ internal fun MasterAdminCoinSellersSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val resolvedSellerName = seller.displayName.trim()
+                            .ifBlank { allUsers.firstOrNull { it.userId == seller.sellerUid }?.displayName?.trim().orEmpty() }
+                            .ifBlank { "Official Coin Seller" }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${seller.countryFlag.ifBlank { "🌍" }} ${seller.displayName} (ID ${seller.lalaId})",
+                                text = "${seller.countryFlag.ifBlank { "🌍" }} $resolvedSellerName (ID ${seller.lalaId})",
                                 color = Color.White,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold

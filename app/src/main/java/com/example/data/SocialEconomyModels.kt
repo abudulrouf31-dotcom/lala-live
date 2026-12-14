@@ -73,6 +73,8 @@ data class PublicProfile(
     val agencyUid: String? = null,
     val agencyName: String? = null,
     val agencyCode: String? = null,
+    val currentLiveRoomId: String? = null,
+    val currentLiveRoomType: String? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun hasActiveBlueTick(): Boolean =

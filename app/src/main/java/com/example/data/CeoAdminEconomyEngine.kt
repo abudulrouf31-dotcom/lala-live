@@ -25,8 +25,40 @@ object CeoAdminEconomyEngine {
         val matchedBy: String
     )
 
+    private val INVISIBLE_FORMAT_CHARS = Regex("[\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u206F\\uFEFF]")
+
+    /** Converts Arabic-Indic (٠-٩) and Extended Arabic-Indic/Urdu/Persian (۰-۹) digits to ASCII 0-9. */
+    fun toAsciiDigits(input: String): String {
+        if (input.isEmpty()) return ""
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            when (ch) {
+                in '\u0660'..'\u0669' -> sb.append(('0'.code + (ch.code - 0x0660)).toChar())
+                in '\u06F0'..'\u06F9' -> sb.append(('0'.code + (ch.code - 0x06F0)).toChar())
+                in '\uFF10'..'\uFF19' -> sb.append(('0'.code + (ch.code - 0xFF10)).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Strips invisible BiDi/zero-width chars and normalizes Unicode digits to ASCII. */
+    fun cleanSearchText(raw: String): String =
+        toAsciiDigits(raw)
+            .replace(INVISIBLE_FORMAT_CHARS, "")
+            .replace('\u00A0', ' ')
+            .trim()
+
+    fun normalizeLalaIdValue(rawId: String?): String =
+        cleanSearchText(rawId.orEmpty())
+            .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
+            .removePrefix("#")
+            .replace(Regex("\\s+"), "")
+            .trim()
+            .lowercase(Locale.US)
+
     fun normalizeQuery(rawQuery: String): NormalizedQuery {
-        val trimmed = rawQuery.trim()
+        val trimmed = cleanSearchText(rawQuery)
         if (trimmed.isEmpty()) return NormalizedQuery("", "", "", "")
         val lower = trimmed.lowercase(Locale.US)
         val stripped = trimmed
@@ -34,8 +66,13 @@ object CeoAdminEconomyEngine {
             .removePrefix("#")
             .trim()
             .lowercase(Locale.US)
-        val digits = stripped.filter { it.isDigit() }
-        return NormalizedQuery(trimmed, lower, stripped, digits)
+        val digits = stripped.filter { it in '0'..'9' }
+        val compactStripped = if (digits.length >= 4 && stripped.all { it in '0'..'9' || it == ' ' || it == '-' || it == '_' }) {
+            digits
+        } else {
+            stripped
+        }
+        return NormalizedQuery(trimmed, lower, compactStripped, digits)
     }
 
     fun matchUser(
@@ -47,24 +84,28 @@ object CeoAdminEconomyEngine {
         agencyNameOverride: String? = null
     ): SearchMatch {
         val q = normalizeQuery(rawQuery)
-        if (q.lower.isEmpty()) return SearchMatch(false, 0, "")
+        if (q.lower.isEmpty() && q.digitsOnly.isEmpty()) return SearchMatch(false, 0, "")
 
-        val uid = user.userId.ifBlank { user.id }.trim().lowercase(Locale.US)
-        val lalaId = user.lalaId.trim().lowercase(Locale.US)
-        val username = user.username.orEmpty().trim().lowercase(Locale.US)
-        val displayName = user.displayName.trim().lowercase(Locale.US)
-        val email = user.email.orEmpty().trim().lowercase(Locale.US)
-        val phone = user.phoneNumber.orEmpty().trim().lowercase(Locale.US)
-        val phoneDigits = phone.filter { it.isDigit() }
-        val seller = (sellerCode ?: user.coinSellerCode).orEmpty().trim().lowercase(Locale.US)
-        val agCode = (agencyIdCode ?: user.agencyIdCode ?: user.agencyCode).orEmpty().trim().lowercase(Locale.US)
-        val agInvite = agencyInviteCode.orEmpty().trim().lowercase(Locale.US)
-        val agName = (agencyNameOverride ?: user.agencyName).orEmpty().trim().lowercase(Locale.US)
+        val uid = cleanSearchText(user.userId.ifBlank { user.id }).lowercase(Locale.US)
+        val lalaId = normalizeLalaIdValue(user.lalaId)
+        val lalaIdDigits = lalaId.filter { it in '0'..'9' }
+        val username = cleanSearchText(user.username.orEmpty()).lowercase(Locale.US)
+        val displayName = cleanSearchText(user.displayName).lowercase(Locale.US)
+        val email = cleanSearchText(user.email.orEmpty()).lowercase(Locale.US)
+        val phone = cleanSearchText(user.phoneNumber.orEmpty()).lowercase(Locale.US)
+        val phoneDigits = phone.filter { it in '0'..'9' }
+        val seller = cleanSearchText((sellerCode ?: user.coinSellerCode).orEmpty()).lowercase(Locale.US)
+        val agCode = cleanSearchText((agencyIdCode ?: user.agencyIdCode ?: user.agencyCode).orEmpty()).lowercase(Locale.US)
+        val agInvite = cleanSearchText(agencyInviteCode.orEmpty()).lowercase(Locale.US)
+        val agName = cleanSearchText((agencyNameOverride ?: user.agencyName).orEmpty()).lowercase(Locale.US)
         val cleanHandle = q.lower.removePrefix("@")
 
         return when {
             uid.isNotEmpty() && (uid == q.lower || uid == q.strippedId) -> SearchMatch(true, 100, "User UID")
-            lalaId.isNotEmpty() && (lalaId == q.strippedId || (q.digitsOnly.isNotEmpty() && lalaId == q.digitsOnly)) ->
+            lalaId.isNotEmpty() && (
+                lalaId == q.strippedId ||
+                    (q.digitsOnly.isNotEmpty() && (lalaId == q.digitsOnly || lalaIdDigits == q.digitsOnly))
+                ) ->
                 SearchMatch(true, 98, "Lala ID")
             seller.isNotEmpty() && (seller == q.lower || seller == q.strippedId) ->
                 SearchMatch(true, 96, "Coin Seller ID")
@@ -77,8 +118,10 @@ object CeoAdminEconomyEngine {
                 SearchMatch(true, 90, "Phone")
             email.isNotEmpty() && email == q.lower ->
                 SearchMatch(true, 88, "Email")
-            lalaId.isNotEmpty() && q.digitsOnly.length >= 2 && lalaId.contains(q.digitsOnly) ->
+            lalaId.isNotEmpty() && q.digitsOnly.length >= 2 && (lalaId.contains(q.digitsOnly) || lalaIdDigits.contains(q.digitsOnly)) ->
                 SearchMatch(true, 80, "Lala ID (partial)")
+            lalaId.isNotEmpty() && q.strippedId.length >= 2 && lalaId.contains(q.strippedId) ->
+                SearchMatch(true, 79, "Lala ID (partial)")
             seller.isNotEmpty() && seller.contains(q.lower) ->
                 SearchMatch(true, 78, "Coin Seller ID")
             agCode.isNotEmpty() && agCode.contains(q.lower) ->

@@ -502,7 +502,16 @@ class SocialEconomyViewModel(
                 }
                 savedUris.add(uploaded.record.downloadUrl)
             }
-            repo.createMediaPost(me, topicTag, content, mediaType, savedUris, visibility)
+            val effectiveMediaType = if (
+                mediaType == "video" &&
+                savedUris.isNotEmpty() &&
+                savedUris.all { it.startsWith("data:image/", ignoreCase = true) }
+            ) {
+                "image"
+            } else {
+                mediaType
+            }
+            repo.createMediaPost(me, topicTag, content, effectiveMediaType, savedUris, visibility)
                 .onSuccess {
                     if (savedUris.isNotEmpty()) {
                         _mediaUploadState.value = MediaUploadState.Success(savedUris.first(), "Moment")

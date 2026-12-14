@@ -25,6 +25,7 @@ data class ConnectivityUiState(
     val wasDisconnected: Boolean = false,
     val disconnectedAtMillis: Long? = null,
     val lastReconnectedAtMillis: Long? = null,
+    val lastTransportSwitchAtMillis: Long? = null,
     val reconnectingLiveSession: Boolean = false
 )
 
@@ -39,7 +40,9 @@ data class ConnectivityUiState(
 class SmartConnectivityMonitor(
     context: Context,
     private val onConnectionRestored: () -> Unit = {},
-    private val onConnectionLost: () -> Unit = {}
+    private val onConnectionLost: () -> Unit = {},
+    private val onTransportChanged: (from: NetworkTransportType, to: NetworkTransportType) -> Unit = { _, _ -> },
+    private val onBriefBlipRecovered: () -> Unit = {}
 ) {
     companion object {
         private const val TAG = "SmartConnectivity"
@@ -121,14 +124,21 @@ class SmartConnectivityMonitor(
     private fun handleStateChange(snapshot: ConnectivityUiState) {
         val prev = _state.value
         val now = System.currentTimeMillis()
+        val wasTrulyOffline = !prev.isConnected &&
+            prev.disconnectedAtMillis != null &&
+            (now - prev.disconnectedAtMillis) >= 2_500L
         val transitionedOfflineToOnline = !prev.isConnected && snapshot.isConnected
         val transitionedOnlineToOffline = prev.isConnected && !snapshot.isConnected
+        val transportSwitched = prev.isConnected && snapshot.isConnected &&
+            prev.transport != snapshot.transport &&
+            prev.transport != NetworkTransportType.NONE &&
+            snapshot.transport != NetworkTransportType.NONE
 
         _state.value = prev.copy(
             isConnected = snapshot.isConnected,
             transport = snapshot.transport,
             wasDisconnected = when {
-                transitionedOfflineToOnline -> true
+                transitionedOfflineToOnline && wasTrulyOffline -> true
                 !snapshot.isConnected -> false
                 else -> prev.wasDisconnected
             },
@@ -138,13 +148,21 @@ class SmartConnectivityMonitor(
                 else -> prev.disconnectedAtMillis
             },
             lastReconnectedAtMillis = if (transitionedOfflineToOnline) now else prev.lastReconnectedAtMillis,
+            lastTransportSwitchAtMillis = if (transportSwitched) now else prev.lastTransportSwitchAtMillis,
             reconnectingLiveSession = if (!snapshot.isConnected) false else prev.reconnectingLiveSession
         )
 
         if (transitionedOnlineToOffline) {
             onConnectionLost()
         } else if (transitionedOfflineToOnline) {
-            onConnectionRestored()
+            if (wasTrulyOffline) {
+                onConnectionRestored()
+            } else {
+                // Brief <2.5s drop: silently verify/recover active live streams without flashing global banner
+                onBriefBlipRecovered()
+            }
+        } else if (transportSwitched) {
+            onTransportChanged(prev.transport, snapshot.transport)
         }
     }
 
@@ -169,12 +187,16 @@ class SmartConnectivityMonitor(
 
     private fun hasUsableInternet(caps: NetworkCapabilities): Boolean {
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        val isValidated = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val notSuspended = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)
         } else {
             true
         }
-        return hasInternet && isValidated
+        val hasKnownTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        return hasInternet && notSuspended && hasKnownTransport
     }
 
     private fun resolveTransport(caps: NetworkCapabilities): NetworkTransportType = when {

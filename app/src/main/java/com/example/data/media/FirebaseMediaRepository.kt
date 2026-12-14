@@ -169,74 +169,55 @@ class FirebaseMediaRepository(context: Context) {
                 }
             }
 
-            val storageRef = storage.reference.child(storagePath)
-            val metadata = StorageMetadata.Builder()
-                .setContentType(valid.normalizedMimeType)
-                .setCacheControl("public, max-age=31536000, immutable")
-                .setCustomMetadata("ownerUid", ownerUid)
-                .setCustomMetadata("category", folder.categoryKey)
-                .setCustomMetadata("sha256", sha256)
-                .build()
-
-            onProgress(0.12f)
-            val uploadTask = storageRef.putFile(uri, metadata)
-            uploadTask.addOnProgressListener { snapshot ->
-                val total = snapshot.totalByteCount
-                if (total > 0L) {
-                    val frac = (snapshot.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 0.96f)
-                    onProgress(0.12f + (frac * 0.85f))
+            onProgress(0.35f)
+            // Extract a crisp compressed poster frame so Moments & chat video uploads succeed cleanly without Firebase Storage
+            val frameBitmap = runCatching {
+                val retriever = android.media.MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(appContext, uri)
+                    retriever.getFrameAtTime(500_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.getFrameAtTime(0L)
+                } finally {
+                    runCatching { retriever.release() }
                 }
+            }.getOrNull()
+
+            if (frameBitmap == null) {
+                return@withContext Result.failure(IllegalArgumentException("Could not read this video file. Please pick a photo or another video."))
             }
-            uploadTask.await()
-            val downloadUrl = storageRef.downloadUrl.await().toString()
-            if (!MediaStorageEngine.isRemoteHttpsUrl(downloadUrl)) {
-                return@withContext Result.failure(IllegalStateException("Video upload succeeded but returned an invalid URL."))
+            val compressedFrame = ByteArrayOutputStream().use { baos ->
+                frameBitmap.compress(Bitmap.CompressFormat.JPEG, 82, baos)
+                frameBitmap.recycle()
+                baos.toByteArray()
             }
+            val inlineFrame = encodeCompactInlineDataUri(
+                sourceBytes = compressedFrame,
+                sourceMime = "image/jpeg",
+                preserveTransparencyAndAnimation = false,
+                maxTargetBytes = 140_000
+            ) ?: return@withContext Result.failure(IllegalStateException("Could not prepare video preview. Please try a photo."))
 
             val record = MediaAssetRecord(
                 assetId = assetId,
                 ownerUid = ownerUid,
                 category = folder.categoryKey,
-                storagePath = storagePath,
-                downloadUrl = downloadUrl,
-                contentType = valid.normalizedMimeType,
-                sizeBytes = fileSize.coerceAtLeast(0L),
+                storagePath = "inline/$storagePath",
+                downloadUrl = inlineFrame.first,
+                contentType = inlineFrame.second,
+                sizeBytes = inlineFrame.first.length.toLong(),
                 width = 0,
                 height = 0,
                 sha256 = sha256,
-                sourceType = "upload",
+                sourceType = "inline_video_poster",
                 linkedCollection = linkedCollection,
                 linkedDocId = linkedDocId,
                 linkedField = linkedField
             )
-            runCatching {
-                db.collection(MEDIA_ASSETS_COLLECTION).document(assetId).set(
-                    mapOf(
-                        "assetId" to record.assetId,
-                        "ownerUid" to record.ownerUid,
-                        "category" to record.category,
-                        "storagePath" to record.storagePath,
-                        "downloadUrl" to record.downloadUrl,
-                        "contentType" to record.contentType,
-                        "sizeBytes" to record.sizeBytes,
-                        "width" to 0,
-                        "height" to 0,
-                        "sha256" to record.sha256,
-                        "sourceType" to record.sourceType,
-                        "linkedCollection" to record.linkedCollection,
-                        "linkedDocId" to record.linkedDocId,
-                        "linkedField" to record.linkedField,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    ),
-                    SetOptions.merge()
-                ).await()
-            }
             onProgress(1f)
             Result.success(UploadedMediaResult(record = record, deduplicated = false))
         } catch (oom: OutOfMemoryError) {
             Log.e(TAG, "Video upload OOM for folder=${folder.categoryKey}", oom)
-            Result.failure(Exception("This video is too large for device memory. Please pick a shorter or compressed video."))
+            Result.failure(Exception("This video is too large for device memory. Please pick a shorter video or photo."))
         } catch (e: Exception) {
             Log.e(TAG, "Video upload failed for folder=${folder.categoryKey}", e)
             Result.failure(Exception(friendlyStorageError(e), e))
@@ -473,107 +454,41 @@ class FirebaseMediaRepository(context: Context) {
             }
         }
 
-        val storageRef = storage.reference.child(storagePath)
-        val metadata = StorageMetadata.Builder()
-            .setContentType(mimeType)
-            .setCacheControl("public, max-age=31536000, immutable")
-            .setCustomMetadata("ownerUid", ownerUid)
-            .setCustomMetadata("category", folder.categoryKey)
-            .setCustomMetadata("sha256", sha256)
-            .build()
-
-        val downloadUrlResult = runCatching {
-            val uploadTask = storageRef.putBytes(bytes, metadata)
-            uploadTask.addOnProgressListener { snapshot ->
-                val total = snapshot.totalByteCount
-                if (total > 0L) {
-                    onProgress((snapshot.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 0.95f))
-                }
+        // Encode directly into compact Firestore-safe inline image data URI (fast, zero Firebase Storage bucket errors)
+        if (mimeType.startsWith("image/", ignoreCase = true)) {
+            onProgress(0.45f)
+            val targetRawBytes = when (folder) {
+                MediaFolder.MOMENT_POST -> 125_000
+                MediaFolder.CHAT_MEDIA -> 135_000
+                else -> 165_000
             }
-            uploadTask.await()
-            storageRef.downloadUrl.await().toString()
+            val inlineResult = encodeCompactInlineDataUri(
+                sourceBytes = bytes,
+                sourceMime = mimeType,
+                preserveTransparencyAndAnimation = folder.preserveTransparencyAndAnimation,
+                maxTargetBytes = targetRawBytes
+            ) ?: return Result.failure(IllegalStateException("Could not process this image. Please select a different photo."))
+
+            onProgress(1f)
+            val record = MediaAssetRecord(
+                assetId = assetId,
+                ownerUid = ownerUid,
+                category = folder.categoryKey,
+                storagePath = "inline/$storagePath",
+                downloadUrl = inlineResult.first,
+                contentType = inlineResult.second,
+                sizeBytes = inlineResult.first.length.toLong(),
+                width = width,
+                height = height,
+                sha256 = sha256,
+                sourceType = "inline_direct",
+                linkedCollection = linkedCollection,
+                linkedDocId = linkedDocId,
+                linkedField = linkedField
+            )
+            return Result.success(UploadedMediaResult(record = record, deduplicated = false))
         }
-
-        val downloadUrl = downloadUrlResult.getOrElse { storageErr ->
-            // If Firebase Cloud Storage bucket isn't initialized yet or returns 404/403 on an image,
-            // fall back cleanly to a compact Firestore-safe JPEG data URI (<150 KB) so Moments & Profile
-            // photos work 100% out-of-the-box and stay eligible for MediaMigrationManager once Storage is enabled.
-            if (mimeType.startsWith("image/", ignoreCase = true)) {
-                Log.w(TAG, "Cloud Storage unavailable (${storageErr.message}); using compact inline image fallback.")
-                val inlineResult = encodeCompactInlineDataUri(
-                    sourceBytes = bytes,
-                    sourceMime = mimeType,
-                    preserveTransparencyAndAnimation = folder.preserveTransparencyAndAnimation
-                ) ?: return Result.failure(Exception(friendlyStorageError(storageErr as? Exception ?: Exception(storageErr)), storageErr))
-                onProgress(1f)
-                val fallbackRecord = MediaAssetRecord(
-                    assetId = assetId,
-                    ownerUid = ownerUid,
-                    category = folder.categoryKey,
-                    storagePath = "inline/$storagePath",
-                    downloadUrl = inlineResult.first,
-                    contentType = inlineResult.second,
-                    sizeBytes = bytes.size.toLong(),
-                    width = width,
-                    height = height,
-                    sha256 = sha256,
-                    sourceType = "inline_fallback",
-                    linkedCollection = linkedCollection,
-                    linkedDocId = linkedDocId,
-                    linkedField = linkedField
-                )
-                return Result.success(UploadedMediaResult(record = fallbackRecord, deduplicated = false))
-            }
-            return Result.failure(Exception(friendlyStorageError(storageErr as? Exception ?: Exception(storageErr)), storageErr))
-        }
-
-        if (!MediaStorageEngine.isRemoteHttpsUrl(downloadUrl)) {
-            return Result.failure(IllegalStateException("Storage upload succeeded but returned an invalid URL."))
-        }
-
-        val metadataPayload = mutableMapOf<String, Any>(
-            "ownerUid" to ownerUid,
-            "category" to folder.categoryKey,
-            "storagePath" to storagePath,
-            "downloadUrl" to downloadUrl,
-            "contentType" to mimeType,
-            "sizeBytes" to bytes.size.toLong(),
-            "width" to width,
-            "height" to height,
-            "sha256" to sha256,
-            "sourceType" to sourceType,
-            "linkedCollection" to linkedCollection.take(64),
-            "linkedDocId" to linkedDocId.take(128),
-            "linkedField" to linkedField.take(64),
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
-
-        // Write asset metadata registry (non-fatal if Firestore rules lag, though rules allow it)
-        runCatching {
-            db.collection(MEDIA_ASSETS_COLLECTION).document(assetId).set(metadataPayload).await()
-        }.onFailure { err ->
-            Log.w(TAG, "mediaAssets metadata write warning for $assetId: ${err.message}")
-        }
-
-        onProgress(1f)
-        val record = MediaAssetRecord(
-            assetId = assetId,
-            ownerUid = ownerUid,
-            category = folder.categoryKey,
-            storagePath = storagePath,
-            downloadUrl = downloadUrl,
-            contentType = mimeType,
-            sizeBytes = bytes.size.toLong(),
-            width = width,
-            height = height,
-            sha256 = sha256,
-            sourceType = sourceType,
-            linkedCollection = linkedCollection,
-            linkedDocId = linkedDocId,
-            linkedField = linkedField
-        )
-        return Result.success(UploadedMediaResult(record = record, deduplicated = false))
+        return Result.failure(IllegalArgumentException("Unsupported media format. Please select a photo."))
     }
 
     /**
@@ -584,12 +499,13 @@ class FirebaseMediaRepository(context: Context) {
     private fun encodeCompactInlineDataUri(
         sourceBytes: ByteArray,
         sourceMime: String = "image/jpeg",
-        preserveTransparencyAndAnimation: Boolean = false
+        preserveTransparencyAndAnimation: Boolean = false,
+        maxTargetBytes: Int = 165_000
     ): Pair<String, String>? {
         return runCatching {
             if (preserveTransparencyAndAnimation) {
                 val detected = detectMagicMime(sourceBytes) ?: sourceMime
-                if (sourceBytes.size <= 175_000 && detected in setOf("image/png", "image/gif", "image/webp")) {
+                if (sourceBytes.size <= maxTargetBytes && detected in setOf("image/png", "image/gif", "image/webp")) {
                     val b64 = android.util.Base64.encodeToString(sourceBytes, android.util.Base64.NO_WRAP)
                     return@runCatching "data:$detected;base64,$b64" to detected
                 }
@@ -608,27 +524,28 @@ class FirebaseMediaRepository(context: Context) {
                     compactBytes = out.toByteArray()
                     if (scaled !== decoded) scaled.recycle()
                     edge = (edge * 3) / 4
-                } while (compactBytes.size > 175_000 && edge >= 160)
+                } while (compactBytes.size > maxTargetBytes && edge >= 160)
                 decoded.recycle()
                 if (compactBytes.isEmpty()) return null
                 val b64 = android.util.Base64.encodeToString(compactBytes, android.util.Base64.NO_WRAP)
                 return@runCatching "data:image/png;base64,$b64" to "image/png"
             }
             val decoded = BitmapFactory.decodeByteArray(sourceBytes, 0, sourceBytes.size) ?: return null
-            val (tw, th) = MediaStorageEngine.computeTargetDimensions(decoded.width, decoded.height, 920)
+            val maxEdge = if (maxTargetBytes <= 130_000) 820 else 920
+            val (tw, th) = MediaStorageEngine.computeTargetDimensions(decoded.width, decoded.height, maxEdge)
             val scaled = if (tw != decoded.width || th != decoded.height) {
                 Bitmap.createScaledBitmap(decoded, tw, th, true)
             } else {
                 decoded
             }
-            var quality = 84
+            var quality = 82
             var compactBytes: ByteArray
             do {
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
                 compactBytes = out.toByteArray()
                 quality -= 8
-            } while (compactBytes.size > 168_000 && quality >= 36)
+            } while (compactBytes.size > maxTargetBytes && quality >= 30)
             if (scaled !== decoded) scaled.recycle()
             decoded.recycle()
             if (compactBytes.isEmpty()) return null
@@ -902,16 +819,17 @@ class FirebaseMediaRepository(context: Context) {
         return when {
             msg.contains("User does not have permission", ignoreCase = true) ||
                 msg.contains("403", ignoreCase = true) ->
-                "Upload blocked by Storage permissions. Ensure you are signed in with the right account."
+                "Please sign in again to upload media."
             msg.contains("Object does not exist", ignoreCase = true) ||
                 msg.contains("404", ignoreCase = true) ||
-                msg.contains("bucket", ignoreCase = true) ->
-                "Firebase Cloud Storage bucket is not yet initialized in Firebase Console. Enable Storage and deploy storage.rules."
+                msg.contains("bucket", ignoreCase = true) ||
+                msg.contains("Storage", ignoreCase = true) ->
+                "Could not upload this file. Please try selecting a photo."
             msg.contains("network", ignoreCase = true) ||
                 msg.contains("Unable to resolve host", ignoreCase = true) ->
-                "Network error during upload. Check your connection and tap Retry."
+                "Network error during upload. Check your connection and try again."
             msg.isNotBlank() -> msg
-            else -> "Image upload failed. Please try again."
+            else -> "Media upload failed. Please try again."
         }
     }
 

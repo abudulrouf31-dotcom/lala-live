@@ -30,7 +30,9 @@ import com.example.live.music.LiveMusicTrack
 import com.example.live.music.LiveMusicUiState
 import com.example.live.network.ConnectivityUiState
 import com.example.live.network.LiveReconnectCoordinator
+import com.example.live.network.NetworkTransportType
 import com.example.live.network.SmartConnectivityMonitor
+import com.example.live.network.ZegoRecoveryPhase
 import com.example.live.zego.ZegoBeautySettings
 import com.example.live.zego.ZegoConnectionState
 import com.example.live.zego.ZegoExpressManager
@@ -89,7 +91,9 @@ class MainViewModel(
     private val connectivityMonitor = SmartConnectivityMonitor(
         context = application,
         onConnectionRestored = { onInternetRestored() },
-        onConnectionLost = { onInternetLost() }
+        onConnectionLost = { onInternetLost() },
+        onTransportChanged = { from, to -> onNetworkTransportChanged(from, to) },
+        onBriefBlipRecovered = { onBriefNetworkBlipRecovered() }
     )
 
     val zegoState: StateFlow<ZegoSessionUiState> = zegoManager.state
@@ -243,8 +247,56 @@ class MainViewModel(
     private val _onboardingSaving = MutableStateFlow(false)
     val onboardingSaving: StateFlow<Boolean> = _onboardingSaving.asStateFlow()
 
+    private val _dailyAudioLiveMinutes = MutableStateFlow(0)
+    val dailyAudioLiveMinutes: StateFlow<Int> = _dailyAudioLiveMinutes.asStateFlow()
+
+    private val _dailyVideoLiveMinutes = MutableStateFlow(0)
+    val dailyVideoLiveMinutes: StateFlow<Int> = _dailyVideoLiveMinutes.asStateFlow()
+
     private fun onboardingPrefs() =
         getApplication<Application>().getSharedPreferences("lala_onboarding_prefs", android.content.Context.MODE_PRIVATE)
+
+    private fun dailyLiveTaskPrefs() =
+        getApplication<Application>().getSharedPreferences("lala_daily_live_tasks", android.content.Context.MODE_PRIVATE)
+
+    private fun todayGmt8DayKey(): String {
+        val fmt = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("GMT+8")
+        }
+        return fmt.format(java.util.Date())
+    }
+
+    private fun loadDailyLiveTaskMinutes() {
+        val prefs = dailyLiveTaskPrefs()
+        val keyPrefix = "${uid}_${todayGmt8DayKey()}"
+        val audioSec = prefs.getInt("${keyPrefix}_audio_sec", 0)
+        val videoSec = prefs.getInt("${keyPrefix}_video_sec", 0)
+        _dailyAudioLiveMinutes.value = (audioSec / 60).coerceAtLeast(0)
+        _dailyVideoLiveMinutes.value = (videoSec / 60).coerceAtLeast(0)
+    }
+
+    private fun recordLiveTaskSeconds(room: LiveRoom, deltaSeconds: Int) {
+        if (deltaSeconds <= 0 || room.hostUid != uid) return
+        val prefs = dailyLiveTaskPrefs()
+        val keyPrefix = "${uid}_${todayGmt8DayKey()}"
+        val isVideo = room.roomType.equals("video", ignoreCase = true) || room.videoParty
+        val prefKey = if (isVideo) "${keyPrefix}_video_sec" else "${keyPrefix}_audio_sec"
+        val updatedSec = (prefs.getInt(prefKey, 0) + deltaSeconds).coerceAtMost(24 * 3600)
+        prefs.edit().putInt(prefKey, updatedSec).apply()
+        if (isVideo) {
+            _dailyVideoLiveMinutes.value = updatedSec / 60
+        } else {
+            _dailyAudioLiveMinutes.value = updatedSec / 60
+        }
+    }
+
+    private fun updateLivePresenceAsync(roomId: String?, roomType: String?) {
+        viewModelScope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            runCatching {
+                SocialEconomyRepository(getApplication()).updatePublicLivePresence(roomId, roomType)
+            }
+        }
+    }
 
     fun completeProfileOnboarding(
         displayName: String,
@@ -432,69 +484,10 @@ class MainViewModel(
     }
 
     private fun bootstrapAndObserve() {
-        viewModelScope.launch {
-            _profileLoading.value = true
-            try {
-                // Phase 9: Bounded 10s timeout guarantees Firebase profile bootstrap NEVER spins infinitely on poor networks
-                val ensuredResult = withTimeoutOrNull(10_000L) {
-                    repo.ensureUserProfile(CURRENT_POLICY_VERSION)
-                }
-                ensuredResult
-                    ?.onSuccess { ensuredProfile ->
-                        if (_userProfile.value == null) {
-                            _userProfile.value = ensuredProfile
-                        }
-                        if (repo.newlyCreatedProfileUid == uid &&
-                            !onboardingPrefs().getBoolean("onboarding_done_$uid", false)
-                        ) {
-                            _needsProfileOnboarding.value = true
-                        }
-                        val isRestricted = !isCeo && (
-                            ensuredProfile.accountStatus.equals("banned", ignoreCase = true) ||
-                                ensuredProfile.accountStatus.equals("suspended", ignoreCase = true)
-                            )
-                        if (!isRestricted) {
-                            // Immediately mirror profile to publicProfiles so this user's numeric Lala ID is searchable everywhere in real time
-                            viewModelScope.launch(Dispatchers.IO) {
-                                runCatching {
-                                    SocialEconomyRepository(getApplication()).syncPublicProfile(ensuredProfile)
-                                }.onFailure { Log.w(TAG, "Public profile ID sync notice: ${it.message}") }
-                            }
-                            // Safely end any orphaned live rooms left over from a previous app crash/closure
-                            // without EVER racing against a brand-new live room launch in this session
-                            viewModelScope.launch(Dispatchers.IO) {
-                                val currentRoomId = activeObservedRoom?.id ?: _minimizedLiveSession.value?.room?.id
-                                if (currentRoomId == null && !_isStartingLive.value && activePublishRoomJob?.isActive != true) {
-                                    runCatching { repo.cleanupOtherLiveRoomsForHost(uid, excludeRoomId = null) }
-                                }
-                            }
-                            // Defer non-critical startup housekeeping so Live/Party launch & feed get 100% Firestore bandwidth first
-                            viewModelScope.launch(Dispatchers.IO) {
-                                delay(2_500L)
-                                runCatching {
-                                    schemaInitializer.initializeCoreEconomicSchema(ensuredProfile)
-                                        .onFailure { Log.w(TAG, "Economic schema init notice: ${it.message}") }
-                                }
-                                runCatching { recordCurrentDeviceLogin() }
-                                val hasLegacyInline = ensuredProfile.avatarUri?.startsWith("data:image/", true) == true ||
-                                    ensuredProfile.coverUri?.startsWith("data:image/", true) == true
-                                if (hasLegacyInline) {
-                                    runCatching { mediaMigrationManager.migrateCurrentUserLegacyMedia(uid) }
-                                        .onFailure { Log.w(TAG, "Background media self-migration notice: ${it.message}") }
-                                }
-                            }
-                        }
-                    }
-                    ?.onFailure { Log.w(TAG, "Profile sync notice: ${it.localizedMessage}") }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Profile bootstrap fallback: ${e.localizedMessage}")
-            } finally {
-                _profileLoading.value = false
-            }
-        }
+        loadDailyLiveTaskMinutes()
+        _profileLoading.value = _userProfile.value == null
 
+        // Start real-time Firestore profile listener FIRST so returning users load in < 100ms from cache/stream
         profileJob?.cancel()
         var lastSyncedPublicKey: String? = null
         profileJob = collectSafe("profile", repo.observeUserProfile(uid)) { rawProfile ->
@@ -524,6 +517,7 @@ class MainViewModel(
                 }
             }
             if (profile != null) {
+                _profileLoading.value = false
                 if (prev != null && profile.userLevel > prev) {
                     _levelUpEvent.value = profile.userLevel
                 }
@@ -544,6 +538,59 @@ class MainViewModel(
             }
             _userProfile.value = profile
         }
+
+        // Ensure user document exists & mirror searchable public profile in parallel without stalling UI
+        viewModelScope.launch {
+            try {
+                val ensuredResult = withTimeoutOrNull(6_000L) {
+                    repo.ensureUserProfile(CURRENT_POLICY_VERSION)
+                }
+                ensuredResult
+                    ?.onSuccess { ensuredProfile ->
+                        if (_userProfile.value == null) {
+                            _userProfile.value = ensuredProfile
+                        }
+                        if (repo.newlyCreatedProfileUid == uid &&
+                            !onboardingPrefs().getBoolean("onboarding_done_$uid", false)
+                        ) {
+                            _needsProfileOnboarding.value = true
+                        }
+                        val isRestricted = !isCeo && (
+                            ensuredProfile.accountStatus.equals("banned", ignoreCase = true) ||
+                                ensuredProfile.accountStatus.equals("suspended", ignoreCase = true)
+                            )
+                        if (!isRestricted) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                runCatching {
+                                    SocialEconomyRepository(getApplication()).syncPublicProfile(ensuredProfile)
+                                }.onFailure { Log.w(TAG, "Public profile ID sync notice: ${it.message}") }
+                            }
+                            viewModelScope.launch(Dispatchers.IO) {
+                                val currentRoomId = activeObservedRoom?.id ?: _minimizedLiveSession.value?.room?.id
+                                if (currentRoomId == null && !_isStartingLive.value && activePublishRoomJob?.isActive != true) {
+                                    runCatching { repo.cleanupOtherLiveRoomsForHost(uid, excludeRoomId = null) }
+                                    runCatching { SocialEconomyRepository(getApplication()).updatePublicLivePresence(null, null) }
+                                }
+                            }
+                            viewModelScope.launch(Dispatchers.IO) {
+                                delay(2_500L)
+                                runCatching {
+                                    schemaInitializer.initializeCoreEconomicSchema(ensuredProfile)
+                                        .onFailure { Log.w(TAG, "Economic schema init notice: ${it.message}") }
+                                }
+                                runCatching { recordCurrentDeviceLogin() }
+                            }
+                        }
+                    }
+                    ?.onFailure { Log.w(TAG, "Profile sync notice: ${it.localizedMessage}") }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Profile bootstrap fallback: ${e.localizedMessage}")
+            } finally {
+                _profileLoading.value = false
+            }
+        }
         sessionJobs.forEach { it.cancel() }
         sessionJobs.clear()
         resetLazyStreamFlags()
@@ -561,16 +608,27 @@ class MainViewModel(
         sessionJobs += collectSafe("zegoState", zegoManager.state) { zState ->
             if (zState.isConfigured && zState.activeRoomId != null) {
                 _networkQuality.value = zState.networkQuality
+                val isActivelyRecovering = zState.connectionState == ZegoConnectionState.RECONNECTING ||
+                    zState.recovery.phase.isRecovering
+                connectivityMonitor.setReconnectingLiveSession(isActivelyRecovering)
+
                 val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room
                 if (activeRoom != null && activeRoom.id == zState.activeRoomId) {
-                    val statusHint = when (zState.connectionState) {
-                        ZegoConnectionState.RECONNECTING -> "Reconnecting live session..."
-                        ZegoConnectionState.ERROR -> "Connection interrupted — retrying..."
-                        else -> ""
-                    }
                     if (zState.connectionState == ZegoConnectionState.CONNECTED) {
-                        connectivityMonitor.setReconnectingLiveSession(false)
                         syncZegoWithCurrentSeats()
+                    }
+                    val statusHint = when {
+                        zState.recovery.phase.isRecovering ->
+                            zState.recovery.statusMessage ?: "Reconnecting stream smoothly..."
+                        zState.recovery.phase == ZegoRecoveryPhase.NEEDS_MANUAL_RETRY ->
+                            "Connection paused — tap to resume"
+                        zState.recovery.phase == ZegoRecoveryPhase.RECOVERED ->
+                            "Stream connection restored"
+                        zState.connectionState == ZegoConnectionState.RECONNECTING ->
+                            "Reconnecting live session..."
+                        zState.connectionState == ZegoConnectionState.ERROR ->
+                            "Connection interrupted — retrying..."
+                        else -> ""
                     }
                     if (statusHint.isNotBlank()) {
                         runCatching {
@@ -587,6 +645,8 @@ class MainViewModel(
                         }
                     }
                 }
+            } else {
+                connectivityMonitor.setReconnectingLiveSession(false)
             }
         }
         startPublicRoomsObserver()
@@ -1347,164 +1407,45 @@ class MainViewModel(
         pendingLiveSyncRetry = null
         activePublishRoomJob?.cancel()
 
-        // PUBLISH-BEFORE-LIVE GATE:
-        // 1. Initialize live room on backend in status="initializing" (NOT visible in discovery yet) + mint server Token04
-        // 2. Connect ZEGOCLOUD and AWAIT ZegoPublisherState.PUBLISHING (camera+mic for VIDEO, mic-only for AUDIO)
-        // 3. ONLY after real streaming starts: confirmLiveSessionPublished -> status="live", ONLINE, publish to discovery, notify followers!
+        // Direct authoritative Firestore Live Room creation: launches immediately on first tap without waiting on undeployed Cloud Functions
         activePublishRoomJob = viewModelScope.launch {
             try {
-                // Clean up seats of any prior live rooms before creating a new session
+                // Clean up seats of any prior live rooms in background before creating a new session
                 _myHostRooms.value.filter { it.status.equals("live", ignoreCase = true) }.forEach { oldRoom ->
-                    launch { runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(oldRoom.id) } }
+                    launch(Dispatchers.IO) { runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(oldRoom.id) } }
                 }
 
-                val resolvedCountry = (profile.countryName ?: profile.countryCode).trim().ifBlank { "Global" }.take(32)
                 val resolvedCategory = category.trim().ifBlank { "Chatting" }.take(40)
                 val resolvedLanguage = language.trim().ifBlank { "English" }.take(40)
                 val isVideoPartyFlag = requestedType == "voice_party" && videoParty
 
-                val initResult = liveSessionRepo.startLiveSession(
+                val confirmedLiveRoom = repo.createLiveRoom(
+                    profile = profile,
                     title = resolvedTitle,
-                    country = resolvedCountry,
+                    description = description,
                     category = resolvedCategory,
+                    language = resolvedLanguage,
                     roomType = requestedType,
-                    liveType = canonicalLiveType,
-                    videoParty = isVideoPartyFlag,
                     seatCount = effectiveSeats,
-                    coverUri = resolvedCoverUri.orEmpty(),
                     privateRoom = privateRoom,
-                    roomPasswordHash = roomPassword?.trim()?.take(24).orEmpty()
-                )
-
-                val confirmedLiveRoom: LiveRoom = if (initResult.isSuccess) {
-                    val init = initResult.getOrThrow()
-                    if (init.roomId in endedRoomIds) {
-                        runCatching { liveSessionRepo.endLiveSession(init.roomId, 0, "cancelled_during_init") }
-                        _isStartingLive.value = false
-                        reconnectCoordinator.releaseRoomLaunchLock()
-                        return@launch
-                    }
-
-                    // Step 2: Connect ZEGOCLOUD with server-issued Token04 when configured
-                    val confirmedStreamId = if (init.zegoToken != null || zegoManager.state.value.isConfigured) {
-                        val publishResult = zegoManager.joinRoomAndAwaitPublish(
-                            roomId = init.roomId,
-                            uid = uid,
-                            displayName = hostDisplayName,
-                            isVideoRoom = isVideoBroadcast,
-                            cameraEnabled = isVideoBroadcast,
-                            useFrontCamera = true,
-                            micMuted = false,
-                            prefetchedToken = init.zegoToken
-                        )
-                        if (publishResult.isFailure) {
-                            val pubErr = publishResult.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
-                                ?: "Streaming engine failed to start publishing."
-                            Log.w(TAG, "ZEGOCLOUD publish check failed: $pubErr")
-                            runCatching { zegoManager.leaveRoom() }
-                            runCatching { liveSessionRepo.endLiveSession(init.roomId, 0, "publish_failed") }
-                            _liveStartError.value = pubErr
-                            _isStartingLive.value = false
-                            reconnectCoordinator.releaseRoomLaunchLock()
-                            notify(pubErr)
-                            return@launch
-                        }
-                        publishResult.getOrNull()?.takeIf { it.isNotBlank() } ?: init.streamId
-                    } else {
-                        init.streamId
-                    }
-
-                    // Step 3: Promote session from "initializing" -> "live" atomically on server
-                    val confirmResult = liveSessionRepo.confirmLiveSessionPublished(
-                        roomId = init.roomId,
-                        streamId = confirmedStreamId
-                    )
-                    if (confirmResult.isFailure) {
-                        val confirmErr = confirmResult.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: "Could not publish live session to server."
-                        runCatching { zegoManager.leaveRoom() }
-                        runCatching { liveSessionRepo.endLiveSession(init.roomId, 0, "confirm_failed") }
-                        _liveStartError.value = confirmErr
-                        _isStartingLive.value = false
-                        reconnectCoordinator.releaseRoomLaunchLock()
-                        notify(confirmErr)
-                        return@launch
-                    }
-
-                    val liveNowMs = System.currentTimeMillis()
-                    LiveRoom(
-                        id = init.roomId,
-                        hostUid = uid,
-                        hostName = hostDisplayName,
-                        hostLalaId = cleanLalaId,
-                        hostCountry = resolvedCountry,
-                        title = resolvedTitle,
-                        description = description,
-                        category = resolvedCategory,
-                        language = resolvedLanguage,
-                        roomType = init.roomType,
-                        liveType = init.liveType,
-                        streamId = confirmedStreamId,
-                        streamPublished = true,
-                        seatCount = effectiveSeats,
-                        privateRoom = privateRoom,
-                        status = "live",
-                        sessionId = LiveRoomLifecycleEngine.generateSessionId(uid),
-                        lastHeartbeatMillis = liveNowMs,
-                        endedAtMillis = 0L,
-                        hostStreamingLevel = profile.streamingLevel.coerceIn(1, 25),
-                        hostFrameId = profile.equippedFrameId?.take(64),
-                        viewerCount = 0,
-                        roomTheme = roomTheme,
-                        roomPassword = roomPassword?.trim()?.take(24)?.takeIf { it.isNotEmpty() },
-                        videoParty = init.videoParty,
-                        coverUri = resolvedCoverUri,
-                        coverMode = if (coverMode == "chill") "chill" else "professional",
-                        allowAudienceGifts = allowAudienceGifts,
-                        invisibleSpectators = invisibleSpectators,
-                        micApprovalRequired = micApprovalRequired,
-                        micRequestScope = micRequestScope,
-                        roomIntro = roomIntro?.trim()?.take(300)?.takeIf { it.isNotEmpty() },
-                        createdAt = com.google.firebase.Timestamp.now(),
-                        updatedAt = com.google.firebase.Timestamp.now()
-                    )
-                } else {
-                    // Fallback when Cloud Function `startLiveSession` is not deployed (e.g. NOT_FOUND / UNIMPLEMENTED / UNAVAILABLE):
-                    // Register the real live room directly in Firestore so Video Live & Party Live always start cleanly
-                    // and appear immediately to every active user, and disappear immediately when the host ends live.
-                    val initErr = initResult.exceptionOrNull()
-                    Log.w(TAG, "Cloud Function startLiveSession unavailable (${initErr?.message}); using direct Firestore live room creation")
-                    val created = repo.createLiveRoom(
-                        profile = profile,
-                        title = resolvedTitle,
-                        description = description,
-                        category = resolvedCategory,
-                        language = resolvedLanguage,
-                        roomType = requestedType,
-                        seatCount = effectiveSeats,
-                        privateRoom = privateRoom,
-                        coverUri = resolvedCoverUri,
-                        coverMode = coverMode,
-                        allowAudienceGifts = allowAudienceGifts,
-                        invisibleSpectators = invisibleSpectators,
-                        micApprovalRequired = micApprovalRequired,
-                        micRequestScope = micRequestScope,
-                        roomIntro = roomIntro,
-                        roomPassword = roomPassword,
-                        videoParty = isVideoPartyFlag,
-                        roomTheme = roomTheme
-                    ).getOrElse { fsErr ->
-                        val errMsg = fsErr.localizedMessage?.takeIf { it.isNotBlank() }
-                            ?: "Unable to start live session. Please check your connection."
-                        _liveStartError.value = errMsg
-                        _isStartingLive.value = false
-                        reconnectCoordinator.releaseRoomLaunchLock()
-                        notify(errMsg)
-                        return@launch
-                    }
-                    // Connect ZEGOCLOUD audio/video streaming in background when configured
-                    runCatching { joinZegoForRoom(created, asHost = true) }
-                    created
+                    coverUri = resolvedCoverUri,
+                    coverMode = coverMode,
+                    allowAudienceGifts = allowAudienceGifts,
+                    invisibleSpectators = invisibleSpectators,
+                    micApprovalRequired = micApprovalRequired,
+                    micRequestScope = micRequestScope,
+                    roomIntro = roomIntro,
+                    roomPassword = roomPassword,
+                    videoParty = isVideoPartyFlag,
+                    roomTheme = roomTheme
+                ).getOrElse { fsErr ->
+                    val errMsg = fsErr.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Unable to start live session. Please check your connection."
+                    _liveStartError.value = errMsg
+                    _isStartingLive.value = false
+                    reconnectCoordinator.releaseRoomLaunchLock()
+                    notify(errMsg)
+                    return@launch
                 }
 
                 val liveNowMs = System.currentTimeMillis()
@@ -1521,7 +1462,12 @@ class MainViewModel(
                 }
                 observeRoomDetails(confirmedLiveRoom.id, initialSeats = initialSeats)
 
-                // Initialize party seats / welcome message subcollections & clean prior host rooms in background
+                // Connect ZEGOCLOUD audio/video streaming in background without blocking room entry
+                runCatching { joinZegoForRoom(confirmedLiveRoom, asHost = true) }
+
+                // Initialize party seats, welcome message, online flag & TikTok-style LIVE presence in background
+                val liveBadgeType = if (confirmedLiveRoom.roomType == "voice_party") "voice_party" else "video"
+                updateLivePresenceAsync(confirmedLiveRoom.id, liveBadgeType)
                 launch(Dispatchers.IO) {
                     runCatching { repo.initializeLiveRoomSubcollections(confirmedLiveRoom, profile) }
                     runCatching { SocialEconomyRepository(getApplication()).updateProfileMediaAndPrivacy(online = true) }
@@ -1731,26 +1677,17 @@ class MainViewModel(
             ?: ZegoStreamNaming.streamIdFor(targetZegoRoomId, room.hostUid, isHost = true)
 
         if (!asHost) {
-            // Audience join: fetch server-validated viewer presence + read-only Token04 (canPublish=false)
-            viewModelScope.launch {
-                val joinRes = liveSessionRepo.joinLiveSession(room.id).getOrNull()
-                if (activeObservedRoom?.id != room.id && _activeRoomSnapshot.value?.id != room.id) {
-                    return@launch
-                }
-                val resolvedHostSid = joinRes?.streamId?.takeIf { it.isNotBlank() } ?: expectedHostStreamId
-                zegoManager.joinRoom(
-                    roomId = targetZegoRoomId,
-                    uid = uid,
-                    displayName = displayName,
-                    role = ZegoStreamRole.AUDIENCE,
-                    isVideoRoom = isVideoRoom,
-                    cameraEnabled = false,
-                    useFrontCamera = true,
-                    micMuted = true,
-                    prefetchedToken = joinRes?.zegoToken,
-                    expectedHostStreamId = resolvedHostSid
-                )
-            }
+            zegoManager.joinRoom(
+                roomId = targetZegoRoomId,
+                uid = uid,
+                displayName = displayName,
+                role = ZegoStreamRole.AUDIENCE,
+                isVideoRoom = isVideoRoom,
+                cameraEnabled = false,
+                useFrontCamera = true,
+                micMuted = true,
+                expectedHostStreamId = expectedHostStreamId
+            )
             return
         }
 
@@ -1871,7 +1808,6 @@ class MainViewModel(
     fun clearConnectivityRestoredNotice() = connectivityMonitor.clearRestoredNotice()
 
     fun retryConnectionNow() {
-        zegoManager.restartMediaCaptureAfterPermission()
         val online = connectivityMonitor.refreshNow()
         if (online) {
             recoverActiveLiveSessionOnReconnect(userInitiated = true)
@@ -1882,7 +1818,8 @@ class MainViewModel(
 
     /**
      * Called from MainActivity.onStart() when returning from app switch, lock screen, or PiP.
-     * Restores camera preview & refreshes heartbeats cleanly without restarting the room.
+     * Restores camera preview & refreshes heartbeats cleanly without fighting ZEGOCLOUD's
+     * built-in fast reconnect or restarting the room.
      */
     fun onAppResumedToForeground() {
         val online = connectivityMonitor.refreshNow()
@@ -1907,11 +1844,10 @@ class MainViewModel(
                 }
             }
             val zState = zegoManager.state.value
-            if (zState.isConfigured && zState.activeRoomId == activeRoom.id &&
-                (zState.connectionState == ZegoConnectionState.ERROR ||
-                    zState.connectionState == ZegoConnectionState.DISCONNECTED ||
-                    zState.connectionState == ZegoConnectionState.RECONNECTING)
-            ) {
+            val needsSessionRecovery = zState.connectionState == ZegoConnectionState.ERROR ||
+                zState.connectionState == ZegoConnectionState.DISCONNECTED ||
+                zState.recovery.phase == ZegoRecoveryPhase.NEEDS_MANUAL_RETRY
+            if (zState.isConfigured && zState.activeRoomId == activeRoom.id && needsSessionRecovery) {
                 recoverActiveLiveSessionOnReconnect(userInitiated = false)
             }
         }
@@ -1947,6 +1883,44 @@ class MainViewModel(
         recoverActiveLiveSessionOnReconnect(userInitiated = false)
     }
 
+    private fun onNetworkTransportChanged(from: NetworkTransportType, to: NetworkTransportType) {
+        val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room ?: return
+        viewModelScope.launch {
+            repo.refreshFirestoreNetworkConnection()
+            if (activeRoom.hostUid == uid && activeRoom.id !in endedRoomIds) {
+                val elapsed = if (activeHostSessionStartMillis > 0L) {
+                    ((System.currentTimeMillis() - activeHostSessionStartMillis) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    activeRoom.durationSeconds
+                }
+                repo.sendLiveRoomHeartbeat(activeRoom.id, elapsed)
+            }
+            _activeSeatLock.value?.takeIf { it.roomId == activeRoom.id }?.let { lock ->
+                seatLockRepo.sendSeatHeartbeat(lock.roomId, lock.seatId, backgrounded = _minimizedLiveSession.value != null)
+            }
+        }
+        if (zegoManager.config.isConfigured) {
+            zegoManager.onNetworkTransportSwitched(from, to)
+        }
+    }
+
+    private fun onBriefNetworkBlipRecovered() {
+        val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room ?: return
+        viewModelScope.launch {
+            if (activeRoom.hostUid == uid && activeRoom.id !in endedRoomIds) {
+                val elapsed = if (activeHostSessionStartMillis > 0L) {
+                    ((System.currentTimeMillis() - activeHostSessionStartMillis) / 1000L).toInt().coerceAtLeast(1)
+                } else {
+                    activeRoom.durationSeconds
+                }
+                repo.sendLiveRoomHeartbeat(activeRoom.id, elapsed)
+            }
+        }
+        if (zegoManager.config.isConfigured) {
+            zegoManager.onBriefNetworkBlipRecovered()
+        }
+    }
+
     private fun recoverActiveLiveSessionOnReconnect(userInitiated: Boolean) {
         val activeRoom = activeObservedRoom ?: _minimizedLiveSession.value?.room ?: return
         connectivityMonitor.setReconnectingLiveSession(true)
@@ -1965,7 +1939,10 @@ class MainViewModel(
                 seatLockRepo.sendSeatHeartbeat(lock.roomId, lock.seatId, backgrounded = _minimizedLiveSession.value != null)
             }
             if (zegoManager.config.isConfigured) {
-                zegoManager.reconnectCurrentSession(resetRetryBudget = true)
+                zegoManager.reconnectCurrentSession(
+                    resetRetryBudget = true,
+                    forceOverride = userInitiated
+                )
             } else {
                 connectivityMonitor.setReconnectingLiveSession(false)
             }
@@ -1979,8 +1956,14 @@ class MainViewModel(
                 micMuted = zegoManager.state.value.micMuted,
                 statusText = if (userInitiated) "Restoring live session..." else "Reconnecting live session..."
             )
-            delay(4_500L)
-            connectivityMonitor.setReconnectingLiveSession(false)
+            // Safety fallback: clear spinner if Zego stays healthy/idle without emitting a new state
+            delay(10_000L)
+            val latest = zegoManager.state.value
+            if (latest.connectionState == ZegoConnectionState.CONNECTED ||
+                latest.recovery.phase == ZegoRecoveryPhase.NEEDS_MANUAL_RETRY
+            ) {
+                connectivityMonitor.setReconnectingLiveSession(false)
+            }
         }
     }
 
@@ -2015,6 +1998,7 @@ class MainViewModel(
         activeHostPeakViewers = room.viewerCount.coerceAtLeast(1)
         hostHeartbeatJob = viewModelScope.launch {
             var tickCount = 0
+            var lastTickElapsed = 0
             while (isActive) {
                 delay(LiveRoomLifecycleEngine.ACTIVE_HEARTBEAT_LOOP_SECONDS * 1000L)
                 if (room.id in endedRoomIds) break
@@ -2024,32 +2008,26 @@ class MainViewModel(
                 }
                 tickCount++
                 val elapsed = ((System.currentTimeMillis() - activeHostSessionStartMillis) / 1000L).toInt().coerceAtLeast(1)
+                val deltaSec = (elapsed - lastTickElapsed).coerceIn(0, 60)
+                lastTickElapsed = elapsed
+                recordLiveTaskSeconds(liveSnap ?: room, deltaSec)
+
                 val activeSeatedGuests = _activeRoomSeats.value.count { !it.occupantUid.isNullOrBlank() && it.occupantUid != room.hostUid }
                 val exactActiveViewers = maxOf(_activeRoomViewers.value.size, activeSeatedGuests)
                 if (exactActiveViewers > activeHostPeakViewers) {
                     activeHostPeakViewers = exactActiveViewers
                 }
-                val isPublishingNow = zegoManager.state.value.isPublishing
-                val serverHb = liveSessionRepo.sendHeartbeat(
+                val hbResult = repo.sendLiveRoomHeartbeat(
                     roomId = room.id,
                     durationSeconds = elapsed,
-                    streamPublished = isPublishingNow
+                    viewerCount = exactActiveViewers
                 )
-                if (serverHb.isSuccess) {
+                if (hbResult.isSuccess) {
                     activeHostVerifiedHeartbeats++
-                } else {
-                    val hbResult = repo.sendLiveRoomHeartbeat(
-                        roomId = room.id,
-                        durationSeconds = elapsed,
-                        viewerCount = exactActiveViewers
-                    )
-                    if (hbResult.isSuccess) {
-                        activeHostVerifiedHeartbeats++
-                    } else if (room.id !in endedRoomIds) {
-                        delay(3_000L)
-                        repo.sendLiveRoomHeartbeat(room.id, elapsed + 3, viewerCount = exactActiveViewers)
-                            .onSuccess { activeHostVerifiedHeartbeats++ }
-                    }
+                } else if (room.id !in endedRoomIds) {
+                    delay(2_500L)
+                    repo.sendLiveRoomHeartbeat(room.id, elapsed + 2, viewerCount = exactActiveViewers)
+                        .onSuccess { activeHostVerifiedHeartbeats++ }
                 }
                 if (tickCount % 3 == 0) {
                     launch(Dispatchers.IO) {
@@ -2089,6 +2067,7 @@ class MainViewModel(
                 } else it
             }
             val hostProfile = _userProfile.value
+            updateLivePresenceAsync(null, null)
             viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
                 runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(prevId) }
                 if (hostProfile != null) {
@@ -2103,6 +2082,7 @@ class MainViewModel(
             viewerPresenceJob = null
             val myLock = _activeSeatLock.value
             if (myLock != null && myLock.roomId == prevId) {
+                updateLivePresenceAsync(null, null)
                 viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
                     runCatching { seatLockRepo.releaseSeatAtomic(prevId, myLock.seatId) }
                 }
@@ -2851,12 +2831,15 @@ class MainViewModel(
             else -> null
         }
         if (leftId != null || (seatToReleaseRoomId != null && seatToReleaseId != null)) {
+            if (seatToReleaseRoomId != null && seatToReleaseId != null) {
+                updateLivePresenceAsync(null, null)
+            }
             viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
                 if (seatToReleaseRoomId != null && seatToReleaseId != null) {
                     runCatching { seatLockRepo.releaseSeatAtomic(seatToReleaseRoomId, seatToReleaseId) }
                 }
                 if (leftId != null) {
-                    runCatching { liveSessionRepo.leaveLiveSession(leftId) }
+                    runCatching { repo.adjustRoomViewerCount(leftId, -1) }
                     runCatching { repo.removeRoomViewerPresence(leftId, uid) }
                 }
             }
@@ -3497,7 +3480,10 @@ class MainViewModel(
                     if (!accept) {
                         notify("Declined seat invitation")
                     } else when (op) {
-                        is SeatOpResult.Acquired -> notify("Joined Seat #${op.seatNumber}!")
+                        is SeatOpResult.Acquired -> {
+                            updateLivePresenceAsync(room.id, "party_seat")
+                            notify("Joined Seat #${op.seatNumber}!")
+                        }
                         is SeatOpResult.Rejected -> notify(op.reason)
                         else -> Unit
                     }
@@ -3550,38 +3536,29 @@ class MainViewModel(
         leaveRoomDetails()
         onEnded()
 
-        // 2. Non-cancellable authoritative Firebase closure (runs to completion even after screen navigates away)
+        // 2. Non-cancellable authoritative Firestore closure (runs to completion even after screen navigates away)
+        updateLivePresenceAsync(null, null)
         viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
             if (room.hostUid == uid) {
                 var closeSuccess = false
-                // Primary: atomic server-side Live Off (ends room, ends active PK, clears seats & queue, notifies viewers, sets host offline)
-                val serverEnd = liveSessionRepo.endLiveSession(
-                    roomId = room.id,
-                    durationSeconds = durationSeconds,
-                    reason = "host_ended"
-                )
-                if (serverEnd.isSuccess) {
-                    closeSuccess = true
-                } else {
-                    if (room.pkActive && !activeBattleIdOnEnd.isNullOrBlank()) {
-                        runCatching { pkRepo.endPkBattle(activeBattleIdOnEnd, reason = "host_ended_live") }
+                if (room.pkActive && !activeBattleIdOnEnd.isNullOrBlank()) {
+                    runCatching { pkRepo.endPkBattle(activeBattleIdOnEnd, reason = "host_ended_live") }
+                }
+                if (wasSearchingPk) {
+                    runCatching { pkRepo.cancelPkQueue() }
+                }
+                runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(room.id) }
+                for (attempt in 1..3) {
+                    val res = if (hostProfile != null) {
+                        repo.endLiveRoomWithBroadcast(room.id, hostProfile, durationSeconds)
+                    } else {
+                        repo.updateLiveRoomHostControls(room.id, status = "ended", durationSeconds = durationSeconds)
                     }
-                    if (wasSearchingPk) {
-                        runCatching { pkRepo.cancelPkQueue() }
+                    if (res.isSuccess) {
+                        closeSuccess = true
+                        break
                     }
-                    runCatching { seatLockRepo.cleanupAllRoomSeatsOnClose(room.id) }
-                    for (attempt in 1..3) {
-                        val res = if (hostProfile != null) {
-                            repo.endLiveRoomWithBroadcast(room.id, hostProfile, durationSeconds)
-                        } else {
-                            repo.updateLiveRoomHostControls(room.id, status = "ended", durationSeconds = durationSeconds)
-                        }
-                        if (res.isSuccess) {
-                            closeSuccess = true
-                            break
-                        }
-                        delay(1_000L * attempt)
-                    }
+                    delay(800L * attempt)
                 }
                 if (!closeSuccess) {
                     runCatching {
@@ -3642,6 +3619,10 @@ class MainViewModel(
                         .onSuccess { res ->
                             when (res) {
                                 is SeatOpResult.Acquired -> {
+                                    updateLivePresenceAsync(
+                                        room.id,
+                                        if (room.roomType == "voice_party") "party_seat" else "live_seat"
+                                    )
                                     val switched = if (res.releasedPreviousSeatId != null) " (previous seat released)" else ""
                                     notify("Took Seat #${res.seatNumber}$switched")
                                 }
@@ -3654,6 +3635,7 @@ class MainViewModel(
                 "leave" -> {
                     if (seat.occupantUid == uid && !isHost) {
                         zegoManager.downgradeToAudience(room.id)
+                        updateLivePresenceAsync(null, null)
                     }
                     seatLockRepo.releaseSeatAtomic(room.id, seat.id)
                         .onSuccess { notify("Left Seat #${seat.seatNumber}") }

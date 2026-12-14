@@ -571,21 +571,24 @@ fun UniversalDiscoverySearchScreen(
     val matchedUsers = remember(q, filteredProfilesBase, remoteMatchedUsers, applyCategoryFilter) {
         if (q.isBlank()) emptyList()
         else {
-            val cleanQ = q.replace(Regex("[^0-9]"), "")
-            val strippedQ = q.replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "").removePrefix("#").trim()
+            val parsed = com.example.data.CeoAdminEconomyEngine.normalizeQuery(q)
+            val cleanQ = parsed.digitsOnly
+            val strippedQ = parsed.strippedId
+            val normQ = parsed.raw
             val localMatches = filteredProfilesBase.filter { p ->
-                p.displayName.contains(q, ignoreCase = true) ||
+                val pCleanId = com.example.data.CeoAdminEconomyEngine.normalizeLalaIdValue(p.lalaId)
+                p.displayName.contains(normQ, ignoreCase = true) ||
                     p.lalaId.contains(strippedQ, ignoreCase = true) ||
-                    cleanNumericLalaId(p.lalaId).contains(q, ignoreCase = true) ||
-                    (cleanQ.isNotEmpty() && cleanNumericLalaId(p.lalaId).contains(cleanQ)) ||
-                    p.userId.equals(q, ignoreCase = true) ||
-                    (p.countryName?.contains(q, ignoreCase = true) == true) ||
-                    (p.agencyName?.contains(q, ignoreCase = true) == true)
+                    pCleanId.contains(strippedQ, ignoreCase = true) ||
+                    (cleanQ.isNotEmpty() && pCleanId.contains(cleanQ)) ||
+                    p.userId.equals(normQ, ignoreCase = true) ||
+                    (p.countryName?.contains(normQ, ignoreCase = true) == true) ||
+                    (p.agencyName?.contains(normQ, ignoreCase = true) == true)
             }
             val merged = linkedMapOf<String, PublicProfile>()
             applyCategoryFilter(remoteMatchedUsers).forEach { if (it.userId.isNotBlank()) merged[it.userId] = it }
             localMatches.forEach { if (it.userId.isNotBlank()) merged.putIfAbsent(it.userId, it) }
-            GlobalUserSearchStore.rankPublicProfilesByQuery(merged.values.toList(), q)
+            GlobalUserSearchStore.rankPublicProfilesByQuery(merged.values.toList(), normQ)
                 .ifEmpty { merged.values.toList() }
         }
     }
@@ -874,13 +877,16 @@ fun UniversalDiscoverySearchScreen(
                         0 -> {
                             // Registered Users directory (For You, filtered by selected chip)
                             items(filteredProfilesBase.take(20), key = { it.userId }) { user ->
+                                val liveRoom = resolveUserActiveLiveRoom(user.userId, activeFreshRooms, user)
                                 SearchUserRow(
                                     user = user,
                                     isMe = user.userId == currentUid,
                                     isFollowing = user.userId in followingUids,
                                     momentsCount = posts.count { it.authorUid == user.userId },
+                                    activeLiveRoom = liveRoom,
                                     onInspect = { inspectedUser = user },
-                                    onToggleFollow = { onToggleFollow(user) }
+                                    onToggleFollow = { onToggleFollow(user) },
+                                    onJoinLiveRoom = onOpenRoom
                                 )
                             }
                         }
@@ -1020,8 +1026,10 @@ fun UniversalDiscoverySearchScreen(
                         }
                     } else {
                         items(matchedUsers, key = { "global_user_${it.userId}" }) { user ->
+                            val userLiveRoom = resolveUserActiveLiveRoom(user.userId, rooms, user)
                             SearchUserRow(
                                 user = user,
+                                activeLiveRoom = userLiveRoom,
                                 isMe = user.userId == currentUid,
                                 isFollowing = user.userId in followingUids,
                                 momentsCount = posts.count { it.authorUid == user.userId },
@@ -1029,6 +1037,7 @@ fun UniversalDiscoverySearchScreen(
                                     searchHistory = GlobalUserSearchStore.saveRecentSearch(context, q)
                                     inspectedUser = user
                                 },
+                                onJoinLiveRoom = onOpenRoom,
                                 onToggleFollow = { onToggleFollow(user) }
                             )
                         }
@@ -1145,6 +1154,9 @@ fun UniversalDiscoverySearchScreen(
         val userPosts = remember(user.userId, posts) {
             posts.filter { it.authorUid == user.userId }
         }
+        val userLiveRoom = remember(user.userId, user.currentLiveRoomId, rooms) {
+            resolveUserActiveLiveRoom(user.userId, rooms, user)
+        }
         val isFollowing = user.userId in followingUids
         ModalBottomSheet(
             onDismissRequest = { inspectedUser = null },
@@ -1162,13 +1174,19 @@ fun UniversalDiscoverySearchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    FramedUserAvatar(
+                    TikTokLiveAvatarBadge(
                         avatarUri = user.avatarUri,
                         displayName = user.displayName,
-                        frameId = user.equippedFrameId,
+                        activeLiveRoom = userLiveRoom,
+                        targetUid = user.userId,
                         size = 54.dp,
-                        userLevel = user.userLevel,
-                        vipTier = user.vipTier
+                        frameId = user.equippedFrameId,
+                        customFrameUrl = user.equippedFrameUrl,
+                        onAvatarClick = {},
+                        onJoinLiveRoom = { roomToJoin ->
+                            inspectedUser = null
+                            onOpenRoom(roomToJoin)
+                        }
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1186,6 +1204,17 @@ fun UniversalDiscoverySearchScreen(
                             color = brand.inkSecondary
                         )
                     }
+                }
+                if (userLiveRoom != null) {
+                    LivePresenceActionPill(
+                        activeLiveRoom = userLiveRoom,
+                        targetUid = user.userId,
+                        onJoinLiveRoom = { roomToJoin ->
+                            inspectedUser = null
+                            onOpenRoom(roomToJoin)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 if (user.userId != currentUid) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1251,10 +1280,12 @@ fun UniversalDiscoverySearchScreen(
 @Composable
 private fun SearchUserRow(
     user: PublicProfile,
+    activeLiveRoom: LiveRoom?,
     isMe: Boolean,
     isFollowing: Boolean,
     momentsCount: Int,
     onInspect: () -> Unit,
+    onJoinLiveRoom: (LiveRoom) -> Unit,
     onToggleFollow: () -> Unit
 ) {
     val brand = LocalLalaBrand.current
@@ -1274,45 +1305,59 @@ private fun SearchUserRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Box {
-                if (!user.avatarUri.isNullOrBlank()) {
-                    LalaAsyncImage(
-                        model = user.avatarUri,
-                        contentDescription = user.displayName,
-                        contentScale = ContentScale.Crop,
-                        allowRetryOnError = false,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .border(1.2.dp, brand.cardBorder, CircleShape)
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(listOf(brand.headerMid, accent))
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            user.displayName.take(1).uppercase(),
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp
+            if (activeLiveRoom != null) {
+                TikTokLiveAvatarBadge(
+                    avatarUri = user.avatarUri,
+                    displayName = user.displayName,
+                    activeLiveRoom = activeLiveRoom,
+                    targetUid = user.userId,
+                    size = 44.dp,
+                    frameId = user.equippedFrameId,
+                    customFrameUrl = user.equippedFrameUrl,
+                    onAvatarClick = onInspect,
+                    onJoinLiveRoom = onJoinLiveRoom
+                )
+            } else {
+                Box {
+                    if (!user.avatarUri.isNullOrBlank()) {
+                        LalaAsyncImage(
+                            model = user.avatarUri,
+                            contentDescription = user.displayName,
+                            contentScale = ContentScale.Crop,
+                            allowRetryOnError = false,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .border(1.2.dp, brand.cardBorder, CircleShape)
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(listOf(brand.headerMid, accent))
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                user.displayName.take(1).uppercase(),
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                        }
+                    }
+                    if (user.online) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF22C55E))
+                                .border(1.5.dp, brand.cardSurface, CircleShape)
                         )
                     }
-                }
-                if (user.online) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(11.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF22C55E))
-                            .border(1.5.dp, brand.cardSurface, CircleShape)
-                    )
                 }
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {

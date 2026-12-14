@@ -5,6 +5,7 @@ import com.example.data.LiveRoomSeat
 import com.example.data.live.ActiveSeatLock
 import com.example.data.live.NetworkQualityLevel
 import com.example.live.network.LiveStreamTelemetry
+import com.example.live.network.ZegoRecoverySnapshot
 
 enum class ZegoAuthMode {
     UNCONFIGURED,
@@ -215,6 +216,7 @@ data class ZegoSessionUiState(
     val beautySettings: ZegoBeautySettings = ZegoBeautySettings(),
     val effectsEnvReady: Boolean = false,
     val telemetry: LiveStreamTelemetry = LiveStreamTelemetry(),
+    val recovery: ZegoRecoverySnapshot = ZegoRecoverySnapshot(),
     val autoReconnectAttempt: Int = 0,
     val isPreLivePreviewActive: Boolean = false,
     val lastError: String? = null

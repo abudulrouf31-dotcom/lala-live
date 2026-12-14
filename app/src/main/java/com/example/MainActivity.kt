@@ -1316,24 +1316,18 @@ private fun AuthenticatedLalaApp(
                     val activePlatformPolicy by policyVm.activePolicy.collectAsStateWithLifecycle()
                     val myTaskClaims by policyVm.myTaskClaims.collectAsStateWithLifecycle()
                     val myGoldenApps by policyVm.myGoldenHostApplications.collectAsStateWithLifecycle()
+                    val dailyAudioMins by mainVm.dailyAudioLiveMinutes.collectAsStateWithLifecycle()
+                    val dailyVideoMins by mainVm.dailyVideoLiveMinutes.collectAsStateWithLifecycle()
                     PolicyTaskCenterScreen(
                         profile = profile,
                         hostRecord = myHostRecord,
                         policy = activePlatformPolicy,
                         taskClaims = myTaskClaims,
                         goldenApplications = myGoldenApps,
+                        dailyAudioMinutes = dailyAudioMins,
+                        dailyVideoMinutes = dailyVideoMins,
                         onClaimTask = policyVm::claimTaskReward,
-                        onApplyGoldenHost = { avgMin, tier, note ->
-                            policyVm.applyForGoldenHost(
-                                hostName = profile?.displayName ?: "Host",
-                                hostLalaId = profile?.lalaId.orEmpty(),
-                                agencyUid = myHostRecord?.agencyUid.orEmpty(),
-                                agencyName = myHostRecord?.agencyName.orEmpty(),
-                                avgDailyMinutes = avgMin,
-                                targetTier = tier,
-                                note = note
-                            )
-                        },
+                        onApplyGoldenHost = { _, _, _ -> },
                         onOpenReferralHub = { pushOverlay(OverlayRoute.Invite) },
                         onBack = ::popOverlay
                     )
@@ -1833,6 +1827,7 @@ private fun AuthenticatedLalaApp(
                     com.example.ui.screens.OwnerQuickCoinsAndIdScreen(
                         isCeo = enterpriseVm.isCeo,
                         initialTab = topOverlay.initialTab,
+                        currentUserProfile = profile,
                         lookupUser = lookupUser,
                         isLookingUp = isLookingUp,
                         lookupNotFoundQuery = lookupNotFound,
@@ -1846,10 +1841,21 @@ private fun AuthenticatedLalaApp(
                         hiredCoinSellers = ceoAllCoinSellers,
                         sellerManageBusy = sellerManageBusy,
                         lastSellerActionSummary = lastSellerActionSummary,
-                        onSearchUser = { q -> enterpriseVm.searchTargetUser(q, showNotFoundToast = true) },
+                        onSearchUser = { q ->
+                            enterpriseVm.searchTargetUser(
+                                query = q,
+                                showNotFoundToast = true,
+                                currentUserProfile = profile
+                            )
+                        },
                         onSelectUser = enterpriseVm::selectLookupUser,
                         onClearLookup = enterpriseVm::clearLookupUser,
-                        onRefreshRecentUsers = { enterpriseVm.loadRecentRegisteredUsers(60) },
+                        onRefreshRecentUsers = {
+                            enterpriseVm.loadRecentRegisteredUsers(
+                                limit = 80,
+                                currentUserProfile = profile
+                            )
+                        },
                         onSyncAllIds = enterpriseVm::ownerSyncAllRegisteredIds,
                         onAdjustCoins = { target, amount, direction, note ->
                             enterpriseVm.ceoDirectAdjustCoins(target, amount, direction, note)
@@ -2033,7 +2039,13 @@ private fun AuthenticatedLalaApp(
                             },
                             onSendGiftToUser = { target -> pushOverlay(OverlayRoute.GiftCenter(initialRecipient = target)) },
                             onBlockUser = { target -> mainVm.blockUser(target.userId, target.displayName, target.lalaId) },
-                            onReportUser = { target -> mainVm.submitSafetyReport("user", target.userId, "Reported from Social Network", target.displayName) }
+                            onReportUser = { target -> mainVm.submitSafetyReport("user", target.userId, "Reported from Social Network", target.displayName) },
+                            rooms = publicRooms,
+                            onOpenRoom = { room ->
+                                mainVm.enterLiveRoomChecked(room) {
+                                    pushOverlay(OverlayRoute.LiveRoomView(room))
+                                }
+                            }
                         )
                     } else {
                         ProfileSyncFallbackBox(
@@ -3107,7 +3119,15 @@ private fun MainTabContent(
                 onOpenEventCenter = { onPushOverlay(OverlayRoute.EventCenter) },
                 onOpenSettings = { onPushOverlay(OverlayRoute.Settings) },
                 onOpenPartyTab = { onSelectTab(MainTab.PARTY) },
-                onOpenVideoMatchHub = { onPushOverlay(OverlayRoute.VideoMatchHub) }
+                onOpenVideoMatchHub = { onPushOverlay(OverlayRoute.VideoMatchHub) },
+                followingUids = followingUids,
+                onToggleFollow = toggleFollowAction,
+                rooms = visibleRooms,
+                onOpenRoom = { room ->
+                    mainVm.enterLiveRoomChecked(room) {
+                        onPushOverlay(OverlayRoute.LiveRoomView(room))
+                    }
+                }
             )
         }
 

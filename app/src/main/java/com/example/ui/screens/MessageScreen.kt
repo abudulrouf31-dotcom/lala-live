@@ -126,6 +126,10 @@ fun MessageScreen(
     initialOpenConversation: Conversation? = null,
     onConsumedInitialOpenConv: () -> Unit = {},
     mutualFriendUids: Set<String> = emptySet(),
+    followingUids: Set<String> = emptySet(),
+    onToggleFollow: (PublicProfile) -> Unit = {},
+    rooms: List<LiveRoom> = emptyList(),
+    onOpenRoom: (LiveRoom) -> Unit = {},
     newFollowersCount: Int = 0,
     activePartyCount: Int = 0,
     onOpenFriendsList: () -> Unit = {},
@@ -291,9 +295,14 @@ fun MessageScreen(
                 receivedGiftsCount = liveTarget.receivedGiftsCount,
                 verified = liveTarget.hasActiveBlueTick(),
                 isSelf = liveTarget.userId == currentUid,
-                isFollowing = liveTarget.userId in mutualFriendUids,
+                isFollowing = liveTarget.userId in followingUids || liveTarget.userId in mutualFriendUids,
                 isHostViewer = false,
-                onToggleFollow = {},
+                activeLiveRoom = resolveUserActiveLiveRoom(liveTarget.userId, rooms, liveTarget),
+                onJoinActiveLiveRoom = { room ->
+                    inspectedPeerProfile = null
+                    onOpenRoom(room)
+                },
+                onToggleFollow = { onToggleFollow(liveTarget) },
                 onReportUser = { onReportUser(liveTarget.userId, "Reported from profile") },
                 onSendGift = {},
                 onOpenChat = { inspectedPeerProfile = null },
@@ -335,6 +344,8 @@ fun MessageScreen(
                 currentUid = currentUid,
                 allPublicProfiles = allPublicProfiles,
                 conversations = conversations,
+                followingUids = followingUids,
+                onToggleFollow = onToggleFollow,
                 onStartChatWithUser = { profile ->
                     onStartChatWithProfile(profile) { openedConv ->
                         subView = MessageSubView.NONE
@@ -426,9 +437,14 @@ fun MessageScreen(
             receivedGiftsCount = liveTarget.receivedGiftsCount,
             verified = liveTarget.hasActiveBlueTick(),
             isSelf = liveTarget.userId == currentUid,
-            isFollowing = liveTarget.userId in mutualFriendUids,
+            isFollowing = liveTarget.userId in followingUids || liveTarget.userId in mutualFriendUids,
             isHostViewer = false,
-            onToggleFollow = {},
+            activeLiveRoom = resolveUserActiveLiveRoom(liveTarget.userId, rooms, liveTarget),
+            onJoinActiveLiveRoom = { room ->
+                inspectedPeerProfile = null
+                onOpenRoom(room)
+            },
+            onToggleFollow = { onToggleFollow(liveTarget) },
             onReportUser = { onReportUser(liveTarget.userId, "Reported from inbox profile") },
             onSendGift = {},
             onOpenChat = {

@@ -121,6 +121,7 @@ private val UnlimitedCoinPresets: List<Pair<String, Long>> = listOf(
 fun OwnerQuickCoinsAndIdScreen(
     isCeo: Boolean,
     initialTab: Int = 0, // 0 = Unlimited Coins, 1 = Change ID, 2 = Hire Coin Sellers
+    currentUserProfile: UserProfile? = null,
     lookupUser: UserProfile?,
     isLookingUp: Boolean,
     lookupNotFoundQuery: String?,
@@ -238,22 +239,39 @@ fun OwnerQuickCoinsAndIdScreen(
         }
     }
 
-    val filteredRecent = remember(recentUsers, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isBlank()) recentUsers
-        else {
-            val stripped = q.replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "").removePrefix("#").trim()
-            recentUsers.filter { u ->
-                u.lalaId.contains(stripped, ignoreCase = true) ||
-                    u.displayName.contains(q, ignoreCase = true) ||
-                    u.userId.contains(q, ignoreCase = true) ||
-                    u.email.orEmpty().contains(q, ignoreCase = true)
+    val effectiveRecentUsers = remember(recentUsers, currentUserProfile) {
+        val merged = linkedMapOf<String, UserProfile>()
+        if (currentUserProfile != null) {
+            val selfKey = currentUserProfile.userId.ifBlank { currentUserProfile.id }
+            if (selfKey.isNotBlank()) merged[selfKey] = currentUserProfile
+        }
+        recentUsers.forEach { u ->
+            val key = u.userId.ifBlank { u.id }
+            if (key.isNotBlank()) {
+                // Keep authoritative Firestore record from recentUsers when present
+                merged[key] = u
             }
+        }
+        merged.values.toList()
+    }
+
+    val filteredRecent = remember(effectiveRecentUsers, searchQuery) {
+        val q = com.example.data.CeoAdminEconomyEngine.cleanSearchText(searchQuery)
+        if (q.isBlank()) effectiveRecentUsers
+        else {
+            effectiveRecentUsers
+                .map { u -> u to com.example.data.CeoAdminEconomyEngine.matchUser(u, q) }
+                .filter { (_, m) -> m.matched }
+                .sortedByDescending { (_, m) -> m.score }
+                .map { (u, _) -> u }
         }
     }
 
-    val parsedAmount = coinAmountText.filter(Char::isDigit).toLongOrNull() ?: 0L
-    val sanitizedNewId = newIdInput.trim()
+    val parsedAmount = com.example.data.CeoAdminEconomyEngine
+        .toAsciiDigits(coinAmountText)
+        .filter { it in '0'..'9' }
+        .toLongOrNull() ?: 0L
+    val sanitizedNewId = com.example.data.CeoAdminEconomyEngine.cleanSearchText(newIdInput)
         .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
         .removePrefix("#")
         .replace(Regex("[^a-zA-Z0-9_-]"), "")
@@ -504,6 +522,62 @@ fun OwnerQuickCoinsAndIdScreen(
                                     }
                                 }
                             }
+                            if (currentUserProfile != null) {
+                                val mySelfUid = currentUserProfile.userId.ifBlank { currentUserProfile.id }
+                                val myLiveRecord = effectiveRecentUsers.firstOrNull {
+                                    it.userId.ifBlank { it.id } == mySelfUid
+                                } ?: currentUserProfile
+                                val isSelfSelected = lookupUser?.userId?.ifBlank { lookupUser.id } == mySelfUid
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelfSelected) OwnerPurple.copy(alpha = 0.14f) else Color(0xFFF6F2FF),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelfSelected) OwnerPurple else OwnerPurple.copy(alpha = 0.32f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            searchQuery = myLiveRecord.lalaId
+                                            onSelectUser(myLiveRecord)
+                                        }
+                                        .testTag("owner_select_my_ceo_account_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "My CEO Account • ${myLiveRecord.displayName.ifBlank { "CEO" }}",
+                                                color = OwnerInk,
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "ID: ${myLiveRecord.lalaId}  •  ${nf.format(myLiveRecord.coinsBalance)} coins",
+                                                color = OwnerPurple,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isSelfSelected) "Selected" else "Select Me",
+                                            color = OwnerPurple,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                            }
                             if (!lookupNotFoundQuery.isNullOrBlank()) {
                                 Text(
                                     text = "No account matched \"$lookupNotFoundQuery\". Tap \"Sync IDs\" above or select from registered accounts below.",
@@ -737,7 +811,12 @@ fun OwnerQuickCoinsAndIdScreen(
 
                                 OutlinedTextField(
                                     value = coinAmountText,
-                                    onValueChange = { raw -> coinAmountText = raw.filter(Char::isDigit).take(15) },
+                                    onValueChange = { raw ->
+                                        coinAmountText = com.example.data.CeoAdminEconomyEngine
+                                            .toAsciiDigits(raw)
+                                            .filter { it in '0'..'9' }
+                                            .take(15)
+                                    },
                                     singleLine = true,
                                     label = { Text("Custom Unlimited Coin Amount") },
                                     leadingIcon = {

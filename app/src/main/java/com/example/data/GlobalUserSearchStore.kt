@@ -40,12 +40,12 @@ object GlobalUserSearchStore {
         val parsed = CeoAdminEconomyEngine.normalizeQuery(rawQuery)
         if (parsed.lower.isEmpty() && parsed.digitsOnly.isEmpty()) return 0
 
-        val uid = profile.userId.ifBlank { profile.id }.trim().lowercase()
-        val rawId = profile.lalaId.trim().lowercase()
-        val idDigits = rawId.filter { it.isDigit() }
-        val name = profile.displayName.trim().lowercase()
-        val country = profile.countryName.orEmpty().trim().lowercase()
-        val countryCode = profile.countryCode.orEmpty().trim().lowercase()
+        val uid = CeoAdminEconomyEngine.cleanSearchText(profile.userId.ifBlank { profile.id }).lowercase()
+        val rawId = CeoAdminEconomyEngine.normalizeLalaIdValue(profile.lalaId)
+        val idDigits = rawId.filter { it in '0'..'9' }
+        val name = CeoAdminEconomyEngine.cleanSearchText(profile.displayName).lowercase()
+        val country = CeoAdminEconomyEngine.cleanSearchText(profile.countryName.orEmpty()).lowercase()
+        val countryCode = CeoAdminEconomyEngine.cleanSearchText(profile.countryCode.orEmpty()).lowercase()
 
         return when {
             rawId.isNotEmpty() && rawId == parsed.strippedId -> 100

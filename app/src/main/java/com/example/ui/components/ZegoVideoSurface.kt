@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.live.network.ZegoRecoveryPhase
 import com.example.live.zego.ZegoConnectionState
 import com.example.live.zego.ZegoSessionUiState
 
@@ -132,39 +133,67 @@ fun ZegoRtcStatusChip(
     zegoState: ZegoSessionUiState,
     modifier: Modifier = Modifier
 ) {
-    val (dotColor, bgColor, text) = when (zegoState.connectionState) {
-        ZegoConnectionState.CONNECTED -> Triple(
+    val recovery = zegoState.recovery
+    val (dotColor, bgColor, text) = when {
+        recovery.phase == ZegoRecoveryPhase.RECOVERED -> Triple(
             Color(0xFF10B981),
             Color(0x99064E3B),
-            if (zegoState.isPublishing) "Zego ON" else "Zego Live"
+            "Restored"
         )
-        ZegoConnectionState.CONNECTING,
-        ZegoConnectionState.FETCHING_TOKEN -> Triple(
-            Color(0xFF38BDF8),
-            Color(0x990C4A6E),
-            "Zego..."
-        )
-        ZegoConnectionState.RECONNECTING -> Triple(
+        recovery.phase == ZegoRecoveryPhase.NETWORK_FLUCTUATING -> Triple(
             Color(0xFFF59E0B),
             Color(0x9978350F),
-            "Zego Retry"
+            "Weak Signal"
         )
-        ZegoConnectionState.ERROR,
-        ZegoConnectionState.DISCONNECTED -> Triple(
+        recovery.phase == ZegoRecoveryPhase.RECONNECTING_SESSION && recovery.attempt > 0 -> Triple(
+            Color(0xFFF59E0B),
+            Color(0x9978350F),
+            "Retry ${recovery.attempt}/${recovery.maxAttempts}"
+        )
+        recovery.phase.isRecovering -> Triple(
+            Color(0xFFF59E0B),
+            Color(0x9978350F),
+            "Reconnecting"
+        )
+        recovery.phase == ZegoRecoveryPhase.NEEDS_MANUAL_RETRY -> Triple(
             Color(0xFFEF4444),
             Color(0x997F1D1D),
-            "Zego Off"
+            "Tap Retry"
         )
-        ZegoConnectionState.UNCONFIGURED -> Triple(
-            Color(0xFFF59E0B),
-            Color(0x993B1D5E),
-            "Zego Setup"
-        )
-        ZegoConnectionState.IDLE -> Triple(
-            Color(0xFF94A3B8),
-            Color(0x771E293B),
-            "Zego Ready"
-        )
+        else -> when (zegoState.connectionState) {
+            ZegoConnectionState.CONNECTED -> Triple(
+                Color(0xFF10B981),
+                Color(0x99064E3B),
+                if (zegoState.isPublishing) "Zego ON" else "Zego Live"
+            )
+            ZegoConnectionState.CONNECTING,
+            ZegoConnectionState.FETCHING_TOKEN -> Triple(
+                Color(0xFF38BDF8),
+                Color(0x990C4A6E),
+                "Zego..."
+            )
+            ZegoConnectionState.RECONNECTING -> Triple(
+                Color(0xFFF59E0B),
+                Color(0x9978350F),
+                "Reconnecting"
+            )
+            ZegoConnectionState.ERROR,
+            ZegoConnectionState.DISCONNECTED -> Triple(
+                Color(0xFFEF4444),
+                Color(0x997F1D1D),
+                "Zego Off"
+            )
+            ZegoConnectionState.UNCONFIGURED -> Triple(
+                Color(0xFFF59E0B),
+                Color(0x993B1D5E),
+                "Zego Setup"
+            )
+            ZegoConnectionState.IDLE -> Triple(
+                Color(0xFF94A3B8),
+                Color(0x771E293B),
+                "Zego Ready"
+            )
+        }
     }
 
     Surface(

@@ -17,8 +17,9 @@ import kotlin.random.Random
 
 class EnterpriseRepository(context: Context) {
 
+    private val appContext: Context = context.applicationContext
     private val db: FirebaseFirestore =
-        FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+        FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id))
 
     private val estimate = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
@@ -31,7 +32,14 @@ class EnterpriseRepository(context: Context) {
                 trySend(emptyList())
                 return@addSnapshotListener
             }
-            val list = snap?.documents?.mapNotNull { it.toObject(clazz, estimate) } ?: emptyList()
+            val list = snap?.documents?.mapNotNull { doc ->
+                @Suppress("UNCHECKED_CAST")
+                when (clazz) {
+                    UserProfile::class.java -> FirestoreProfileParser.safeToUserProfile(doc) as? T
+                    PublicProfile::class.java -> FirestoreProfileParser.safeToPublicProfile(doc) as? T
+                    else -> runCatching { doc.toObject(clazz, estimate) }.getOrNull()
+                }
+            } ?: emptyList()
             trySend(list)
         }
         awaitClose { reg.remove() }
@@ -299,44 +307,58 @@ class EnterpriseRepository(context: Context) {
         val cleanUid = uid.trim()
         if (cleanUid.isEmpty()) return fallback?.toLookupUserProfile()
         val fullUser = runCatching {
-            db.collection("users").document(cleanUid).get().await()
-                .takeIf { it.exists() }
-                ?.toObject(UserProfile::class.java, estimate)
+            val ref = db.collection("users").document(cleanUid)
+            val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+            FirestoreProfileParser.safeToUserProfile(snap)
         }.getOrNull()
         if (fullUser != null) return fullUser
         if (fallback != null) return fallback.toLookupUserProfile()
         val pub = runCatching {
-            db.collection("publicProfiles").document(cleanUid).get().await()
-                .takeIf { it.exists() }
-                ?.toObject(PublicProfile::class.java, estimate)
+            val ref = db.collection("publicProfiles").document(cleanUid)
+            val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+            FirestoreProfileParser.safeToPublicProfile(snap)
         }.getOrNull()
         return pub?.toLookupUserProfile()
     }
 
-    suspend fun findUserByQuery(query: String): UserProfile? {
+    /**
+     * Fetches the currently signed-in user's authoritative `users/{uid}` profile directly,
+     * bootstrapping it via [LalaRepository.ensureUserProfile] if the document does not exist yet.
+     */
+    private suspend fun fetchOrEnsureSelfProfile(currentUid: String?): UserProfile? {
+        val uid = currentUid?.trim().orEmpty()
+        if (uid.isEmpty()) return null
+        val direct = runCatching {
+            val ref = db.collection("users").document(uid)
+            val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+            FirestoreProfileParser.safeToUserProfile(snap)
+        }.getOrNull()
+        if (direct != null) return direct
+
+        val ensured = runCatching {
+            LalaRepository(appContext).ensureUserProfile(CURRENT_POLICY_VERSION).getOrNull()
+        }.getOrNull()
+        if (ensured != null) {
+            runCatching { upsertPublicProfileFromUser(ensured) }
+        }
+        return ensured
+    }
+
+    suspend fun findUserByQuery(
+        query: String,
+        currentUid: String? = null,
+        localCandidates: List<UserProfile> = emptyList()
+    ): UserProfile? {
         val parsed = CeoAdminEconomyEngine.normalizeQuery(query)
         val norm = parsed.strippedId
         val digitsOnly = parsed.digitsOnly
         val trimmed = parsed.raw
-        if (norm.isEmpty() && digitsOnly.isEmpty()) return null
+        if (norm.isEmpty() && digitsOnly.isEmpty() && parsed.lower.isEmpty()) return null
 
         suspend fun queryServerFirst(q: Query): List<DocumentSnapshot> =
             runCatching { q.get(Source.SERVER).await().documents }
                 .getOrElse { runCatching { q.get().await().documents }.getOrDefault(emptyList()) }
 
-        // 1. Direct UID lookup in publicProfiles (always readable by every signed-in user)
-        if (trimmed.length >= 6 && !trimmed.contains(" ")) {
-            val directPub = runCatching {
-                val ref = db.collection("publicProfiles").document(trimmed)
-                val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
-                snap.takeIf { it.exists() }?.toObject(PublicProfile::class.java, estimate)
-            }.getOrNull()
-            if (directPub != null) {
-                return enrichUserProfileOrFallback(directPub.userId.ifBlank { directPub.id }, directPub)
-            }
-        }
-
-        // 2. Exact Lala ID lookup in publicProfiles (supports numeric & custom alphanumeric IDs, "ID:xxx", "#xxx")
         val idCandidates = linkedSetOf<String>().apply {
             if (digitsOnly.isNotEmpty()) add(digitsOnly)
             if (norm.isNotEmpty()) {
@@ -345,42 +367,111 @@ class EnterpriseRepository(context: Context) {
             }
             if (trimmed.isNotEmpty()) add(trimmed)
         }
-        for (candidate in idCandidates) {
-            val exactPub = queryServerFirst(
-                db.collection("publicProfiles").whereEqualTo("lalaId", candidate).limit(1)
-            ).firstOrNull()?.toObject(PublicProfile::class.java, estimate)
-            if (exactPub != null) {
-                return enrichUserProfileOrFallback(exactPub.userId.ifBlank { exactPub.id }, exactPub)
-            }
-        }
-        if (norm.isNotEmpty()) {
-            val exactLowerPub = queryServerFirst(
-                db.collection("publicProfiles").whereEqualTo("lalaIdLower", norm).limit(1)
-            ).firstOrNull()?.toObject(PublicProfile::class.java, estimate)
-            if (exactLowerPub != null) {
-                return enrichUserProfileOrFallback(exactLowerPub.userId.ifBlank { exactLowerPub.id }, exactLowerPub)
+        val numericLongCandidate = digitsOnly.takeIf { it.length in 4..18 }?.toLongOrNull()
+
+        // 0. Direct self-account check (guarantees CEO/Owner searching their own ID, name, email, or UID ALWAYS matches)
+        val selfProfile = fetchOrEnsureSelfProfile(currentUid)
+        if (selfProfile != null) {
+            val selfMatch = CeoAdminEconomyEngine.matchUser(selfProfile, query)
+            if (selfMatch.matched && selfMatch.score >= 88) {
+                runCatching { upsertPublicProfileFromUser(selfProfile) }
+                return selfProfile
             }
         }
 
-        // 2b. Privileged exact Lala ID / UID lookup in users collection (auto-backfills missing publicProfiles)
+        // 0b. Fast local candidate exact check (refreshed live from Firestore users/{uid})
+        if (localCandidates.isNotEmpty()) {
+            val bestLocal = localCandidates
+                .map { u -> u to CeoAdminEconomyEngine.matchUser(u, query) }
+                .filter { (_, m) -> m.matched && m.score >= 88 }
+                .maxByOrNull { (_, m) -> m.score }
+                ?.first
+            if (bestLocal != null) {
+                val targetUid = bestLocal.userId.ifBlank { bestLocal.id }
+                val live = enrichUserProfileOrFallback(targetUid) ?: bestLocal
+                runCatching { upsertPublicProfileFromUser(live) }
+                return live
+            }
+        }
+
+        // 1. Direct UID lookup in users (privileged) & publicProfiles
         if (trimmed.length >= 6 && !trimmed.contains(" ")) {
             val byUidUser = runCatching {
                 val ref = db.collection("users").document(trimmed)
                 val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
-                snap.takeIf { it.exists() }?.toObject(UserProfile::class.java, estimate)
+                FirestoreProfileParser.safeToUserProfile(snap)
             }.getOrNull()
             if (byUidUser != null) {
                 runCatching { upsertPublicProfileFromUser(byUidUser) }
                 return byUidUser
             }
+            val directPub = runCatching {
+                val ref = db.collection("publicProfiles").document(trimmed)
+                val snap = runCatching { ref.get(Source.SERVER).await() }.getOrElse { ref.get().await() }
+                FirestoreProfileParser.safeToPublicProfile(snap)
+            }.getOrNull()
+            if (directPub != null) {
+                return enrichUserProfileOrFallback(directPub.userId.ifBlank { directPub.id }, directPub)
+            }
         }
+
+        // 2. Exact Lala ID lookup in users collection (String + numeric Long; auto-backfills publicProfiles)
         for (candidate in idCandidates) {
             val byIdUser = queryServerFirst(
                 db.collection("users").whereEqualTo("lalaId", candidate).limit(1)
-            ).firstOrNull()?.toObject(UserProfile::class.java, estimate)
+            ).firstOrNull()?.let { FirestoreProfileParser.safeToUserProfile(it) }
             if (byIdUser != null) {
                 runCatching { upsertPublicProfileFromUser(byIdUser) }
                 return byIdUser
+            }
+        }
+        if (numericLongCandidate != null) {
+            val byNumericIdUser = queryServerFirst(
+                db.collection("users").whereEqualTo("lalaId", numericLongCandidate).limit(1)
+            ).firstOrNull()?.let { FirestoreProfileParser.safeToUserProfile(it) }
+            if (byNumericIdUser != null) {
+                runCatching { upsertPublicProfileFromUser(byNumericIdUser) }
+                return byNumericIdUser
+            }
+        }
+
+        // 2b. Exact Lala ID lookup in publicProfiles (String + numeric Long + lalaIdLower)
+        for (candidate in idCandidates) {
+            val exactPub = queryServerFirst(
+                db.collection("publicProfiles").whereEqualTo("lalaId", candidate).limit(1)
+            ).firstOrNull()?.let { FirestoreProfileParser.safeToPublicProfile(it) }
+            if (exactPub != null) {
+                return enrichUserProfileOrFallback(exactPub.userId.ifBlank { exactPub.id }, exactPub)
+            }
+        }
+        if (numericLongCandidate != null) {
+            val exactNumPub = queryServerFirst(
+                db.collection("publicProfiles").whereEqualTo("lalaId", numericLongCandidate).limit(1)
+            ).firstOrNull()?.let { FirestoreProfileParser.safeToPublicProfile(it) }
+            if (exactNumPub != null) {
+                return enrichUserProfileOrFallback(exactNumPub.userId.ifBlank { exactNumPub.id }, exactNumPub)
+            }
+        }
+        if (norm.isNotEmpty()) {
+            val exactLowerPub = queryServerFirst(
+                db.collection("publicProfiles").whereEqualTo("lalaIdLower", norm).limit(1)
+            ).firstOrNull()?.let { FirestoreProfileParser.safeToPublicProfile(it) }
+            if (exactLowerPub != null) {
+                return enrichUserProfileOrFallback(exactLowerPub.userId.ifBlank { exactLowerPub.id }, exactLowerPub)
+            }
+        }
+
+        // 2c. Exact email lookup in users collection
+        if (parsed.lower.contains("@") && parsed.lower.length >= 5) {
+            val byEmail = queryServerFirst(
+                db.collection("users").whereEqualTo("email", parsed.lower).limit(1)
+            ).firstOrNull()?.let { FirestoreProfileParser.safeToUserProfile(it) }
+                ?: queryServerFirst(
+                    db.collection("users").whereEqualTo("email", trimmed).limit(1)
+                ).firstOrNull()?.let { FirestoreProfileParser.safeToUserProfile(it) }
+            if (byEmail != null) {
+                runCatching { upsertPublicProfileFromUser(byEmail) }
+                return byEmail
             }
         }
 
@@ -416,7 +507,7 @@ class EnterpriseRepository(context: Context) {
                     .startAt(digitsOnly)
                     .endAt(digitsOnly + "\uf8ff")
                     .limit(10)
-            ).mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+            ).mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
             val bestPrefix = GlobalUserSearchStore.rankPublicProfilesByQuery(idPrefixMatches, query).firstOrNull()
             if (bestPrefix != null) {
                 return enrichUserProfileOrFallback(bestPrefix.userId.ifBlank { bestPrefix.id }, bestPrefix)
@@ -429,7 +520,7 @@ class EnterpriseRepository(context: Context) {
                     .startAt(norm)
                     .endAt(norm + "\uf8ff")
                     .limit(10)
-            ).mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+            ).mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
             val bestPrefix = GlobalUserSearchStore.rankPublicProfilesByQuery(lowerPrefixMatches, query).firstOrNull()
             if (bestPrefix != null) {
                 return enrichUserProfileOrFallback(bestPrefix.userId.ifBlank { bestPrefix.id }, bestPrefix)
@@ -444,7 +535,7 @@ class EnterpriseRepository(context: Context) {
                     .endAt(parsed.lower + "\uf8ff")
                     .limit(10)
                     .get().await()
-                    .documents.mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+                    .documents.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
             }.getOrDefault(emptyList())
             val bestName = GlobalUserSearchStore.rankPublicProfilesByQuery(namePrefixMatches, query).firstOrNull()
             if (bestName != null) {
@@ -453,32 +544,119 @@ class EnterpriseRepository(context: Context) {
         }
 
         // 6. Bounded publicProfiles scan (handles legacy prefixed IDs or mid-string displayName matches)
-        val pubFallback = queryServerFirst(db.collection("publicProfiles").limit(350))
-            .mapNotNull { it.toObject(PublicProfile::class.java, estimate) }
+        val pubFallback = queryServerFirst(
+            db.collection("publicProfiles").orderBy("updatedAt", Query.Direction.DESCENDING).limit(350)
+        ).ifEmpty {
+            queryServerFirst(db.collection("publicProfiles").limit(350))
+        }.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
         val bestPub = GlobalUserSearchStore.rankPublicProfilesByQuery(pubFallback, query).firstOrNull()
         if (bestPub != null) {
             return enrichUserProfileOrFallback(bestPub.userId.ifBlank { bestPub.id }, bestPub)
         }
 
         // 7. Staff/CEO fallback scan on users collection (supports email/phone/username/legacy ID lookup)
-        val userDocs = queryServerFirst(db.collection("users").limit(350))
-        val matchedUser = userDocs.mapNotNull { it.toObject(UserProfile::class.java, estimate) }
-            .firstOrNull { user ->
-                CeoAdminEconomyEngine.matchUser(query, user) != null
+        val userDocs = queryServerFirst(
+            db.collection("users").orderBy("updatedAt", Query.Direction.DESCENDING).limit(350)
+        ).ifEmpty {
+            queryServerFirst(db.collection("users").limit(350))
+        }
+        val matchedUser = userDocs.mapNotNull { FirestoreProfileParser.safeToUserProfile(it) }
+            .mapNotNull { user ->
+                CeoAdminEconomyEngine.matchUser(query, user)?.let { m -> user to m.score }
             }
+            .maxByOrNull { (_, score) -> score }
+            ?.first
         if (matchedUser != null) {
             runCatching { upsertPublicProfileFromUser(matchedUser) }
+            return matchedUser
         }
-        return matchedUser
+
+        // 8. Partial match fallback against self profile or local candidates
+        if (selfProfile != null && CeoAdminEconomyEngine.matchUser(selfProfile, query).matched) {
+            runCatching { upsertPublicProfileFromUser(selfProfile) }
+            return selfProfile
+        }
+        val partialLocal = localCandidates
+            .map { u -> u to CeoAdminEconomyEngine.matchUser(u, query) }
+            .filter { (_, m) -> m.matched }
+            .maxByOrNull { (_, m) -> m.score }
+            ?.first
+        if (partialLocal != null) {
+            val targetUid = partialLocal.userId.ifBlank { partialLocal.id }
+            return enrichUserProfileOrFallback(targetUid) ?: partialLocal
+        }
+        return null
     }
 
-    /** Lists recently registered accounts directly from `users` for verified Owner/CEO quick selection. */
-    suspend fun listRecentRegisteredUsers(limit: Int = 40): Result<List<UserProfile>> = runCatching {
-        val q = db.collection("users").limit(limit.coerceIn(10, 100).toLong())
-        val docs = runCatching { q.get(Source.SERVER).await().documents }
-            .getOrElse { q.get().await().documents }
-        docs.mapNotNull { it.toObject(UserProfile::class.java, estimate) }
-            .sortedByDescending { it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L }
+    /**
+     * Lists recently registered accounts directly from `users` for verified Owner/CEO quick selection,
+     * always guaranteeing the signed-in Owner's own account is present and safely falling back to
+     * `publicProfiles` if `users` listing is restricted or partially malformed.
+     */
+    suspend fun listRecentRegisteredUsers(
+        limit: Int = 60,
+        currentUid: String? = null
+    ): Result<List<UserProfile>> = runCatching {
+        val safeLimit = limit.coerceIn(10, 150).toLong()
+        val mergedByUid = linkedMapOf<String, UserProfile>()
+
+        // Always load signed-in user's authoritative profile directly so CEO's own account is never missing
+        val selfUser = fetchOrEnsureSelfProfile(currentUid)
+        if (selfUser != null) {
+            val selfKey = selfUser.userId.ifBlank { selfUser.id }
+            if (selfKey.isNotBlank()) {
+                mergedByUid[selfKey] = selfUser
+            }
+        }
+
+        // Primary: most recently updated users from authoritative `users` collection
+        val orderedUsers = runCatching {
+            val q = db.collection("users").orderBy("updatedAt", Query.Direction.DESCENDING).limit(safeLimit)
+            runCatching { q.get(Source.SERVER).await().documents }
+                .getOrElse { q.get().await().documents }
+        }.getOrDefault(emptyList())
+
+        val rawUsers = if (orderedUsers.isNotEmpty()) {
+            orderedUsers
+        } else {
+            runCatching {
+                val q = db.collection("users").limit(safeLimit)
+                runCatching { q.get(Source.SERVER).await().documents }
+                    .getOrElse { q.get().await().documents }
+            }.getOrDefault(emptyList())
+        }
+
+        rawUsers.mapNotNull { FirestoreProfileParser.safeToUserProfile(it) }.forEach { u ->
+            val key = u.userId.ifBlank { u.id }
+            if (key.isNotBlank()) mergedByUid[key] = u
+        }
+
+        // Fallback/supplement: publicProfiles directory (in case any user doc lacks updatedAt or users list returned fewer)
+        if (mergedByUid.size < 5) {
+            val pubDocs = runCatching {
+                val q = db.collection("publicProfiles").orderBy("updatedAt", Query.Direction.DESCENDING).limit(safeLimit)
+                runCatching { q.get(Source.SERVER).await().documents }
+                    .getOrElse { q.get().await().documents }
+            }.getOrElse {
+                runCatching { db.collection("publicProfiles").limit(safeLimit).get().await().documents }
+                    .getOrDefault(emptyList())
+            }
+            pubDocs.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }.forEach { pub ->
+                val key = pub.userId.ifBlank { pub.id }
+                if (key.isNotBlank() && !mergedByUid.containsKey(key)) {
+                    mergedByUid[key] = pub.toLookupUserProfile()
+                }
+            }
+        }
+
+        val cleanSelfUid = currentUid?.trim().orEmpty()
+        mergedByUid.values.sortedWith(
+            compareByDescending<UserProfile> {
+                cleanSelfUid.isNotEmpty() && (it.userId == cleanSelfUid || it.id == cleanSelfUid)
+            }.thenByDescending {
+                it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L
+            }
+        )
     }
 
     /** Mirrors an authoritative UserProfile into `publicProfiles/{uid}` so its ID is immediately searchable app-wide. */
@@ -551,7 +729,7 @@ class EnterpriseRepository(context: Context) {
             .getOrElse { db.collection("users").limit(400).get().await().documents }
         var synced = 0
         for (doc in docs) {
-            val u = doc.toObject(UserProfile::class.java, estimate) ?: continue
+            val u = FirestoreProfileParser.safeToUserProfile(doc) ?: continue
             val resolved = if (u.userId.isBlank()) u.copy(userId = doc.id) else u
             runCatching {
                 upsertPublicProfileFromUser(resolved)
@@ -819,9 +997,15 @@ class EnterpriseRepository(context: Context) {
         idempotencyKey: String? = null
     ): Result<String> = runCatching {
         require(amountCoins > 0L) { "Amount must be greater than zero." }
+        val targetUid = target.userId.ifBlank { target.id }.trim()
+        require(targetUid.isNotBlank()) { "Target account UID is invalid." }
         if (actorRole == "coin_seller") {
             require(direction == "add") { "Coin Sellers can only transfer/add coins to customers." }
-            require(actorUid != target.userId) { "Coin Sellers cannot transfer coins to themselves." }
+            require(actorUid != targetUid) { "Coin Sellers cannot transfer coins to themselves." }
+        }
+        // Guarantee the actor's own profile document exists if CEO/Owner is adjusting their own account
+        if (targetUid == actorUid) {
+            fetchOrEnsureSelfProfile(actorUid)
         }
         val receipt = "RC-${Random.nextInt(100000, 999999)}"
         val cleanKey = idempotencyKey?.trim()?.replace(Regex("[^a-zA-Z0-9_-]"), "")?.take(48)
@@ -832,7 +1016,7 @@ class EnterpriseRepository(context: Context) {
         }
         val txId = "wt_$rechargeId"
         val nowMs = System.currentTimeMillis()
-        val targetRef = db.collection("users").document(target.userId)
+        val targetRef = db.collection("users").document(targetUid)
         val sellerRef = if (actorRole == "coin_seller" && sellerRecord != null) {
             db.collection("coinSellers").document(sellerRecord.sellerUid)
         } else null
@@ -851,6 +1035,9 @@ class EnterpriseRepository(context: Context) {
                 throw IllegalStateException("Coin transaction $rechargeId was already processed.")
             }
             val targetSnap = tx.get(targetRef)
+            if (!targetSnap.exists()) {
+                throw IllegalStateException("Target user record ($targetUid) was not found in Firestore.")
+            }
             val isVerifiedOwnerActor = actorRole.equals("ceo", ignoreCase = true)
             if (actorRole == "coin_seller") {
                 val sellerUserSnap = tx.get(db.collection("users").document(actorUid))
@@ -951,15 +1138,17 @@ class EnterpriseRepository(context: Context) {
                 mapOf("coinsBalance" to newBalance, "updatedAt" to FieldValue.serverTimestamp())
             )
 
-            val safeTargetLalaId = target.lalaId.trim().take(24).let {
-                if (it.length >= 4) it else it.padStart(4, '0')
-            }
+            val safeTargetLalaId = CeoAdminEconomyEngine.cleanSearchText(target.lalaId)
+                .replace(Regex("^id\\s*[:#-]?\\s*", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("[^a-zA-Z0-9_-]"), "")
+                .take(24)
+                .let { if (it.length >= 4) it else it.padStart(4, '0') }
             val rechargeMap = mapOf(
                 "receiptNumber" to receipt,
                 "actorUid" to actorUid,
                 "actorName" to actorName.ifBlank { "Staff" }.take(60),
                 "actorRole" to actorRole,
-                "targetUid" to target.userId,
+                "targetUid" to targetUid,
                 "targetLalaId" to safeTargetLalaId,
                 "targetName" to target.displayName.ifBlank { "User" }.take(60),
                 "amountCoins" to amountCoins,
@@ -979,12 +1168,12 @@ class EnterpriseRepository(context: Context) {
                 "Admin Coin Deduction • $receipt"
             }
             val txMap = mapOf(
-                "userId" to target.userId,
+                "userId" to targetUid,
                 "type" to txType,
                 "direction" to if (direction == "add") "gain" else "expense",
                 "title" to txTitle.take(120),
                 "accountType" to "Coins account",
-                "targetId" to target.lalaId,
+                "targetId" to safeTargetLalaId.take(64),
                 "amount" to amountCoins,
                 "balanceAfter" to newBalance,
                 "status" to "completed",
@@ -1003,7 +1192,7 @@ class EnterpriseRepository(context: Context) {
                     txId = rechargeId,
                     senderUid = actorUid,
                     senderName = actorName.ifBlank { if (actorRole == "ceo") "CEO Admin" else "Staff" },
-                    receiverUid = target.userId,
+                    receiverUid = targetUid,
                     receiverName = target.displayName.ifBlank { "User" },
                     transactionType = ledgerType,
                     coinAmount = amountCoins,

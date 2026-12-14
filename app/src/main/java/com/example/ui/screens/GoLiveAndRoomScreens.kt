@@ -91,7 +91,9 @@ import com.example.data.pk.*
 import com.example.live.music.LiveMusicTrack
 import com.example.live.music.LiveMusicUiState
 import com.example.live.network.ConnectivityUiState
+import com.example.live.network.ZegoRecoveryPhase
 import com.example.live.zego.ZegoBeautySettings
+import com.example.live.zego.ZegoConnectionState
 import com.example.live.zego.ZegoSessionUiState
 import com.example.ui.components.*
 import com.example.ui.social.AnimatedGiftEffectOverlay
@@ -2323,7 +2325,7 @@ fun LiveRoomScreen(
                 }
             }
 
-            // --- TOP HUD ROW 2 (CLEAN STATUS BAR): Hour Ranking Diamonds/Coins only ---
+            // --- TOP HUD ROW 2 (CLEAN STATUS BAR): Hour Ranking + Live Signal Telemetry ---
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2335,6 +2337,14 @@ fun LiveRoomScreen(
                     text = if (room.pointsEarned > 0L) "🪙 Hour • ${room.pointsEarned}" else "🪙 Hour",
                     bg = Color(0x73000000)
                 ) { onOpenFeatureRoute("ranking") }
+                if (zegoState.isConfigured) {
+                    LiveNetworkTelemetryChip(
+                        connectivity = connectivityState,
+                        zegoState = zegoState,
+                        networkQuality = networkQuality,
+                        onClick = { showTelemetrySheet = true }
+                    )
+                }
                 if (isRecording) {
                     HudMiniChip(text = "● REC", bg = Color(0xCCDC2626)) { isRecording = false }
                 }
@@ -2378,10 +2388,23 @@ fun LiveRoomScreen(
                 }
             }
 
-            // ZegoCloud RTC error / setup diagnostic banner with one-tap Retry
-            val zegoDiagnostic = zegoState.lastError?.takeIf { it.isNotBlank() }
-                ?: zegoState.configurationNotice?.takeIf { it.isNotBlank() }
-            if (zegoDiagnostic != null) {
+            // Smooth in-room glassmorphic recovery pill (weak signal -> reconnecting -> restored / manual retry)
+            LiveStreamReconnectingPill(
+                connectivity = connectivityState,
+                zegoState = zegoState,
+                onRetryNow = onReconnectLiveNow
+            )
+
+            // ZegoCloud setup diagnostic banner (shown ONLY for unconfigured/setup issues, never during smooth auto-recovery)
+            val zegoSetupNotice = zegoState.configurationNotice?.takeIf { it.isNotBlank() }
+                ?: zegoState.lastError?.takeIf {
+                    it.isNotBlank() &&
+                        !zegoState.isConfigured &&
+                        !zegoState.recovery.phase.isRecovering &&
+                        zegoState.connectionState != ZegoConnectionState.RECONNECTING &&
+                        zegoState.recovery.phase != ZegoRecoveryPhase.NEEDS_MANUAL_RETRY
+                }
+            if (zegoSetupNotice != null) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xCC7C2D12),
@@ -2397,7 +2420,7 @@ fun LiveRoomScreen(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Retry ZegoCloud", tint = Color(0xFFFDE68A), modifier = Modifier.size(14.dp))
                         Text(
-                            text = "$zegoDiagnostic • Tap to Retry",
+                            text = "$zegoSetupNotice • Tap to Retry",
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFFFEF3C7),

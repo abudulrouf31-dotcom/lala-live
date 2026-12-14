@@ -152,4 +152,34 @@ class LiveVisibilityAndOwnerIdSearchTest {
         assertTrue(com.example.ui.screens.CoinSellerCountryHelper.presetBanksForCountry("PK").contains("Easypaisa"))
         assertTrue(com.example.ui.screens.CoinSellerCountryHelper.presetBanksForCountry("IN").contains("UPI"))
     }
+
+    @Test
+    fun ownerIdSearchHandlesUrduDigitsBidiMarksPrefixedAndSelfAccount() {
+        val ceoProfile = com.example.data.UserProfile(
+            id = "ceo_uid_999",
+            userId = "ceo_uid_999",
+            lalaId = "5751172",
+            displayName = "Abdul Rouf CEO",
+            email = "abudulrouf31@gmail.com",
+            role = "ceo"
+        )
+        val prefixedLegacyUser = ceoProfile.copy(
+            id = "legacy_uid_1",
+            userId = "legacy_uid_1",
+            lalaId = "ID: 8822446",
+            displayName = "Legacy Host"
+        )
+
+        // Urdu digits (۵۷۵۱۱۷۲) & Arabic-Indic digits (٥٧٥١١٧٢)
+        assertTrue(com.example.data.CeoAdminEconomyEngine.matchUser(ceoProfile, "۵۷۵۱۱۷۲").matched)
+        assertTrue(com.example.data.CeoAdminEconomyEngine.matchUser(ceoProfile, "٥٧٥١١٧٢").matched)
+        // Invisible BiDi / zero-width marks pasted from RTL UI
+        assertTrue(com.example.data.CeoAdminEconomyEngine.matchUser(ceoProfile, "\u200EID: 5751172\u200F").matched)
+        assertTrue(com.example.data.CeoAdminEconomyEngine.matchUser(ceoProfile, "\uFEFF575 1172\u200B").matched)
+        // Legacy stored ID with "ID: " prefix matched by pure numeric query
+        assertTrue(com.example.data.CeoAdminEconomyEngine.matchUser(prefixedLegacyUser, "8822446").matched)
+        // Email & Display Name matching
+        assertTrue(com.example.data.CeoAdminEconomyEngine.matchUser(ceoProfile, "ABUDULROUF31@GMAIL.COM").matched)
+        assertTrue(com.example.data.CeoAdminEconomyEngine.matchUser(ceoProfile, "Abdul Rouf").matched)
+    }
 }

@@ -6,15 +6,12 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,7 +24,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,13 +49,10 @@ private val TaskMuted = Color(0xFFA7A1B8)
 private fun fmtTaskNum(v: Long): String = NumberFormat.getNumberInstance(Locale.US).format(v)
 
 /**
- * Complete 5-Category Server-Verified LALA LIVE Task & Reward Center:
- * 1. Golden Host Task (Rule 1 Double Lucky + Rule 2 Independent Tracks + Apply for Golden Host)
- * 2. 7-Day Task (Rolling 7-day Live+Party Lv0–Lv8 + strict exclusion policy + GMT+8 timer)
- * 3. Invite Friends Task (7-day dual journey up to 2,800 coins + Top-up + Host Activity up to 230,100)
- * 4. Lala Bond Task (My Crush / Lala Bond intimacy & duo events)
- * 5. Regular User & Games Task (PK, Lucky Gifts, Hunter/Fruit/Coin Hunt room bonuses, check-in)
- * + Claim History
+ * Focused LALA LIVE Host Daily Live Task Center:
+ * - Audio Live 1 Hour (60 min) -> Claim +1,000 Points
+ * - Video Live 1 Hour (60 min) -> Claim +1,000 Points
+ * - Total Daily Potential: 2 Hours = 2,000 Points (GMT+8 daily reset)
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,22 +62,16 @@ fun PolicyTaskCenterScreen(
     policy: PlatformPolicyConfig,
     taskClaims: List<TaskClaimRecord>,
     goldenApplications: List<GoldenHostApplicationRecord>,
+    dailyAudioMinutes: Int = 0,
+    dailyVideoMinutes: Int = 0,
     onClaimTask: (PlatformTaskItemConfig) -> Unit,
     onApplyGoldenHost: (avgMinutes: Int, targetTier: String, note: String) -> Unit,
     onOpenReferralHub: () -> Unit,
     onBack: () -> Unit
 ) {
+    @Suppress("UNUSED_EXPRESSION")
+    hostRecord; policy; goldenApplications; onApplyGoldenHost; onOpenReferralHub
     BackHandler(onBack = onBack)
-    val categories = listOf(
-        "golden_host" to "01 Golden Host",
-        "seven_day" to "02 7-Day Task",
-        "invite_friends" to "03 Invite Friends",
-        "lala_bond" to "04 Lala Bond",
-        "regular_user" to "05 User & Games",
-        "history" to "Claim History"
-    )
-    var selectedCategory by remember { mutableStateOf("golden_host") }
-    var showApplyGoldenDialog by remember { mutableStateOf(false) }
 
     val todayGmt8 = remember {
         SimpleDateFormat("yyyyMMdd", Locale.US).apply { timeZone = TimeZone.getTimeZone("GMT+8") }.format(Date())
@@ -92,15 +79,40 @@ fun PolicyTaskCenterScreen(
     val claimedTodayIds = remember(taskClaims, todayGmt8) {
         taskClaims.filter { it.cycleKey == todayGmt8 }.map { it.taskId }.toSet()
     }
-    val totalClaimedRewards = remember(taskClaims) { taskClaims.sumOf { it.rewardAmount } }
-    val sevenDayEval = remember(profile?.totalEarnedDiamonds, policy) {
-        PlatformPolicyEngine.evaluateSevenDayTaskLevel(
-            liveGiftGems7d = profile?.totalEarnedDiamonds ?: 0L,
-            partyGiftGems7d = 0L,
-            luckyGiftGems7d = 0L,
-            config = policy
+
+    val audioTask = remember {
+        PlatformTaskItemConfig(
+            taskId = "daily_audio_live_1h",
+            category = "host_daily_live",
+            title = "Audio Live — 1 Hour",
+            description = "Host 60 minutes of Audio / Party Live today to earn 1,000 Points.",
+            targetCount = 60L,
+            rewardAmount = 1_000L,
+            rewardCurrency = "POINTS",
+            dayNumber = 0,
+            enabled = true
         )
     }
+    val videoTask = remember {
+        PlatformTaskItemConfig(
+            taskId = "daily_video_live_1h",
+            category = "host_daily_live",
+            title = "Video Live — 1 Hour",
+            description = "Host 60 minutes of Video Live today to earn 1,000 Points.",
+            targetCount = 60L,
+            rewardAmount = 1_000L,
+            rewardCurrency = "POINTS",
+            dayNumber = 0,
+            enabled = true
+        )
+    }
+
+    val audioClaimed = audioTask.taskId in claimedTodayIds
+    val videoClaimed = videoTask.taskId in claimedTodayIds
+    val audioMinsClamped = dailyAudioMinutes.coerceIn(0, 60)
+    val videoMinsClamped = dailyVideoMinutes.coerceIn(0, 60)
+    val totalTodayMinutes = (audioMinsClamped + videoMinsClamped).coerceIn(0, 120)
+    val claimedTodayPoints = (if (audioClaimed) 1_000L else 0L) + (if (videoClaimed) 1_000L else 0L)
 
     Scaffold(
         containerColor = TaskBg,
@@ -111,7 +123,7 @@ fun PolicyTaskCenterScreen(
                     titleContentColor = Color.White,
                     navigationIconContentColor = TaskGold
                 ),
-                title = { Text("LALA LIVE Task & Reward Center", fontWeight = FontWeight.ExtraBold) },
+                title = { Text("Host Task Center", fontWeight = FontWeight.ExtraBold) },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("policy_task_center_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -121,291 +133,279 @@ fun PolicyTaskCenterScreen(
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(padding).widthIn(max = 780.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .widthIn(max = 780.dp),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Hero Banner
             item {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF3E1266), Color(0xFF6B1872), Color(0xFF3C2607))))
+                        .background(
+                            Brush.linearGradient(
+                                listOf(Color(0xFF3E1266), Color(0xFF7C1F8B), Color(0xFF3D2408))
+                            )
+                        )
                         .padding(18.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("TASKS FOR REWARDS • POLICY v${policy.version}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TaskGoldSoft, letterSpacing = 1.sp)
-                        Text("Complete Tasks — Earn More Rewards", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "Total Claimed: ${fmtTaskNum(totalClaimedRewards)} • Cycle Timezone: ${policy.taskPolicy.goldenHostCycleTimezone} • Claim: ${policy.taskPolicy.goldenHostClaimWindow}",
+                            text = "DAILY HOST LIVE REWARDS",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TaskGoldSoft,
+                            letterSpacing = 1.sp
+                        )
+                        Text(
+                            text = "Go Live 2 Hours • Earn 2,000 Points",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Audio Live 1 hr = 1,000 Points  •  Video Live 1 hr = 1,000 Points",
+                            fontSize = 12.sp,
+                            color = TaskGold,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.Black.copy(alpha = 0.28f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "$totalTodayMinutes / 120 min",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White
+                                    )
+                                    Text("Today's Live Time", fontSize = 10.5.sp, color = TaskMuted)
+                                }
+                            }
+                            Surface(
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.Black.copy(alpha = 0.28f)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "${fmtTaskNum(claimedTodayPoints)} / 2,000",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = TaskGold
+                                    )
+                                    Text("Claimed Points Today", fontSize = 10.5.sp, color = TaskMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "task_card_audio_1h") {
+                DailyLiveTaskCard(
+                    badgeLabel = "AUDIO LIVE",
+                    title = audioTask.title,
+                    subtitle = audioTask.description,
+                    completedMinutes = audioMinsClamped,
+                    targetMinutes = 60,
+                    rewardPoints = audioTask.rewardAmount,
+                    accentColor = TaskPurple,
+                    isClaimed = audioClaimed,
+                    testTagId = "claim_task_${audioTask.taskId}",
+                    onClaim = { onClaimTask(audioTask) }
+                )
+            }
+
+            item(key = "task_card_video_1h") {
+                DailyLiveTaskCard(
+                    badgeLabel = "VIDEO LIVE",
+                    title = videoTask.title,
+                    subtitle = videoTask.description,
+                    completedMinutes = videoMinsClamped,
+                    targetMinutes = 60,
+                    rewardPoints = videoTask.rewardAmount,
+                    accentColor = TaskPink,
+                    isClaimed = videoClaimed,
+                    testTagId = "claim_task_${videoTask.taskId}",
+                    onClaim = { onClaimTask(videoTask) }
+                )
+            }
+
+            item(key = "task_rules_footer") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = TaskCard,
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "How Host Daily Rewards Work",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TaskGoldSoft
+                        )
+                        Text(
+                            text = "• Complete 1 hour (60 min) in Audio / Party Live to claim 1,000 Points.\n" +
+                                "• Complete 1 hour (60 min) in Video Live to claim 1,000 Points.\n" +
+                                "• Complete both (2 hours total) to claim 2,000 Points every day.\n" +
+                                "• Claimed Points are credited directly to your wallet (Balance: ${fmtTaskNum(profile?.rewardPointsBalance ?: 0L)} Pts). Daily progress resets at 00:00 GMT+8.",
                             fontSize = 11.5.sp,
-                            color = TaskGold
+                            color = TaskMuted,
+                            lineHeight = 17.sp
                         )
-                    }
-                }
-            }
-
-            // 5 Category Selector + History
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(categories) { (key, label) ->
-                        FilterChip(
-                            selected = selectedCategory == key,
-                            onClick = { selectedCategory = key },
-                            label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) },
-                            modifier = Modifier.testTag("task_cat_$key")
-                        )
-                    }
-                }
-            }
-
-            when (selectedCategory) {
-                "golden_host" -> {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = TaskCard,
-                            border = BorderStroke(1.2.dp, TaskGold.copy(alpha = 0.5f))
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Text("👑 Golden Host Program", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = TaskGold)
-                                    val latestApp = goldenApplications.firstOrNull()
-                                    Surface(shape = RoundedCornerShape(8.dp), color = TaskPurple.copy(alpha = 0.25f)) {
-                                        Text(
-                                            text = latestApp?.status?.uppercase() ?: "OPEN",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TaskGoldSoft,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "• Rule 1: Hit Lucky Gift target to unlock DOUBLE Golden Host reward.\n" +
-                                        "• Rule 2: Regular Gift & Lucky Gift reward tracks evaluate independently.\n" +
-                                        "• Valid Day: ${policy.hostPolicy.validLiveDayMinMinutes} min live broadcast (Mon–Sun ${policy.taskPolicy.goldenHostCycleTimezone}).\n" +
-                                        "• Agent Bonus scales by custom A1–A5 level (A1 20% → A5 100%).",
-                                    fontSize = 11.5.sp,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    lineHeight = 16.sp
-                                )
-                                Button(
-                                    onClick = { showApplyGoldenDialog = true },
-                                    colors = ButtonDefaults.buttonColors(containerColor = TaskGold, contentColor = Color.Black),
-                                    modifier = Modifier.fillMaxWidth().testTag("apply_golden_host_btn")
-                                ) {
-                                    Icon(Icons.Default.WorkspacePremium, contentDescription = null)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Apply for Golden Host", fontWeight = FontWeight.ExtraBold)
-                                }
-                            }
-                        }
-                    }
-                    items(policy.taskPolicy.goldenHostTiers, key = { it.tierId }) { tier ->
-                        Surface(shape = RoundedCornerShape(14.dp), color = TaskCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("${tier.tierGroup} • ${tier.label}", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                    Text("+${fmtTaskNum(tier.hostRewardGems)} 💎", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = TaskGold)
-                                }
-                                Text(
-                                    text = "Valid Days: ${tier.requiredValidDays}d • Regular: ${fmtTaskNum(tier.requiredRegularGems)} • Lucky: ${fmtTaskNum(tier.requiredLuckyGems)}",
-                                    fontSize = 11.sp,
-                                    color = TaskMuted
-                                )
-                                Text(
-                                    text = "Agency Bonus Pool: +${fmtTaskNum(tier.agentBonusGems)} Gems ${if (tier.doubleOnLuckyTarget) "• 2x Lucky Eligible" else ""}",
-                                    fontSize = 10.5.sp,
-                                    color = TaskEmerald
-                                )
-                            }
-                        }
-                    }
-                }
-
-                "seven_day" -> {
-                    item {
-                        Surface(shape = RoundedCornerShape(18.dp), color = TaskCard, border = BorderStroke(1.dp, TaskPink.copy(alpha = 0.45f))) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("📅 7-Day Live & Party Task", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = TaskPink)
-                                Text(
-                                    text = "Current Level: ${sevenDayEval.qualifiedLevel.label} • Hourly Reward: +${fmtTaskNum(sevenDayEval.hourlyRewardGems)} Gems/h • Daily Lucky Bonus: +${fmtTaskNum(sevenDayEval.dailyLuckyBonusGems)} Gems",
-                                    fontSize = 12.sp,
-                                    color = TaskGoldSoft,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "Strictly counts Live + Party Gifts & Lucky Gifts over the rolling 7-day GMT+8 window. Excludes video chat, private gifts, game sharing, and official/event rewards.",
-                                    fontSize = 11.sp,
-                                    color = TaskMuted
-                                )
-                            }
-                        }
-                    }
-                    items(policy.taskPolicy.sevenDayTaskLevels, key = { it.level }) { lv ->
-                        val active = lv.level == sevenDayEval.qualifiedLevel.level
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (active) TaskPink.copy(alpha = 0.16f) else TaskCard,
-                            border = BorderStroke(1.dp, if (active) TaskPink else Color.White.copy(alpha = 0.08f))
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column {
-                                    Text("${lv.label} ${if (active) "• ACTIVE" else ""}", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = if (active) TaskPink else Color.White)
-                                    Text("7-Day Live+Party Target: ${fmtTaskNum(lv.rolling7DayMinGems)} Gems", fontSize = 11.sp, color = TaskMuted)
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("${fmtTaskNum(lv.hourlyRewardGems)} 💎/hr", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = TaskGold)
-                                    Text("+${fmtTaskNum(lv.dailyLuckyBonusGems)} Lucky/d", fontSize = 10.5.sp, color = TaskEmerald)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                "history" -> {
-                    if (taskClaims.isEmpty()) {
-                        item {
-                            Surface(shape = RoundedCornerShape(14.dp), color = TaskCard) {
-                                Text("No task claims yet. Complete tasks in any of the 5 categories to see verified reward receipts here.", fontSize = 12.sp, color = TaskMuted, modifier = Modifier.padding(14.dp))
-                            }
-                        }
-                    } else {
-                        items(taskClaims, key = { it.id }) { claim ->
-                            val dateStr = if (claim.createdAtMillis > 0L) SimpleDateFormat("dd MMM HH:mm", Locale.US).format(Date(claim.createdAtMillis)) else "Today"
-                            Surface(shape = RoundedCornerShape(14.dp), color = TaskCard) {
-                                Row(modifier = Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(claim.title, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                        Text("${claim.category.replace("_", " ").uppercase()} • $dateStr • v${claim.policyVersion}", fontSize = 10.5.sp, color = TaskMuted)
-                                    }
-                                    Text("+${fmtTaskNum(claim.rewardAmount)} ${claim.rewardCurrency}", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = TaskEmerald)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                else -> {
-                    // Invite Friends | Lala Bond | Regular User & Games
-                    if (selectedCategory == "invite_friends") {
-                        item {
-                            Surface(shape = RoundedCornerShape(16.dp), color = TaskCard, border = BorderStroke(1.dp, TaskPurple.copy(alpha = 0.45f))) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("💌 Invite Friends — Dual Rewards", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = TaskGold)
-                                    Text(
-                                        "7-Day Onboarding: up to ${fmtTaskNum(policy.taskPolicy.inviteDualOnboardingMaxCoins)} Coins each • First Top-Up Bonus: up to ${fmtTaskNum(policy.taskPolicy.inviteTopUpMaxBonusCoins)} Coins • Invited Host Activity: up to ${fmtTaskNum(policy.taskPolicy.inviteHostActivityMaxGems)} Gems.",
-                                        fontSize = 11.5.sp,
-                                        color = Color.White.copy(alpha = 0.88f)
-                                    )
-                                    FilledTonalButton(onClick = onOpenReferralHub, modifier = Modifier.fillMaxWidth()) {
-                                        Text("Open My Referral Code & Funnel Hub", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (selectedCategory == "regular_user") {
-                        item {
-                            Surface(shape = RoundedCornerShape(16.dp), color = TaskCard, border = BorderStroke(1.dp, TaskCyan.copy(alpha = 0.45f))) {
-                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("🎮 Room Games & Active User Bonus", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = TaskCyan)
-                                    Text(
-                                        "Players in Your Room: +${policy.revenueTopUpPolicy.roomGamePlayerBonusPoints} Bonus Pts • Invite Player to Game: +${policy.revenueTopUpPolicy.inviteGamePlayerBonusPoints} Bonus Pts • Jungle Hunter, Coin Hunt, Fruit Party, Sea Hunter.",
-                                        fontSize = 11.5.sp,
-                                        color = Color.White.copy(alpha = 0.88f)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    val catTasks = policy.taskPolicy.tasks.filter { it.enabled && it.category == selectedCategory }
-                    items(catTasks, key = { it.taskId }) { task ->
-                        val isClaimed = task.taskId in claimedTodayIds
-                        Surface(shape = RoundedCornerShape(14.dp), color = TaskCard, border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    if (task.dayNumber > 0) {
-                                        Text("DAY ${task.dayNumber}", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = TaskPink)
-                                    }
-                                    Text(task.title, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                    Text(task.description, fontSize = 11.sp, color = TaskMuted)
-                                    Spacer(Modifier.height(3.dp))
-                                    Text("+${fmtTaskNum(task.rewardAmount)} ${task.rewardCurrency}", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, color = TaskGold)
-                                }
-                                Button(
-                                    onClick = { onClaimTask(task) },
-                                    enabled = !isClaimed,
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isClaimed) Color.DarkGray else TaskGold,
-                                        contentColor = if (isClaimed) Color.LightGray else Color.Black
-                                    ),
-                                    modifier = Modifier.testTag("claim_task_${task.taskId}")
-                                ) {
-                                    Text(if (isClaimed) "Claimed" else "Claim", fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
                     }
                 }
             }
         }
     }
+}
 
-    if (showApplyGoldenDialog) {
-        var avgMin by remember { mutableStateOf("120") }
-        var tierChoice by remember { mutableStateOf("Starter") }
-        var note by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showApplyGoldenDialog = false },
-            containerColor = TaskCard,
-            title = { Text("Apply for Golden Host", color = TaskGold, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Commit to weekly valid live days (Mon–Sun GMT+8) to unlock Golden Host weekly salary & double Lucky Gift rewards.", fontSize = 12.sp, color = TaskMuted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Starter", "Growth", "Advanced", "Elite").forEach { t ->
-                            FilterChip(selected = tierChoice == t, onClick = { tierChoice = t }, label = { Text(t, fontSize = 10.sp) })
-                        }
-                    }
-                    OutlinedTextField(
-                        value = avgMin,
-                        onValueChange = { avgMin = it.filter(Char::isDigit) },
-                        label = { Text("Avg Daily Live Minutes") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = note,
-                        onValueChange = { note = it },
-                        label = { Text("Schedule / Talent Note") },
-                        modifier = Modifier.fillMaxWidth()
+@Composable
+private fun DailyLiveTaskCard(
+    badgeLabel: String,
+    title: String,
+    subtitle: String,
+    completedMinutes: Int,
+    targetMinutes: Int,
+    rewardPoints: Long,
+    accentColor: Color,
+    isClaimed: Boolean,
+    testTagId: String,
+    onClaim: () -> Unit
+) {
+    val progress = (completedMinutes.toFloat() / targetMinutes.toFloat()).coerceIn(0f, 1f)
+    val isReady = completedMinutes >= targetMinutes && !isClaimed
+    val remaining = (targetMinutes - completedMinutes).coerceAtLeast(0)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = TaskCard,
+        border = BorderStroke(
+            width = if (isReady) 1.4.dp else 1.dp,
+            color = when {
+                isClaimed -> TaskEmerald.copy(alpha = 0.45f)
+                isReady -> TaskGold
+                else -> accentColor.copy(alpha = 0.35f)
+            }
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accentColor.copy(alpha = 0.22f)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = accentColor,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
-            },
-            dismissButton = { TextButton(onClick = { showApplyGoldenDialog = false }) { Text("Cancel") } },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onApplyGoldenHost(avgMin.toIntOrNull() ?: 60, tierChoice, note)
-                        showApplyGoldenDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = TaskGold, contentColor = Color.Black)
-                ) { Text("Submit Application", fontWeight = FontWeight.Bold) }
+                Text(
+                    text = "+${fmtTaskNum(rewardPoints)} Points",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = TaskGold
+                )
             }
-        )
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                Text(subtitle, fontSize = 12.sp, color = TaskMuted)
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "$completedMinutes / $targetMinutes min",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    Text(
+                        text = when {
+                            isClaimed -> "Claimed Today ✓"
+                            isReady -> "Target Reached!"
+                            else -> "$remaining min remaining"
+                        },
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            isClaimed -> TaskEmerald
+                            isReady -> TaskGold
+                            else -> TaskMuted
+                        }
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = if (isClaimed) TaskEmerald else accentColor,
+                    trackColor = Color.White.copy(alpha = 0.12f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                )
+            }
+
+            Button(
+                onClick = onClaim,
+                enabled = isReady,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isClaimed) TaskEmerald.copy(alpha = 0.22f) else TaskGold,
+                    contentColor = if (isClaimed) TaskEmerald else Color.Black,
+                    disabledContainerColor = if (isClaimed) TaskEmerald.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
+                    disabledContentColor = if (isClaimed) TaskEmerald else TaskMuted
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp)
+                    .testTag(testTagId)
+            ) {
+                Text(
+                    text = when {
+                        isClaimed -> "Claimed (+${fmtTaskNum(rewardPoints)} Points) ✓"
+                        isReady -> "Claim +${fmtTaskNum(rewardPoints)} Points"
+                        else -> "Complete 1 Hour to Claim"
+                    },
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.5.sp
+                )
+            }
+        }
     }
 }
 
@@ -506,7 +506,6 @@ fun PolicyReferralHubScreen(
                 }
             }
 
-            // Funnel Stats
             item {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     RefStatBox("Invited", "${referrals.size}", TaskCyan, Modifier.weight(1f))
@@ -516,7 +515,6 @@ fun PolicyReferralHubScreen(
                 }
             }
 
-            // Enter Inviter Code + Anti-Fraud Notice
             item {
                 Surface(shape = RoundedCornerShape(16.dp), color = TaskCard, border = BorderStroke(1.dp, TaskGold.copy(alpha = 0.35f))) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -555,7 +553,6 @@ fun PolicyReferralHubScreen(
                 }
             }
 
-            // Referral List
             item { Text("My Referral Funnel (${referrals.size})", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White) }
             if (referrals.isEmpty()) {
                 item {

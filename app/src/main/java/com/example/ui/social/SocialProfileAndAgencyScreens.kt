@@ -140,7 +140,9 @@ fun SocialNetworkHubScreen(
     onStartVideoCall: (PublicProfile) -> Unit,
     onSendGiftToUser: (PublicProfile) -> Unit,
     onBlockUser: (PublicProfile) -> Unit,
-    onReportUser: (PublicProfile) -> Unit
+    onReportUser: (PublicProfile) -> Unit,
+    rooms: List<com.example.data.LiveRoom> = emptyList(),
+    onOpenRoom: (com.example.data.LiveRoom) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -399,14 +401,21 @@ fun SocialNetworkHubScreen(
                     items(filteredUsers, key = { it.userId }) { user ->
                         val isFollowing = user.userId in followingSet
                         val isMutual = user.userId in mutualFriendSet
+                        val userLiveRoom = com.example.ui.components.resolveUserActiveLiveRoom(
+                            targetUid = user.userId,
+                            rooms = rooms,
+                            profile = user
+                        )
                         SocialCleanUserRow(
                             user = user,
+                            activeLiveRoom = userLiveRoom,
                             isFollowing = isFollowing,
                             isMutualFriend = isMutual,
                             onRowClick = {
                                 socialVm.recordProfileVisit(myProfile, user.userId)
                                 inspectProfile = user
                             },
+                            onJoinLiveRoom = onOpenRoom,
                             onActionClick = {
                                 socialVm.toggleFollow(myProfile, user)
                             }
@@ -418,12 +427,22 @@ fun SocialNetworkHubScreen(
     }
 
     inspectProfile?.let { target ->
+        val targetLiveRoom = com.example.ui.components.resolveUserActiveLiveRoom(
+            targetUid = target.userId,
+            rooms = rooms,
+            profile = target
+        )
         PublicProfileDetailDialog(
             user = target,
+            activeLiveRoom = targetLiveRoom,
             mutualFriends = socialVm.mutualFriendsWith(target.userId),
             isFollowing = target.userId in followingSet,
             isFriend = target.userId in mutualFriendSet,
             onDismiss = { inspectProfile = null },
+            onJoinLiveRoom = { roomToJoin ->
+                inspectProfile = null
+                onOpenRoom(roomToJoin)
+            },
             onToggleFollow = { socialVm.toggleFollow(myProfile, target) },
             onChat = {
                 inspectProfile = null
@@ -466,9 +485,11 @@ fun SocialNetworkHubScreen(
 @Composable
 private fun SocialCleanUserRow(
     user: PublicProfile,
+    activeLiveRoom: com.example.data.LiveRoom?,
     isFollowing: Boolean,
     isMutualFriend: Boolean,
     onRowClick: () -> Unit,
+    onJoinLiveRoom: (com.example.data.LiveRoom) -> Unit,
     onActionClick: () -> Unit
 ) {
     val inkPrimary = Color(0xFF161822)
@@ -489,26 +510,40 @@ private fun SocialCleanUserRow(
             .testTag("social_user_row_${user.userId}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box {
-            FramedUserAvatar(
+        if (activeLiveRoom != null) {
+            com.example.ui.components.TikTokLiveAvatarBadge(
                 avatarUri = user.avatarUri,
                 displayName = user.displayName.ifBlank { "Lala User" },
-                frameId = user.equippedFrameId,
-                frameAssetUrl = user.equippedFrameUrl,
-                frameScale = user.equippedFrameScale,
+                activeLiveRoom = activeLiveRoom,
+                targetUid = user.userId,
                 size = 54.dp,
-                userLevel = level,
-                vipTier = user.vipTier
+                frameId = user.equippedFrameId,
+                customFrameUrl = user.equippedFrameUrl,
+                onAvatarClick = onRowClick,
+                onJoinLiveRoom = onJoinLiveRoom
             )
-            if (user.online) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(13.dp)
-                        .clip(CircleShape)
-                        .background(Color(0xFF22C55E))
-                        .border(2.dp, Color.White, CircleShape)
+        } else {
+            Box {
+                FramedUserAvatar(
+                    avatarUri = user.avatarUri,
+                    displayName = user.displayName.ifBlank { "Lala User" },
+                    frameId = user.equippedFrameId,
+                    frameAssetUrl = user.equippedFrameUrl,
+                    frameScale = user.equippedFrameScale,
+                    size = 54.dp,
+                    userLevel = level,
+                    vipTier = user.vipTier
                 )
+                if (user.online) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(13.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF22C55E))
+                            .border(2.dp, Color.White, CircleShape)
+                    )
+                }
             }
         }
 
@@ -778,10 +813,12 @@ private fun PublicUserSocialCard(
 @Composable
 private fun PublicProfileDetailDialog(
     user: PublicProfile,
+    activeLiveRoom: com.example.data.LiveRoom? = null,
     mutualFriends: List<PublicProfile>,
     isFollowing: Boolean,
     isFriend: Boolean,
     onDismiss: () -> Unit,
+    onJoinLiveRoom: (com.example.data.LiveRoom) -> Unit = {},
     onToggleFollow: () -> Unit,
     onChat: () -> Unit,
     onAudioCall: () -> Unit,
@@ -815,13 +852,16 @@ private fun PublicProfileDetailDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FramedUserAvatar(
+                    com.example.ui.components.TikTokLiveAvatarBadge(
                         avatarUri = user.avatarUri,
                         displayName = user.displayName,
-                        frameId = user.equippedFrameId,
+                        activeLiveRoom = activeLiveRoom,
+                        targetUid = user.userId,
                         size = 44.dp,
-                        userLevel = user.userLevel,
-                        vipTier = user.vipTier
+                        frameId = user.equippedFrameId,
+                        customFrameUrl = user.equippedFrameUrl,
+                        onAvatarClick = {},
+                        onJoinLiveRoom = onJoinLiveRoom
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(user.displayName, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -839,6 +879,16 @@ private fun PublicProfileDetailDialog(
                         fontSize = 12.sp
                     )
                 }
+                if (activeLiveRoom != null) {
+                    Spacer(Modifier.height(8.dp))
+                    com.example.ui.components.LivePresenceActionPill(
+                        activeLiveRoom = activeLiveRoom,
+                        targetUid = user.userId,
+                        onJoinLiveRoom = onJoinLiveRoom,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
                 Text("ID: ${user.lalaId} • Privacy: ${user.profilePrivacy}", fontSize = 12.sp, color = OnDarkMuted)
             }
         },

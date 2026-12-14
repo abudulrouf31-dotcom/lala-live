@@ -151,9 +151,44 @@ class SocialEconomyRepository(context: Context) {
                 "agencyUid" to profile.hostAgencyUid?.take(128),
                 "agencyName" to profile.agencyName?.take(80),
                 "agencyCode" to profile.agencyCode?.take(24),
+                "currentLiveRoomId" to profile.currentLiveRoomId?.take(128),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
             db.collection("publicProfiles").document(targetUid).set(map, SetOptions.merge()).await()
+        }
+    }
+
+    /**
+     * Updates the user's real-time Live / Party Seat presence on both `publicProfiles/{uid}` and
+     * `users/{uid}` so any user viewing their Profile or Moments sees a live indicator and can
+     * jump directly into the broadcast or party room.
+     */
+    suspend fun updatePublicLivePresence(
+        roomId: String?,
+        roomType: String?
+    ): Result<Unit> {
+        val myUid = auth.currentUser?.uid ?: return Result.success(Unit)
+        return safeCall(OperationType.UPDATE, "publicProfiles/$myUid") {
+            val cleanRoomId = roomId?.trim()?.take(128)?.takeIf { it.isNotEmpty() }
+            val cleanRoomType = roomType?.trim()?.take(32)?.takeIf { it.isNotEmpty() }
+            val pubUpdate = mapOf<String, Any?>(
+                "currentLiveRoomId" to (cleanRoomId ?: FieldValue.delete()),
+                "currentLiveRoomType" to (cleanRoomType ?: FieldValue.delete()),
+                "online" to true,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            runCatching {
+                db.collection("publicProfiles").document(myUid).update(pubUpdate).await()
+            }
+            runCatching {
+                db.collection("users").document(myUid).update(
+                    mapOf<String, Any>(
+                        "currentLiveRoomId" to (cleanRoomId ?: FieldValue.delete()),
+                        "online" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
         }
     }
 
@@ -168,7 +203,7 @@ class SocialEconomyRepository(context: Context) {
                     return@addSnapshotListener
                 }
                 val list = snap?.documents?.mapNotNull {
-                    it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    FirestoreProfileParser.safeToPublicProfile(it)
                 }?.sortedByDescending { it.online } ?: emptyList()
                 if (snap?.metadata?.isFromCache == false) {
                     val myUidNow = auth.currentUser?.uid
@@ -189,7 +224,7 @@ class SocialEconomyRepository(context: Context) {
             if (clean.isEmpty()) return@safeCall null
             val snap = db.collection("publicProfiles").document(clean).get().await()
             if (!snap.exists()) null
-            else snap.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            else FirestoreProfileParser.safeToPublicProfile(snap)
         }
 
     /** Paginated loader for directory browsing beyond the initial live window. */
@@ -207,7 +242,7 @@ class SocialEconomyRepository(context: Context) {
             }
         }
         query.get().await().documents.mapNotNull {
-            it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            FirestoreProfileParser.safeToPublicProfile(it)
         }
     }
 
@@ -264,7 +299,15 @@ class SocialEconomyRepository(context: Context) {
                     db.collection("publicProfiles")
                         .whereEqualTo("lalaId", candidate)
                         .limit(10)
-                ).mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                ).mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
+                    .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
+            }
+            numericId.takeIf { it.length in 4..18 }?.toLongOrNull()?.let { numCandidate ->
+                queryServerFirst(
+                    db.collection("publicProfiles")
+                        .whereEqualTo("lalaId", numCandidate)
+                        .limit(10)
+                ).mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
                     .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
             }
             if (strippedId.length >= 2) {
@@ -272,7 +315,7 @@ class SocialEconomyRepository(context: Context) {
                     db.collection("publicProfiles")
                         .whereEqualTo("lalaIdLower", strippedId)
                         .limit(10)
-                ).mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                ).mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
                     .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
             }
             if (q.length >= 6 && !q.contains(" ")) {
@@ -280,7 +323,7 @@ class SocialEconomyRepository(context: Context) {
                     val ref = db.collection("publicProfiles").document(q)
                     val snap = runCatching { ref.get(com.google.firebase.firestore.Source.SERVER).await() }
                         .getOrElse { ref.get().await() }
-                    val directDoc = snap.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    val directDoc = FirestoreProfileParser.safeToPublicProfile(snap)
                     if (directDoc != null && directDoc.userId.isNotBlank()) {
                         results[directDoc.userId] = directDoc
                     }
@@ -299,7 +342,7 @@ class SocialEconomyRepository(context: Context) {
                 idQuery = idQuery.startAfter(anchorDoc)
             }
             val idDocs = queryServerFirst(idQuery)
-            idDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            idDocs.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
                 .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
             if (idDocs.size >= safePageSize) {
                 hasMore = true
@@ -314,7 +357,7 @@ class SocialEconomyRepository(context: Context) {
                     .endAt(strippedId + "\uf8ff")
                     .limit(safePageSize)
             )
-            lowerIdDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            lowerIdDocs.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
                 .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
         }
 
@@ -328,7 +371,7 @@ class SocialEconomyRepository(context: Context) {
             nameLowerQuery = nameLowerQuery.startAfter(anchorDoc)
         }
         val nameLowerDocs = runCatching { nameLowerQuery.get().await().documents }.getOrDefault(emptyList())
-        nameLowerDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        nameLowerDocs.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
             .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
         if (nameLowerDocs.size >= safePageSize) {
             hasMore = true
@@ -348,7 +391,7 @@ class SocialEconomyRepository(context: Context) {
                         .limit(safePageSize)
                         .get().await().documents
                 }.getOrDefault(emptyList())
-                legacyDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                legacyDocs.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
                     .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
             }
         }
@@ -363,7 +406,7 @@ class SocialEconomyRepository(context: Context) {
                     .limit(12)
                     .get().await().documents
             }.getOrDefault(emptyList())
-            countryDocs.mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+            countryDocs.mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
                 .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
         }
 
@@ -371,14 +414,14 @@ class SocialEconomyRepository(context: Context) {
         //    (covers legacy prefixed lalaIds like "ID:20052849" or mid-word displayName searches)
         if (results.isEmpty() && anchorDoc == null && (numericId.length >= 2 || qLower.length >= 2)) {
             val sampleDocs = queryServerFirst(db.collection("publicProfiles").limit(400))
-                .mapNotNull { it.toObject(PublicProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .mapNotNull { FirestoreProfileParser.safeToPublicProfile(it) }
             GlobalUserSearchStore.rankPublicProfilesByQuery(sampleDocs, rawQuery)
                 .take(safePageSize.toInt())
                 .forEach { if (it.userId.isNotBlank()) results[it.userId] = it }
         }
 
         // 7) Privileged users-collection fallback for CEO/Staff (also auto-backfills missing publicProfiles)
-        val callerIsCeo = auth.currentUser?.email.equals("abudulrouf31@gmail.com", ignoreCase = true)
+        val callerIsCeo = auth.currentUser?.email.equals(CEO_ADMIN_EMAIL, ignoreCase = true)
         if (results.isEmpty() && anchorDoc == null && callerIsCeo) {
             val matchedUsers = linkedMapOf<String, UserProfile>()
             val userIdCandidates = linkedSetOf<String>().apply {
@@ -391,12 +434,17 @@ class SocialEconomyRepository(context: Context) {
             }
             for (cand in userIdCandidates) {
                 queryServerFirst(db.collection("users").whereEqualTo("lalaId", cand).limit(10))
-                    .mapNotNull { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .mapNotNull { FirestoreProfileParser.safeToUserProfile(it) }
+                    .forEach { if (it.userId.isNotBlank()) matchedUsers[it.userId] = it }
+            }
+            numericId.takeIf { it.length in 4..18 }?.toLongOrNull()?.let { numCandidate ->
+                queryServerFirst(db.collection("users").whereEqualTo("lalaId", numCandidate).limit(10))
+                    .mapNotNull { FirestoreProfileParser.safeToUserProfile(it) }
                     .forEach { if (it.userId.isNotBlank()) matchedUsers[it.userId] = it }
             }
             if (matchedUsers.isEmpty()) {
                 val allUsers = queryServerFirst(db.collection("users").limit(300))
-                    .mapNotNull { it.toObject(UserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .mapNotNull { FirestoreProfileParser.safeToUserProfile(it) }
                 allUsers.filter { CeoAdminEconomyEngine.matchUser(rawQuery, it) != null }
                     .take(safePageSize.toInt())
                     .forEach { if (it.userId.isNotBlank()) matchedUsers[it.userId] = it }

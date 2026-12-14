@@ -264,23 +264,29 @@ fun WalletScreen(
 
     BackHandler(onBack = onBack)
 
-    // Strict country matching: Pakistani users see ONLY Pakistani Coin Sellers, Indian users ONLY Indian Coin Sellers, etc.
     val userCountryItem = remember(userCountryCode) {
         CoinSellerCountryHelper.resolveCountry(userCountryCode.ifBlank { "PK" })
     }
+    var showAllCountrySellers by remember { mutableStateOf(false) }
     val profileByUid = remember(publicProfiles) { publicProfiles.associateBy { it.userId } }
-    val countryMatchedSellers = remember(officialCoinSellers, userCountryItem.isoCode) {
-        officialCoinSellers
-            .filter { it.active }
-            .filter { seller ->
-                val sellerIso = CoinSellerCountryHelper.normalizeIso(
-                    seller.countryCode.ifBlank { seller.countryName.ifBlank { "PK" } }
-                )
-                sellerIso.equals(userCountryItem.isoCode, ignoreCase = true)
-            }
+    val allActiveSellers = remember(officialCoinSellers) {
+        officialCoinSellers.filter { it.active }
     }
-    val filteredSellers = remember(countryMatchedSellers, profileByUid, selectedMerchantPayment, selectedAvailability, userCountryItem.isoCode) {
-        countryMatchedSellers
+    val countryMatchedSellers = remember(allActiveSellers, userCountryItem.isoCode) {
+        allActiveSellers.filter { seller ->
+            val sellerIso = CoinSellerCountryHelper.normalizeIso(
+                seller.countryCode.ifBlank { seller.countryName.ifBlank { "PK" } }
+            )
+            sellerIso.equals(userCountryItem.isoCode, ignoreCase = true)
+        }
+    }
+    // Automatically show all active Official Coin Sellers when no seller is registered specifically for the default country
+    val effectiveSellerPool = remember(showAllCountrySellers, countryMatchedSellers, allActiveSellers) {
+        if (showAllCountrySellers || countryMatchedSellers.isEmpty()) allActiveSellers else countryMatchedSellers
+    }
+    val showingAllSellers = showAllCountrySellers || countryMatchedSellers.isEmpty()
+    val filteredSellers = remember(effectiveSellerPool, profileByUid, selectedMerchantPayment, selectedAvailability, userCountryItem.isoCode) {
+        effectiveSellerPool
             .filter { seller ->
                 val isOnline = profileByUid[seller.sellerUid]?.online ?: seller.online
                 val availOk = selectedAvailability == MerchantAvailability.ALL || isOnline
@@ -294,7 +300,12 @@ fun WalletScreen(
                     })
                 availOk && payOk
             }
-            .sortedByDescending { it.todaySales.takeIf { s -> s > 0 } ?: it.totalOrders }
+            .sortedWith(
+                compareByDescending<CoinSeller> { seller ->
+                    val iso = CoinSellerCountryHelper.normalizeIso(seller.countryCode.ifBlank { seller.countryName })
+                    if (iso.equals(userCountryItem.isoCode, ignoreCase = true)) 1 else 0
+                }.thenByDescending { it.todaySales.takeIf { s -> s > 0 } ?: it.totalOrders }
+            )
     }
 
     val brand = LocalLalaBrand.current
@@ -929,6 +940,14 @@ fun WalletScreen(
                                 onClick = { showAvailabilitySheet = true },
                                 modifier = Modifier.testTag("merchant_filter_availability")
                             )
+                            if (allActiveSellers.size > countryMatchedSellers.size && countryMatchedSellers.isNotEmpty()) {
+                                MerchantFilterPill(
+                                    label = if (showAllCountrySellers) "All (${allActiveSellers.size})" else userCountryItem.isoCode,
+                                    active = showAllCountrySellers,
+                                    onClick = { showAllCountrySellers = !showAllCountrySellers },
+                                    modifier = Modifier.testTag("merchant_filter_all_countries")
+                                )
+                            }
                         }
                     }
 
@@ -959,7 +978,11 @@ fun WalletScreen(
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Text(
-                                            text = "${userCountryItem.flag} ${userCountryItem.name} Coin Sellers",
+                                            text = if (showingAllSellers) {
+                                                "Official Coin Sellers"
+                                            } else {
+                                                "${userCountryItem.flag} ${userCountryItem.name} Coin Sellers"
+                                            },
                                             color = if (brand.isDark) brand.gold else Color(0xFF4A2506),
                                             fontSize = 15.5.sp,
                                             fontWeight = FontWeight.ExtraBold,
@@ -981,7 +1004,11 @@ fun WalletScreen(
                                     }
                                 }
                                 Text(
-                                    text = "Official ${userCountryItem.name} Merchants · Direct WhatsApp & Supported Banks",
+                                    text = if (showingAllSellers) {
+                                        "Official LALA LIVE Coin Sellers · Direct WhatsApp & Supported Banks"
+                                    } else {
+                                        "Official ${userCountryItem.name} Merchants · Direct WhatsApp & Supported Banks"
+                                    },
                                     color = if (brand.isDark) brand.inkMuted else Color(0xFF9C7B52),
                                     fontSize = 11.5.sp,
                                     modifier = Modifier.padding(top = 3.dp, bottom = 12.dp)
@@ -1001,10 +1028,10 @@ fun WalletScreen(
                                         ) {
                                             Text(text = userCountryItem.flag, fontSize = 28.sp)
                                             Text(
-                                                text = if (countryMatchedSellers.isEmpty()) {
-                                                    "No Official Coin Sellers in ${userCountryItem.name} yet"
+                                                text = if (allActiveSellers.isEmpty()) {
+                                                    "No Official Coin Sellers available yet"
                                                 } else {
-                                                    "No ${userCountryItem.name} Coin Sellers match this filter"
+                                                    "No Coin Sellers match this filter"
                                                 },
                                                 color = RechargeInk,
                                                 fontSize = 14.sp,
@@ -1012,7 +1039,7 @@ fun WalletScreen(
                                                 textAlign = TextAlign.Center
                                             )
                                             Text(
-                                                text = "Only verified ${userCountryItem.flag} ${userCountryItem.name} Coin Sellers appointed by the CEO appear here.",
+                                                text = "Verified Official Coin Sellers appointed by the CEO appear here with their name and contact.",
                                                 color = RechargeMuted,
                                                 fontSize = 12.sp,
                                                 textAlign = TextAlign.Center
@@ -1025,9 +1052,12 @@ fun WalletScreen(
                                             val linkedProfile = profileByUid[seller.sellerUid]
                                             val isOnline = linkedProfile?.online ?: seller.online
                                             val avatarUri = linkedProfile?.avatarUri ?: seller.avatarUri
+                                            val resolvedName = seller.displayName.trim()
+                                                .ifBlank { linkedProfile?.displayName?.trim().orEmpty() }
+                                                .ifBlank { "Coin Seller ${seller.lalaId}" }
                                             MerchantSellerCard(
                                                 rank = idx + 1,
-                                                seller = seller,
+                                                seller = seller.copy(displayName = resolvedName),
                                                 avatarUri = avatarUri,
                                                 isOnline = isOnline,
                                                 onWhatsAppClick = {

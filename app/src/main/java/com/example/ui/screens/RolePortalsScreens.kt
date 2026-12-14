@@ -228,7 +228,7 @@ fun HostPortalScreen(
                     ) {
                         Icon(Icons.Default.WorkspacePremium, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Golden Host & 7-Day Task Center", fontWeight = FontWeight.Bold)
+                        Text("Host Daily Live Task Center", fontWeight = FontWeight.Bold)
                     }
                 }
             }

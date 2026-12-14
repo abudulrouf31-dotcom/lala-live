@@ -125,6 +125,8 @@ fun LiveUserProfileCardSheet(
     onHostOffSeat: (() -> Unit)? = null,
     onHostKick: (() -> Unit)? = null,
     onReportUser: (() -> Unit)? = null,
+    activeLiveRoom: LiveRoom? = null,
+    onJoinActiveLiveRoom: ((LiveRoom) -> Unit)? = null,
     onSendGift: () -> Unit,
     onOpenChat: () -> Unit,
     onDismiss: () -> Unit
@@ -191,16 +193,48 @@ fun LiveUserProfileCardSheet(
                     modifier = Modifier.align(Alignment.Center),
                     contentAlignment = Alignment.Center
                 ) {
-                    FramedUserAvatar(
-                        avatarUri = avatarUri,
-                        displayName = displayName,
-                        frameId = frameId,
-                        frameAssetUrl = frameAssetUrl,
-                        size = 82.dp,
-                        userLevel = wealthLevel,
-                        vipTier = vipTier
-                    )
+                    if (activeLiveRoom != null && onJoinActiveLiveRoom != null) {
+                        com.example.ui.components.TikTokLiveAvatarBadge(
+                            avatarUri = avatarUri,
+                            displayName = displayName,
+                            activeLiveRoom = activeLiveRoom,
+                            targetUid = targetUid,
+                            size = 82.dp,
+                            frameId = frameId,
+                            customFrameUrl = frameAssetUrl,
+                            onAvatarClick = {
+                                onDismiss()
+                                onJoinActiveLiveRoom(activeLiveRoom)
+                            },
+                            onJoinLiveRoom = { roomToJoin ->
+                                onDismiss()
+                                onJoinActiveLiveRoom(roomToJoin)
+                            }
+                        )
+                    } else {
+                        FramedUserAvatar(
+                            avatarUri = avatarUri,
+                            displayName = displayName,
+                            frameId = frameId,
+                            frameAssetUrl = frameAssetUrl,
+                            size = 82.dp,
+                            userLevel = wealthLevel,
+                            vipTier = vipTier
+                        )
+                    }
                 }
+            }
+
+            if (activeLiveRoom != null && onJoinActiveLiveRoom != null) {
+                Spacer(Modifier.height(10.dp))
+                com.example.ui.components.LivePresenceActionPill(
+                    activeLiveRoom = activeLiveRoom,
+                    targetUid = targetUid,
+                    onJoinLiveRoom = { roomToJoin ->
+                        onDismiss()
+                        onJoinActiveLiveRoom(roomToJoin)
+                    }
+                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -768,6 +802,7 @@ fun DynamicGiftWallBottomSheet(
     var receivedByName by remember(targetUid) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var isLoading by remember(targetUid) { mutableStateOf(true) }
 
+    val sheetContext = LocalContext.current
     LaunchedEffect(targetUid) {
         if (targetUid.isBlank()) {
             isLoading = false
@@ -775,7 +810,9 @@ fun DynamicGiftWallBottomSheet(
         }
         isLoading = true
         try {
-            val snap = FirebaseFirestore.getInstance()
+            val snap = FirebaseFirestore.getInstance(
+                sheetContext.getString(com.example.R.string.firestore_database_id)
+            )
                 .collection("giftTransactions")
                 .whereEqualTo("receiverUid", targetUid)
                 .limit(200)

@@ -652,21 +652,14 @@ fun ProfileScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             MeColorfulServiceTile(
-                                kind = MeColorfulIconKind.GAME,
-                                label = "Game",
-                                testTagName = "me_tile_game",
-                                onClick = { onNavigate(ProfileDestination.GAMES) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            MeColorfulServiceTile(
                                 kind = MeColorfulIconKind.BACKPACK,
                                 label = "Backpack",
                                 testTagName = "me_tile_backpack",
                                 onClick = { onNavigate(ProfileDestination.BAG) },
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth()) {
                             MeColorfulServiceTile(
                                 kind = MeColorfulIconKind.DRESS_STORE,
                                 label = "Dress Store",
@@ -689,6 +682,7 @@ fun ProfileScreen(
                                 onClick = { onNavigate(ProfileDestination.EVENT_CENTER) },
                                 modifier = Modifier.weight(1f)
                             )
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

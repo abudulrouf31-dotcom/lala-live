@@ -33,10 +33,12 @@ class EnterpriseViewModel(
         FirebaseFirestore.getInstance(application.getString(R.string.firestore_database_id))
     )
 
-    private val firebaseUser = Firebase.auth.currentUser
-    val isCeo: Boolean =
-        firebaseUser?.email?.equals(CEO_ADMIN_EMAIL, ignoreCase = true) == true &&
-            firebaseUser.isEmailVerified
+    private val firebaseUser
+        get() = Firebase.auth.currentUser
+    val isCeo: Boolean
+        get() = firebaseUser?.let {
+            it.email?.equals(CEO_ADMIN_EMAIL, ignoreCase = true) == true && it.isEmailVerified
+        } == true
 
     private val _snackbar = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbar: SharedFlow<String> = _snackbar.asSharedFlow()
@@ -189,14 +191,14 @@ class EnterpriseViewModel(
         _lookupNotFoundQuery.value = null
     }
 
-    fun searchTargetUser(query: String) {
-        searchTargetUser(query = query, showNotFoundToast = true)
-    }
-
-    fun searchTargetUser(query: String, showNotFoundToast: Boolean) {
-        val trimmed = query.trim()
+    fun searchTargetUser(
+        query: String,
+        showNotFoundToast: Boolean = true,
+        currentUserProfile: UserProfile? = null
+    ) {
+        val cleaned = CeoAdminEconomyEngine.cleanSearchText(query)
         lookupJob?.cancel()
-        if (trimmed.isEmpty()) {
+        if (cleaned.isEmpty()) {
             _isLookingUpUser.value = false
             _lookupUser.value = null
             _lookupNotFoundQuery.value = null
@@ -206,13 +208,36 @@ class EnterpriseViewModel(
             _isLookingUpUser.value = true
             _lookupNotFoundQuery.value = null
             try {
-                val found = repo.findUserByQuery(trimmed)
+                val localCandidates = buildList {
+                    if (currentUserProfile != null) add(currentUserProfile)
+                    addAll(_recentRegisteredUsers.value)
+                }
+                val found = repo.findUserByQuery(
+                    query = cleaned,
+                    currentUid = uid,
+                    localCandidates = localCandidates
+                )
                 _lookupUser.value = found
-                if (found == null) {
-                    _lookupNotFoundQuery.value = trimmed
-                    if (showNotFoundToast) {
-                        _snackbar.tryEmit("No user found for '$trimmed'")
+                if (found != null) {
+                    val foundUid = found.userId.ifBlank { found.id }
+                    val existing = _recentRegisteredUsers.value
+                    _recentRegisteredUsers.value = if (existing.any { it.userId.ifBlank { it.id } == foundUid }) {
+                        existing.map { if (it.userId.ifBlank { it.id } == foundUid) found else it }
+                    } else {
+                        listOf(found) + existing
                     }
+                } else {
+                    _lookupNotFoundQuery.value = cleaned
+                    if (showNotFoundToast) {
+                        _snackbar.tryEmit("No user found for '$cleaned'")
+                    }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _lookupNotFoundQuery.value = cleaned
+                if (showNotFoundToast) {
+                    _snackbar.tryEmit(e.message ?: "Search failed for '$cleaned'")
                 }
             } finally {
                 _isLookingUpUser.value = false
@@ -336,14 +361,25 @@ class EnterpriseViewModel(
                 )
                 res.onSuccess { receipt ->
                     val sign = if (direction == "add") "+" else "-"
+                    val resolvedUid = target.userId.ifBlank { target.id }
                     _lastTransferReceipt.value = "$receipt • $sign$amountCoins coins → ${target.displayName} (ID ${target.lalaId})"
                     _snackbar.tryEmit("CEO Coin Update Saved! Receipt $receipt ($sign$amountCoins coins)")
-                    val refreshed = repo.findUserByQuery(target.userId)
+                    val refreshed = repo.findUserByQuery(resolvedUid, currentUid = uid)
+                        ?: target.copy(
+                            coinsBalance = if (direction == "add") {
+                                target.coinsBalance + amountCoins
+                            } else {
+                                (target.coinsBalance - amountCoins).coerceAtLeast(0L)
+                            }
+                        )
                     _lookupUser.value = refreshed
-                    if (refreshed != null) {
-                        _recentRegisteredUsers.value = _recentRegisteredUsers.value.map {
-                            if (it.userId == refreshed.userId) refreshed else it
+                    val refUid = refreshed.userId.ifBlank { refreshed.id }
+                    _recentRegisteredUsers.value = if (_recentRegisteredUsers.value.any { it.userId.ifBlank { it.id } == refUid }) {
+                        _recentRegisteredUsers.value.map {
+                            if (it.userId.ifBlank { it.id } == refUid) refreshed else it
                         }
+                    } else {
+                        listOf(refreshed) + _recentRegisteredUsers.value
                     }
                 }.onFailure { err ->
                     _snackbar.tryEmit(err.message ?: "CEO coin adjustment failed")
@@ -359,13 +395,41 @@ class EnterpriseViewModel(
         _lookupNotFoundQuery.value = null
     }
 
-    fun loadRecentRegisteredUsers(limit: Int = 50) {
+    fun loadRecentRegisteredUsers(
+        limit: Int = 60,
+        currentUserProfile: UserProfile? = null
+    ) {
         if (!isCeo) return
         viewModelScope.launch {
             _isLoadingRecentUsers.value = true
             try {
-                repo.listRecentRegisteredUsers(limit)
-                    .onSuccess { _recentRegisteredUsers.value = it }
+                repo.listRecentRegisteredUsers(limit = limit, currentUid = uid)
+                    .onSuccess { list ->
+                        val merged = linkedMapOf<String, UserProfile>()
+                        list.forEach { u ->
+                            val key = u.userId.ifBlank { u.id }
+                            if (key.isNotBlank()) merged[key] = u
+                        }
+                        if (currentUserProfile != null) {
+                            val selfKey = currentUserProfile.userId.ifBlank { currentUserProfile.id }
+                            if (selfKey.isNotBlank() && !merged.containsKey(selfKey)) {
+                                merged[selfKey] = currentUserProfile
+                            }
+                        }
+                        _recentRegisteredUsers.value = merged.values.sortedWith(
+                            compareByDescending<UserProfile> {
+                                it.userId == uid || it.id == uid
+                            }.thenByDescending {
+                                it.updatedAt?.seconds ?: it.createdAt?.seconds ?: 0L
+                            }
+                        )
+                    }
+                    .onFailure { err ->
+                        if (currentUserProfile != null && _recentRegisteredUsers.value.isEmpty()) {
+                            _recentRegisteredUsers.value = listOf(currentUserProfile)
+                        }
+                        _snackbar.tryEmit("Unable to load all users: ${err.message ?: "Check connection"}")
+                    }
             } finally {
                 _isLoadingRecentUsers.value = false
             }

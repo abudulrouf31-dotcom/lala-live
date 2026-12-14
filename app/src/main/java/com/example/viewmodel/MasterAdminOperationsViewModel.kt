@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.ResilientFlow.resilient
 import com.example.data.AdminPermission
+import com.example.data.CeoAdminEconomyEngine
 import com.example.data.CoinSeller
 import com.example.data.EnterpriseRepository
 import com.example.data.LalaRepository
@@ -160,7 +161,7 @@ class MasterAdminOperationsViewModel(application: Application) : AndroidViewMode
     }
 
     fun searchUser(query: String) {
-        val trimmed = query.trim()
+        val trimmed = CeoAdminEconomyEngine.cleanSearchText(query)
         if (trimmed.isEmpty()) {
             _selectedUser.value = null
             return
@@ -168,10 +169,15 @@ class MasterAdminOperationsViewModel(application: Application) : AndroidViewMode
         viewModelScope.launch {
             _searchingUser.value = true
             try {
-                val found = enterpriseRepo.findUserByQuery(trimmed)
+                // Instant local cache hit check (including Urdu/Arabic digits & ID: prefixes)
+                val localHit = _allUsers.value
+                    .mapNotNull { u -> CeoAdminEconomyEngine.matchUser(trimmed, u)?.let { u to it } }
+                    .maxByOrNull { it.second.score }
+                    ?.first
+                val found = enterpriseRepo.findUserByQuery(trimmed) ?: localHit
                 _selectedUser.value = found
                 if (found == null) {
-                    _opStatus.value = false to "No user found for '$trimmed'"
+                    _opStatus.value = false to "No user found for '$trimmed'. Tap 'Sync IDs' or check the numeric ID."
                 }
             } finally {
                 _searchingUser.value = false

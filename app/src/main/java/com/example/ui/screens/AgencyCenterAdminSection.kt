@@ -193,11 +193,27 @@ internal fun AgencyCenterAdminSection(
                         }
 
                         if (allUsers.isNotEmpty()) {
+                            val quickMatches = remember(allUsers, userSearchInput) {
+                                val trimmed = userSearchInput.trim()
+                                if (trimmed.isBlank()) {
+                                    allUsers.take(25)
+                                } else {
+                                    allUsers.filter { com.example.data.CeoAdminEconomyEngine.matchUser(it, trimmed).matched }.take(25)
+                                }
+                            }
                             Spacer(Modifier.height(8.dp))
-                            Text("Quick Select Registered User:", color = AdminMuted, fontSize = 11.sp)
+                            Text(
+                                text = if (userSearchInput.isBlank()) {
+                                    "Quick Select Registered User:"
+                                } else {
+                                    "Matching Users (${quickMatches.size}):"
+                                },
+                                color = AdminMuted,
+                                fontSize = 11.sp
+                            )
                             Spacer(Modifier.height(4.dp))
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(allUsers.take(25), key = { it.userId }) { u ->
+                                items(quickMatches, key = { it.userId }) { u ->
                                     val numericId = AgencyCenterEngine.resolveCanonicalAgencyCode(u.lalaId, u.userId)
                                     FilterChip(
                                         selected = selectedUser?.userId == u.userId,

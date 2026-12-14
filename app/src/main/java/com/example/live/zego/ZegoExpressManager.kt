@@ -8,7 +8,12 @@ import com.example.data.live.NetworkQualityLevel
 import com.example.live.network.LiveReconnectCoordinator
 import com.example.live.network.LiveStreamQualityOptimizer
 import com.example.live.network.LiveStreamTelemetry
+import com.example.live.network.NetworkTransportType
+import com.example.live.network.StreamRecoveryAction
 import com.example.live.network.VideoQualityLadder
+import com.example.live.network.ZegoRecoveryPhase
+import com.example.live.network.ZegoRecoverySnapshot
+import com.example.live.network.ZegoStreamRecoveryController
 import im.zego.zegoexpress.ZegoExpressEngine
 import im.zego.zegoexpress.ZegoMediaPlayer
 import im.zego.zegoexpress.callback.IZegoEventHandler
@@ -75,10 +80,13 @@ class ZegoExpressManager(
         appSignRaw = null,
         enableFirebaseFunctionsAuth = true
     ),
-    private val reconnectCoordinator: LiveReconnectCoordinator = LiveReconnectCoordinator()
+    private val reconnectCoordinator: LiveReconnectCoordinator = LiveReconnectCoordinator(),
+    private val recoveryController: ZegoStreamRecoveryController = ZegoStreamRecoveryController()
 ) {
     companion object {
         private const val TAG = "ZegoExpressManager"
+        private const val RECOVERED_BADGE_HOLD_MS = 2_400L
+        private const val PUBLISH_RECOVERY_WATCHDOG_MS = 5_000L
     }
 
     private data class ActiveSessionSpec(
@@ -100,6 +108,12 @@ class ZegoExpressManager(
     private var mediaPlayer: ZegoMediaPlayer? = null
     private var activeJoinJob: Job? = null
     private var reconnectJob: Job? = null
+    private var sdkReconnectWatchdogJob: Job? = null
+    private var publishRecoveryWatchdogJob: Job? = null
+    private var tokenRenewalJob: Job? = null
+    private var recoveryBadgeClearJob: Job? = null
+    private var transportHandoffCheckJob: Job? = null
+    private val playerRetryJobs = ConcurrentHashMap<String, Job>()
 
     private var localPreviewViewRef: WeakReference<TextureView>? = null
     private var isLocalPreviewStreaming: Boolean = false
@@ -165,58 +179,128 @@ class ZegoExpressManager(
                     _state.update { it.copy(connectionState = ZegoConnectionState.CONNECTING, lastError = null) }
                 }
                 ZegoRoomStateChangedReason.LOGINED -> {
-                    reconnectJob?.cancel()
+                    cancelRecoveryTimers()
                     reconnectCoordinator.markSessionConnected()
+                    recoveryController.markSdkConnected()
+                    val now = System.currentTimeMillis()
+                    val wasRecovering = _state.value.recovery.phase != ZegoRecoveryPhase.HEALTHY
                     _state.update {
                         it.copy(
                             connectionState = ZegoConnectionState.CONNECTED,
                             networkQuality = NetworkQualityLevel.EXCELLENT,
                             autoReconnectAttempt = 0,
+                            recovery = if (wasRecovering) {
+                                ZegoRecoverySnapshot(
+                                    phase = ZegoRecoveryPhase.RECOVERED,
+                                    statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                                        ZegoRecoveryPhase.RECOVERED, 0, 5
+                                    ),
+                                    recoveredAtMillis = now
+                                )
+                            } else {
+                                ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY)
+                            },
                             lastError = null
                         )
                     }
+                    if (wasRecovering) scheduleRecoveredClear(now)
                     applyBeautySettingsInternal(_state.value.beautySettings)
                 }
                 ZegoRoomStateChangedReason.RECONNECTING -> {
-                    _state.update {
-                        it.copy(
+                    val now = System.currentTimeMillis()
+                    recoveryController.markSdkReconnectingStarted(now)
+                    _state.update { cur ->
+                        val startedAt = cur.recovery.reconnectingSinceMillis.takeIf { it > 0L } ?: now
+                        cur.copy(
                             connectionState = ZegoConnectionState.RECONNECTING,
-                            networkQuality = NetworkQualityLevel.RECONNECTING
+                            networkQuality = NetworkQualityLevel.RECONNECTING,
+                            recovery = ZegoRecoverySnapshot(
+                                phase = ZegoRecoveryPhase.RECONNECTING_SDK,
+                                attempt = cur.autoReconnectAttempt,
+                                statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                                    ZegoRecoveryPhase.RECONNECTING_SDK, cur.autoReconnectAttempt, 5
+                                ),
+                                reconnectingSinceMillis = startedAt
+                            ),
+                            telemetry = cur.telemetry.copy(
+                                adaptiveNotice = "Network fluctuating — reconnecting stream..."
+                            ),
+                            lastError = null
                         )
+                    }
+                    if (!roomID.isNullOrBlank()) {
+                        startSdkReconnectWatchdog(roomID)
                     }
                 }
                 ZegoRoomStateChangedReason.RECONNECTED -> {
-                    reconnectJob?.cancel()
+                    cancelRecoveryTimers()
                     reconnectCoordinator.markSessionConnected()
+                    recoveryController.markSdkConnected()
+                    val now = System.currentTimeMillis()
                     _state.update {
                         it.copy(
                             connectionState = ZegoConnectionState.CONNECTED,
                             networkQuality = NetworkQualityLevel.GOOD,
                             autoReconnectAttempt = 0,
+                            recovery = ZegoRecoverySnapshot(
+                                phase = ZegoRecoveryPhase.RECOVERED,
+                                statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                                    ZegoRecoveryPhase.RECOVERED, 0, 5
+                                ),
+                                recoveredAtMillis = now
+                            ),
+                            telemetry = it.telemetry.copy(adaptiveNotice = null),
                             lastError = null
                         )
                     }
+                    scheduleRecoveredClear(now)
                     rebindActiveSurfacesAfterReconnect()
                 }
                 ZegoRoomStateChangedReason.LOGIN_FAILED,
                 ZegoRoomStateChangedReason.RECONNECT_FAILED -> {
-                    _state.update {
-                        it.copy(
-                            connectionState = ZegoConnectionState.ERROR,
-                            networkQuality = NetworkQualityLevel.RECONNECTING,
-                            lastError = "RTC connection interrupted (code $errorCode)"
-                        )
+                    sdkReconnectWatchdogJob?.cancel()
+                    val recoverable = ZegoStreamRecoveryController.isRecoverableErrorCode(errorCode)
+                    if (recoverable) {
+                        _state.update { cur ->
+                            val now = System.currentTimeMillis()
+                            cur.copy(
+                                connectionState = ZegoConnectionState.RECONNECTING,
+                                networkQuality = NetworkQualityLevel.RECONNECTING,
+                                recovery = cur.recovery.copy(
+                                    phase = ZegoRecoveryPhase.RECONNECTING_SESSION,
+                                    reconnectingSinceMillis = cur.recovery.reconnectingSinceMillis.takeIf { it > 0L } ?: now
+                                ),
+                                lastError = null
+                            )
+                        }
+                        scheduleAutoReconnect(resetBudget = false)
+                    } else {
+                        _state.update {
+                            it.copy(
+                                connectionState = ZegoConnectionState.ERROR,
+                                networkQuality = NetworkQualityLevel.RECONNECTING,
+                                recovery = ZegoRecoverySnapshot(
+                                    phase = ZegoRecoveryPhase.NEEDS_MANUAL_RETRY,
+                                    statusMessage = "Stream auth issue (code $errorCode)"
+                                ),
+                                lastError = "RTC connection error (code $errorCode)"
+                            )
+                        }
                     }
-                    scheduleAutoReconnect(resetBudget = false)
                 }
                 ZegoRoomStateChangedReason.KICK_OUT -> {
-                    reconnectJob?.cancel()
+                    cancelRecoveryTimers()
                     reconnectCoordinator.markExplicitExit()
+                    recoveryController.resetAll()
                     _state.update {
                         it.copy(
                             connectionState = ZegoConnectionState.DISCONNECTED,
                             isPublishing = false,
                             autoReconnectAttempt = 0,
+                            recovery = ZegoRecoverySnapshot(
+                                phase = ZegoRecoveryPhase.NEEDS_MANUAL_RETRY,
+                                statusMessage = "Disconnected from live room"
+                            ),
                             lastError = "Disconnected from RTC room (code $errorCode)"
                         )
                     }
@@ -227,7 +311,8 @@ class ZegoExpressManager(
                         it.copy(
                             connectionState = ZegoConnectionState.IDLE,
                             isPublishing = false,
-                            remoteStreams = emptyList()
+                            remoteStreams = emptyList(),
+                            recovery = ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY)
                         )
                     }
                 }
@@ -241,16 +326,9 @@ class ZegoExpressManager(
             val role = _state.value.role
             val streamId = _state.value.localStreamId
             Log.d(TAG, "Token expiring in ${remainTimeInSecond}s for room=$targetRoomId; renewing...")
-            scope.launch {
-                tokenClient.fetchRoomToken(targetRoomId, role, streamId)
-                    .onSuccess { issued ->
-                        runCatching { engine?.renewToken(targetRoomId, issued.token) }
-                            .onFailure { Log.e(TAG, "renewToken failed: ${it.message}") }
-                    }
-                    .onFailure { err ->
-                        Log.e(TAG, "Token refresh request failed: ${err.message}")
-                        _state.update { it.copy(lastError = "Token renewal delayed: ${err.message}") }
-                    }
+            tokenRenewalJob?.cancel()
+            tokenRenewalJob = scope.launch {
+                renewRoomTokenWithRetry(targetRoomId, role, streamId)
             }
         }
 
@@ -306,6 +384,8 @@ class ZegoExpressManager(
                 ZegoUpdateType.DELETE -> {
                     val removedIds = streams.mapNotNull { it.streamID }.toSet()
                     removedIds.forEach { sid ->
+                        playerRetryJobs.remove(sid)?.cancel()
+                        recoveryController.removePlayerStream(sid)
                         runCatching { engine?.stopPlayingStream(sid) }
                         playingStreamIds.remove(sid)
                         remoteVideoViews.remove(sid)
@@ -329,22 +409,78 @@ class ZegoExpressManager(
         ) {
             val publishing = state == ZegoPublisherState.PUBLISHING && errorCode == 0
             val resolvedSid = streamID?.takeIf { it.isNotBlank() } ?: _state.value.localStreamId.orEmpty()
+            val now = System.currentTimeMillis()
+            val prevPhase = _state.value.recovery.phase
+            val isMidBroadcastRequesting = state == ZegoPublisherState.PUBLISH_REQUESTING &&
+                recoveryController.wasPublishingBeforeFluctuation() &&
+                activeZegoRoomId != null
+
+            if (publishing) {
+                publishRecoveryWatchdogJob?.cancel()
+                recoveryController.markPublisherActive()
+            }
+
             _state.update { current ->
+                val nextRecovery = when {
+                    publishing && (prevPhase.isRecovering || prevPhase == ZegoRecoveryPhase.NETWORK_FLUCTUATING) ->
+                        ZegoRecoverySnapshot(
+                            phase = ZegoRecoveryPhase.RECOVERED,
+                            statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                                ZegoRecoveryPhase.RECOVERED, 0, 5
+                            ),
+                            recoveredAtMillis = now
+                        )
+                    publishing -> ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY)
+                    isMidBroadcastRequesting -> ZegoRecoverySnapshot(
+                        phase = ZegoRecoveryPhase.RECONNECTING_SDK,
+                        attempt = current.autoReconnectAttempt,
+                        statusMessage = "Reconnecting broadcast stream...",
+                        reconnectingSinceMillis = current.recovery.reconnectingSinceMillis.takeIf { it > 0L } ?: now
+                    )
+                    else -> current.recovery
+                }
                 current.copy(
                     isPublishing = publishing,
-                    lastError = if (errorCode != 0) "Publish issue (code $errorCode)" else if (publishing) null else current.lastError
+                    recovery = nextRecovery,
+                    lastError = when {
+                        publishing -> null
+                        errorCode != 0 && !ZegoStreamRecoveryController.isRecoverableErrorCode(errorCode) ->
+                            "Publish issue (code $errorCode)"
+                        else -> current.lastError
+                    }
                 )
             }
+
             if (publishing && resolvedSid.isNotBlank()) {
+                if (prevPhase.isRecovering || prevPhase == ZegoRecoveryPhase.NETWORK_FLUCTUATING) {
+                    scheduleRecoveredClear(now)
+                }
                 pendingPublishDeferred?.complete(Result.success(resolvedSid))
                 pendingPublishDeferred = null
+            } else if (isMidBroadcastRequesting && resolvedSid.isNotBlank()) {
+                startPublishRecoveryWatchdog(resolvedSid)
             } else if (errorCode != 0 && state == ZegoPublisherState.NO_PUBLISH) {
                 pendingPublishDeferred?.complete(
                     Result.failure(IllegalStateException("Stream publish failed (code $errorCode)"))
                 )
                 pendingPublishDeferred = null
-                if (_state.value.role.canPublish) {
-                    scheduleAutoReconnect(resetBudget = false)
+                if (_state.value.role.canPublish && activeZegoRoomId != null) {
+                    if (ZegoStreamRecoveryController.isRecoverableErrorCode(errorCode)) {
+                        if (_state.value.connectionState == ZegoConnectionState.CONNECTED) {
+                            softRepublishCurrentStream()
+                        } else {
+                            scheduleAutoReconnect(resetBudget = false)
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                recovery = ZegoRecoverySnapshot(
+                                    phase = ZegoRecoveryPhase.NEEDS_MANUAL_RETRY,
+                                    statusMessage = "Broadcast publish rejected (code $errorCode)"
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -357,21 +493,65 @@ class ZegoExpressManager(
         ) {
             val sid = streamID ?: return
             val isPlaying = state == ZegoPlayerState.PLAYING && errorCode == 0
+            val now = System.currentTimeMillis()
+            val curBefore = _state.value
+
+            if (isPlaying) {
+                playerRetryJobs.remove(sid)?.cancel()
+                recoveryController.markPlayerStreamHealthy(sid)
+            }
+
             _state.update { current ->
+                val viewerRecovering = !current.role.canPublish &&
+                    (current.recovery.phase.isRecovering || current.recovery.phase == ZegoRecoveryPhase.NETWORK_FLUCTUATING)
+                val nextRecovery = when {
+                    isPlaying && viewerRecovering -> ZegoRecoverySnapshot(
+                        phase = ZegoRecoveryPhase.RECOVERED,
+                        statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                            ZegoRecoveryPhase.RECOVERED, 0, 5
+                        ),
+                        recoveredAtMillis = now
+                    )
+                    state == ZegoPlayerState.PLAY_REQUESTING &&
+                        !current.role.canPublish &&
+                        current.connectionState == ZegoConnectionState.CONNECTED &&
+                        current.recovery.phase == ZegoRecoveryPhase.HEALTHY ->
+                        ZegoRecoverySnapshot(
+                            phase = ZegoRecoveryPhase.NETWORK_FLUCTUATING,
+                            statusMessage = "Buffering — stabilizing live stream...",
+                            reconnectingSinceMillis = now
+                        )
+                    else -> current.recovery
+                }
                 current.copy(
                     remoteStreams = current.remoteStreams.map {
                         if (it.streamId == sid) it.copy(playing = isPlaying) else it
-                    }
+                    },
+                    recovery = nextRecovery
                 )
             }
-            // Automatic viewer playback recovery if playback drops while still connected to the room
+
+            if (isPlaying && !curBefore.role.canPublish &&
+                (curBefore.recovery.phase.isRecovering || curBefore.recovery.phase == ZegoRecoveryPhase.NETWORK_FLUCTUATING)
+            ) {
+                scheduleRecoveredClear(now)
+            }
+
+            // Bounded exponential per-stream playback recovery if playback drops while connected
             if (errorCode != 0 && state == ZegoPlayerState.NO_PLAY && activeZegoRoomId != null && playingStreamIds.contains(sid)) {
-                Log.w(TAG, "Playback interrupted for stream=$sid code=$errorCode; retrying...")
-                scope.launch {
-                    delay(1200L)
-                    if (activeZegoRoomId != null && playingStreamIds.contains(sid)) {
-                        startPlayingInternal(sid, remoteVideoViews[sid]?.get(), forceRebind = true)
+                val retryDelayMs = recoveryController.nextPlayerRetryDelayMs(sid)
+                if (retryDelayMs != null) {
+                    Log.w(TAG, "Playback interrupted for stream=$sid code=$errorCode; retrying in ${retryDelayMs}ms")
+                    playerRetryJobs.remove(sid)?.cancel()
+                    playerRetryJobs[sid] = scope.launch {
+                        delay(retryDelayMs)
+                        if (activeZegoRoomId != null && playingStreamIds.contains(sid)) {
+                            startPlayingInternal(sid, remoteVideoViews[sid]?.get(), forceRebind = true)
+                        }
                     }
+                } else if (ZegoStreamNaming.isHostStreamId(sid) && !_state.value.role.canPublish) {
+                    Log.w(TAG, "Per-stream playback retries exhausted for host stream=$sid; refreshing session")
+                    scheduleAutoReconnect(resetBudget = false)
                 }
             }
         }
@@ -401,6 +581,19 @@ class ZegoExpressManager(
                 applyVideoConfigPresetInternal(decision.nextPreset)
             }
 
+            val stallAction = if (cur.connectionState == ZegoConnectionState.CONNECTED) {
+                recoveryController.recordPublisherTelemetry(
+                    uploadKbps = q.videoKBPS.coerceAtLeast(0.0),
+                    uploadFps = q.videoSendFPS.coerceAtLeast(0.0),
+                    isVideoRoom = cur.isVideoRoom,
+                    cameraEnabled = cur.cameraEnabled,
+                    isPublishing = cur.isPublishing,
+                    nowMs = now
+                )
+            } else {
+                StreamRecoveryAction.NONE
+            }
+
             _state.update { state ->
                 val nextEffective = decision?.nextPreset ?: state.telemetry.effectiveVideoPreset
                 val nextNotice = when {
@@ -408,9 +601,26 @@ class ZegoExpressManager(
                     mappedLevel == NetworkQualityLevel.EXCELLENT && nextEffective == state.telemetry.userTargetPreset -> null
                     else -> state.telemetry.adaptiveNotice
                 }
+                val nextRecovery = when {
+                    state.connectionState == ZegoConnectionState.CONNECTED &&
+                        (mappedLevel == NetworkQualityLevel.RECONNECTING || lossPct >= 10.0) &&
+                        state.recovery.phase == ZegoRecoveryPhase.HEALTHY ->
+                        ZegoRecoverySnapshot(
+                            phase = ZegoRecoveryPhase.NETWORK_FLUCTUATING,
+                            statusMessage = "Weak signal — stabilizing stream...",
+                            reconnectingSinceMillis = now
+                        )
+                    state.connectionState == ZegoConnectionState.CONNECTED &&
+                        (mappedLevel == NetworkQualityLevel.EXCELLENT || mappedLevel == NetworkQualityLevel.GOOD) &&
+                        lossPct < 4.0 &&
+                        state.recovery.phase == ZegoRecoveryPhase.NETWORK_FLUCTUATING ->
+                        ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY)
+                    else -> state.recovery
+                }
                 state.copy(
                     networkQuality = mappedLevel,
                     videoQualityPreset = nextEffective,
+                    recovery = nextRecovery,
                     telemetry = state.telemetry.copy(
                         uploadKbps = q.videoKBPS.coerceAtLeast(0.0),
                         uploadFps = q.videoSendFPS.coerceAtLeast(0.0),
@@ -424,13 +634,39 @@ class ZegoExpressManager(
                     )
                 )
             }
+
+            when (stallAction) {
+                StreamRecoveryAction.SOFT_REPUBLISH -> {
+                    Log.w(TAG, "Detected silent publisher stall; performing soft republish")
+                    softRepublishCurrentStream()
+                }
+                StreamRecoveryAction.FULL_RECONNECT -> {
+                    Log.w(TAG, "Repeated publisher stall detected; escalating to session reconnect")
+                    reconnectCurrentSession(resetRetryBudget = false)
+                }
+                else -> Unit
+            }
         }
 
         override fun onPlayerQualityUpdate(streamID: String?, quality: ZegoPlayStreamQuality?) {
             val q = quality ?: return
+            val sid = streamID.orEmpty()
             val mappedLevel = mapQuality(q.level)
             val lossPct = (q.packetLostRate * 100.0).coerceIn(0.0, 100.0)
             val now = System.currentTimeMillis()
+            val cur = _state.value
+
+            val playerStallAction = if (cur.connectionState == ZegoConnectionState.CONNECTED && sid.isNotBlank()) {
+                recoveryController.recordPlayerTelemetry(
+                    streamId = sid,
+                    downloadKbps = q.videoKBPS.coerceAtLeast(0.0),
+                    downloadFps = q.videoRenderFPS.coerceAtLeast(0.0),
+                    isVideoRoom = cur.isVideoRoom,
+                    nowMs = now
+                )
+            } else {
+                StreamRecoveryAction.NONE
+            }
 
             _state.update { state ->
                 val effectiveNet = if (state.isPublishing) state.networkQuality else mappedLevel
@@ -440,8 +676,25 @@ class ZegoExpressManager(
                     !state.isPublishing && mappedLevel == NetworkQualityLevel.EXCELLENT -> null
                     else -> state.telemetry.adaptiveNotice
                 }
+                val nextRecovery = when {
+                    !state.isPublishing && state.connectionState == ZegoConnectionState.CONNECTED &&
+                        (mappedLevel == NetworkQualityLevel.RECONNECTING || q.videoBreakRate >= 4.0 || lossPct >= 10.0) &&
+                        state.recovery.phase == ZegoRecoveryPhase.HEALTHY ->
+                        ZegoRecoverySnapshot(
+                            phase = ZegoRecoveryPhase.NETWORK_FLUCTUATING,
+                            statusMessage = "Weak signal — buffering protection active",
+                            reconnectingSinceMillis = now
+                        )
+                    !state.isPublishing && state.connectionState == ZegoConnectionState.CONNECTED &&
+                        (mappedLevel == NetworkQualityLevel.EXCELLENT || mappedLevel == NetworkQualityLevel.GOOD) &&
+                        lossPct < 4.0 &&
+                        state.recovery.phase == ZegoRecoveryPhase.NETWORK_FLUCTUATING ->
+                        ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY)
+                    else -> state.recovery
+                }
                 state.copy(
                     networkQuality = effectiveNet,
+                    recovery = nextRecovery,
                     telemetry = state.telemetry.copy(
                         downloadKbps = q.videoKBPS.coerceAtLeast(0.0),
                         downloadFps = q.videoRenderFPS.coerceAtLeast(0.0),
@@ -455,23 +708,57 @@ class ZegoExpressManager(
                     )
                 )
             }
+
+            when (playerStallAction) {
+                StreamRecoveryAction.SOFT_REPLAY -> {
+                    if (activeZegoRoomId != null && sid.isNotBlank()) {
+                        Log.w(TAG, "Detected silent playback stall for $sid; performing soft replay")
+                        startPlayingInternal(sid, remoteVideoViews[sid]?.get(), forceRebind = true)
+                    }
+                }
+                StreamRecoveryAction.FULL_RECONNECT -> {
+                    if (activeZegoRoomId != null && !cur.role.canPublish) {
+                        Log.w(TAG, "Repeated playback stall detected; escalating to session reconnect")
+                        reconnectCurrentSession(resetRetryBudget = false)
+                    }
+                }
+                else -> Unit
+            }
         }
 
         override fun onNetworkModeChanged(mode: ZegoNetworkMode?) {
             Log.d(TAG, "onNetworkModeChanged mode=$mode")
+            val activeRoom = activeZegoRoomId
             if (mode == ZegoNetworkMode.OFFLINE) {
+                reconnectJob?.cancel()
+                val now = System.currentTimeMillis()
                 _state.update {
                     it.copy(
                         networkQuality = NetworkQualityLevel.RECONNECTING,
+                        recovery = ZegoRecoverySnapshot(
+                            phase = ZegoRecoveryPhase.RECONNECTING_SDK,
+                            attempt = it.autoReconnectAttempt,
+                            statusMessage = "Network offline — waiting to reconnect",
+                            reconnectingSinceMillis = it.recovery.reconnectingSinceMillis.takeIf { ts -> ts > 0L } ?: now
+                        ),
                         telemetry = it.telemetry.copy(adaptiveNotice = "Network offline — waiting to reconnect")
                     )
                 }
-            } else if (mode != null && activeZegoRoomId != null &&
-                (_state.value.connectionState == ZegoConnectionState.ERROR ||
-                    _state.value.connectionState == ZegoConnectionState.DISCONNECTED ||
-                    _state.value.connectionState == ZegoConnectionState.RECONNECTING)
-            ) {
-                reconnectCurrentSession(resetRetryBudget = true)
+            } else if (mode != null && activeRoom != null) {
+                val cur = _state.value
+                // If ZEGOCLOUD's built-in fast reconnect is already running within its grace window,
+                // let it finish smoothly without logging out or interrupting the camera preview!
+                if (recoveryController.shouldDeferToNativeSdkReconnect(cur.connectionState)) {
+                    startSdkReconnectWatchdog(activeRoom)
+                    return
+                }
+                if (cur.connectionState == ZegoConnectionState.ERROR ||
+                    cur.connectionState == ZegoConnectionState.DISCONNECTED ||
+                    cur.connectionState == ZegoConnectionState.RECONNECTING ||
+                    cur.recovery.phase == ZegoRecoveryPhase.NEEDS_MANUAL_RETRY
+                ) {
+                    reconnectCurrentSession(resetRetryBudget = true)
+                }
             }
         }
 
@@ -817,6 +1104,10 @@ class ZegoExpressManager(
         activeJoinJob?.cancel()
         val previousRoomId = activeZegoRoomId ?: current.activeRoomId
         val isSwitchingRooms = previousRoomId != null && previousRoomId != roomId
+        if (isSwitchingRooms) {
+            cancelRecoveryTimers()
+            recoveryController.resetAll()
+        }
         if (previousRoomId != null && (isSwitchingRooms || forceReconnect)) {
             logoutBeforeSwitchOrReconnect(previousRoomId, isRoomSwitch = isSwitchingRooms)
         }
@@ -827,6 +1118,8 @@ class ZegoExpressManager(
         } else {
             null
         }
+        val now = System.currentTimeMillis()
+        val attemptNum = reconnectCoordinator.currentAttempt()
 
         _state.update {
             it.copy(
@@ -847,6 +1140,21 @@ class ZegoExpressManager(
                 micMuted = micMuted,
                 isPreLivePreviewActive = false,
                 remoteStreams = if (forceReconnect) it.remoteStreams else emptyList(),
+                recovery = if (forceReconnect) {
+                    ZegoRecoverySnapshot(
+                        phase = ZegoRecoveryPhase.RECONNECTING_SESSION,
+                        attempt = attemptNum,
+                        maxAttempts = 5,
+                        statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                            ZegoRecoveryPhase.RECONNECTING_SESSION,
+                            attemptNum,
+                            5
+                        ),
+                        reconnectingSinceMillis = it.recovery.reconnectingSinceMillis.takeIf { ts -> ts > 0L } ?: now
+                    )
+                } else {
+                    ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY)
+                },
                 lastError = null
             )
         }
@@ -872,17 +1180,17 @@ class ZegoExpressManager(
                     .onFailure { err ->
                         val msg = err.message ?: "Unable to fetch live streaming token"
                         Log.w(TAG, "Token fetch failed for room=$roomId: $msg")
-                        _state.update {
-                            it.copy(
-                                connectionState = ZegoConnectionState.ERROR,
-                                lastError = msg
-                            )
-                        }
                         if (pendingPublishDeferred != null) {
+                            _state.update {
+                                it.copy(
+                                    connectionState = ZegoConnectionState.ERROR,
+                                    lastError = msg
+                                )
+                            }
                             pendingPublishDeferred?.complete(Result.failure(IllegalStateException(msg)))
                             pendingPublishDeferred = null
                         } else {
-                            scheduleAutoReconnect(resetBudget = false)
+                            scheduleAutoReconnect(resetBudget = false, fallbackErrorMessage = msg)
                         }
                     }
                     .onSuccess { issued ->
@@ -932,7 +1240,15 @@ class ZegoExpressManager(
         authToken: String?,
         canPublishAllowed: Boolean
     ) {
-        _state.update { it.copy(connectionState = ZegoConnectionState.CONNECTING) }
+        _state.update {
+            it.copy(
+                connectionState = if (it.connectionState == ZegoConnectionState.RECONNECTING) {
+                    ZegoConnectionState.RECONNECTING
+                } else {
+                    ZegoConnectionState.CONNECTING
+                }
+            )
+        }
         val roomConfig = ZegoRoomConfig().apply {
             isUserStatusNotify = true
             if (!authToken.isNullOrBlank()) {
@@ -956,27 +1272,65 @@ class ZegoExpressManager(
                         "Invalid ZEGO_APP_ID ($errorCode): Verify AppID in AI Studio Secrets."
                     else -> "Zego login failed (code $errorCode)"
                 }
-                _state.update {
-                    it.copy(
-                        connectionState = ZegoConnectionState.ERROR,
-                        lastError = readableError
-                    )
-                }
+                val recoverable = ZegoStreamRecoveryController.isRecoverableErrorCode(errorCode)
                 if (pendingPublishDeferred != null) {
+                    _state.update {
+                        it.copy(
+                            connectionState = ZegoConnectionState.ERROR,
+                            recovery = ZegoRecoverySnapshot(
+                                phase = ZegoRecoveryPhase.NEEDS_MANUAL_RETRY,
+                                statusMessage = readableError
+                            ),
+                            lastError = readableError
+                        )
+                    }
                     pendingPublishDeferred?.complete(Result.failure(IllegalStateException(readableError)))
                     pendingPublishDeferred = null
+                } else if (recoverable) {
+                    scheduleAutoReconnect(resetBudget = false, fallbackErrorMessage = readableError)
                 } else {
-                    scheduleAutoReconnect(resetBudget = false)
+                    _state.update {
+                        it.copy(
+                            connectionState = ZegoConnectionState.ERROR,
+                            recovery = ZegoRecoverySnapshot(
+                                phase = ZegoRecoveryPhase.NEEDS_MANUAL_RETRY,
+                                statusMessage = readableError
+                            ),
+                            lastError = readableError
+                        )
+                    }
                 }
             } else {
+                val now = System.currentTimeMillis()
+                val wasRecovering = _state.value.recovery.phase.isRecovering ||
+                    _state.value.recovery.phase == ZegoRecoveryPhase.NEEDS_MANUAL_RETRY ||
+                    _state.value.recovery.phase == ZegoRecoveryPhase.NETWORK_FLUCTUATING
+                sdkReconnectWatchdogJob?.cancel()
+                reconnectJob?.cancel()
                 reconnectCoordinator.markSessionConnected()
+                recoveryController.markSdkConnected()
                 _state.update {
                     it.copy(
                         connectionState = ZegoConnectionState.CONNECTED,
                         networkQuality = NetworkQualityLevel.EXCELLENT,
                         autoReconnectAttempt = 0,
+                        recovery = if (wasRecovering) {
+                            ZegoRecoverySnapshot(
+                                phase = ZegoRecoveryPhase.RECOVERED,
+                                statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                                    ZegoRecoveryPhase.RECOVERED, 0, 5
+                                ),
+                                recoveredAtMillis = now
+                            )
+                        } else {
+                            ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY)
+                        },
+                        telemetry = it.telemetry.copy(adaptiveNotice = null),
                         lastError = null
                     )
+                }
+                if (wasRecovering) {
+                    scheduleRecoveredClear(now)
                 }
                 runCatching { zego.startSoundLevelMonitor(250) }
                 if (isVideoRoom) {
@@ -1034,20 +1388,38 @@ class ZegoExpressManager(
 
     /**
      * Triggers an immediate, safe session recovery into the existing live room when internet returns
-     * or the user taps Retry. Never creates a duplicate room.
+     * or the user taps Retry. Respects ZEGOCLOUD's built-in fast reconnect grace window unless
+     * `forceOverride = true` (explicit manual Retry), and never creates a duplicate room.
      */
-    fun reconnectCurrentSession(resetRetryBudget: Boolean = false) {
+    fun reconnectCurrentSession(
+        resetRetryBudget: Boolean = false,
+        forceOverride: Boolean = false
+    ) {
         if (!config.isConfigured) return
         val spec = lastSessionSpec ?: return
         val cur = _state.value
         if (cur.activeRoomId == null) return
-        if (cur.connectionState == ZegoConnectionState.CONNECTED && (!spec.role.canPublish || cur.isPublishing)) {
-            rebindActiveSurfacesAfterReconnect()
+
+        // If ZEGOCLOUD's built-in socket reconnect is already underway within its grace window,
+        // avoid tearing down the session unless the user explicitly tapped Retry.
+        if (!forceOverride && recoveryController.shouldDeferToNativeSdkReconnect(cur.connectionState)) {
+            startSdkReconnectWatchdog(spec.roomId)
             return
         }
+
+        if (cur.connectionState == ZegoConnectionState.CONNECTED) {
+            if (cur.role.canPublish && !cur.isPublishing) {
+                softRepublishCurrentStream()
+            } else {
+                rebindActiveSurfacesAfterReconnect()
+            }
+            return
+        }
+
         if (resetRetryBudget) {
             reconnectCoordinator.markSessionActive(spec.roomId)
         }
+        sdkReconnectWatchdogJob?.cancel()
         reconnectJob?.cancel()
         joinRoom(
             roomId = spec.roomId,
@@ -1063,8 +1435,107 @@ class ZegoExpressManager(
     }
 
     /**
+     * Called when the device smoothly hands off between Wi-Fi and Cellular (or vice versa)
+     * during an active live broadcast. Gives ZEGOCLOUD's native socket a brief moment to migrate,
+     * then verifies publishing/playback health without interrupting the camera preview.
+     */
+    fun onNetworkTransportSwitched(from: NetworkTransportType, to: NetworkTransportType) {
+        if (!config.isConfigured) return
+        val roomId = activeZegoRoomId ?: return
+        val cur = _state.value
+        val now = System.currentTimeMillis()
+        Log.d(TAG, "Transport switched ${from.label} -> ${to.label} during room=$roomId (state=${cur.connectionState})")
+
+        if (cur.connectionState == ZegoConnectionState.CONNECTED && cur.recovery.phase == ZegoRecoveryPhase.HEALTHY) {
+            _state.update {
+                it.copy(
+                    recovery = ZegoRecoverySnapshot(
+                        phase = ZegoRecoveryPhase.NETWORK_FLUCTUATING,
+                        statusMessage = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                            ZegoRecoveryPhase.NETWORK_FLUCTUATING, 0, 5, transportLabel = to.label
+                        ),
+                        reconnectingSinceMillis = now
+                    )
+                )
+            }
+        }
+
+        transportHandoffCheckJob?.cancel()
+        transportHandoffCheckJob = scope.launch {
+            delay(1_800L)
+            if (activeZegoRoomId != roomId) return@launch
+            val latest = _state.value
+            when (latest.connectionState) {
+                ZegoConnectionState.CONNECTED -> {
+                    if (latest.role.canPublish && !latest.isPublishing) {
+                        softRepublishCurrentStream()
+                    } else {
+                        rebindActiveSurfacesAfterReconnect()
+                        if (latest.recovery.phase == ZegoRecoveryPhase.NETWORK_FLUCTUATING) {
+                            val recoveredAt = System.currentTimeMillis()
+                            _state.update {
+                                it.copy(
+                                    recovery = ZegoRecoverySnapshot(
+                                        phase = ZegoRecoveryPhase.RECOVERED,
+                                        statusMessage = "Switched to ${to.label} — stream stable",
+                                        recoveredAtMillis = recoveredAt
+                                    )
+                                )
+                            }
+                            scheduleRecoveredClear(recoveredAt)
+                        }
+                    }
+                }
+                ZegoConnectionState.RECONNECTING -> {
+                    if (recoveryController.shouldDeferToNativeSdkReconnect(latest.connectionState)) {
+                        startSdkReconnectWatchdog(roomId)
+                    } else {
+                        reconnectCurrentSession(resetRetryBudget = true)
+                    }
+                }
+                ZegoConnectionState.ERROR,
+                ZegoConnectionState.DISCONNECTED -> {
+                    reconnectCurrentSession(resetRetryBudget = true)
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    /**
+     * Called when a sub-2.5s connectivity blip resolves cleanly. Silently verifies stream health
+     * without flashing global disconnect banners or tearing down an active room.
+     */
+    fun onBriefNetworkBlipRecovered() {
+        if (!config.isConfigured) return
+        val roomId = activeZegoRoomId ?: return
+        val cur = _state.value
+        when (cur.connectionState) {
+            ZegoConnectionState.CONNECTED -> {
+                if (cur.role.canPublish && !cur.isPublishing) {
+                    softRepublishCurrentStream()
+                } else {
+                    rebindActiveSurfacesAfterReconnect()
+                }
+            }
+            ZegoConnectionState.RECONNECTING -> {
+                if (recoveryController.shouldDeferToNativeSdkReconnect(cur.connectionState)) {
+                    startSdkReconnectWatchdog(roomId)
+                } else {
+                    reconnectCurrentSession(resetRetryBudget = true)
+                }
+            }
+            ZegoConnectionState.ERROR,
+            ZegoConnectionState.DISCONNECTED -> {
+                reconnectCurrentSession(resetRetryBudget = true)
+            }
+            else -> Unit
+        }
+    }
+
+    /**
      * Called when app returns from background or screen unlock. Ensures active camera preview and
-     * beauty parameters are cleanly bound without disrupting an ongoing stream.
+     * beauty parameters are cleanly bound without disrupting an ongoing stream or native SDK reconnect.
      */
     fun ensurePreviewActiveOnResume() {
         val zego = engine ?: return
@@ -1082,7 +1553,8 @@ class ZegoExpressManager(
         if (cur.activeRoomId != null &&
             (cur.connectionState == ZegoConnectionState.ERROR ||
                 cur.connectionState == ZegoConnectionState.DISCONNECTED ||
-                cur.connectionState == ZegoConnectionState.RECONNECTING)
+                (cur.connectionState == ZegoConnectionState.RECONNECTING &&
+                    !recoveryController.shouldDeferToNativeSdkReconnect(cur.connectionState)))
         ) {
             reconnectCurrentSession(resetRetryBudget = true)
         }
@@ -1142,22 +1614,77 @@ class ZegoExpressManager(
         }
     }
 
-    private fun scheduleAutoReconnect(resetBudget: Boolean) {
+    private fun scheduleAutoReconnect(
+        resetBudget: Boolean,
+        fallbackErrorMessage: String? = null
+    ) {
         val spec = lastSessionSpec ?: return
-        val delayMs = reconnectCoordinator.nextReconnectDelayMs(resetBudgetOnNetworkReturn = resetBudget) ?: return
+        val delayMs = reconnectCoordinator.nextReconnectDelayMs(resetBudgetOnNetworkReturn = resetBudget)
+        if (delayMs == null) {
+            // Bounded auto-retry budget exhausted: surface clean manual Retry CTA instead of looping forever
+            val msg = ZegoStreamRecoveryController.friendlyReconnectMessage(
+                ZegoRecoveryPhase.NEEDS_MANUAL_RETRY, 5, 5
+            )
+            _state.update {
+                it.copy(
+                    connectionState = ZegoConnectionState.ERROR,
+                    networkQuality = NetworkQualityLevel.RECONNECTING,
+                    recovery = ZegoRecoverySnapshot(
+                        phase = ZegoRecoveryPhase.NEEDS_MANUAL_RETRY,
+                        attempt = 5,
+                        maxAttempts = 5,
+                        retryCountdownSec = 0,
+                        statusMessage = msg
+                    ),
+                    telemetry = it.telemetry.copy(adaptiveNotice = msg),
+                    lastError = fallbackErrorMessage ?: it.lastError ?: msg
+                )
+            }
+            return
+        }
+
         val attempt = reconnectCoordinator.currentAttempt()
+        val now = System.currentTimeMillis()
+        val initialSeconds = ((delayMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+        val statusMsg = ZegoStreamRecoveryController.friendlyReconnectMessage(
+            ZegoRecoveryPhase.RECONNECTING_SESSION, attempt, 5
+        )
         reconnectJob?.cancel()
         _state.update {
             it.copy(
                 connectionState = ZegoConnectionState.RECONNECTING,
+                networkQuality = NetworkQualityLevel.RECONNECTING,
                 autoReconnectAttempt = attempt,
-                telemetry = it.telemetry.copy(adaptiveNotice = "Reconnecting live session (attempt $attempt)...")
+                recovery = ZegoRecoverySnapshot(
+                    phase = ZegoRecoveryPhase.RECONNECTING_SESSION,
+                    attempt = attempt,
+                    maxAttempts = 5,
+                    retryCountdownSec = initialSeconds,
+                    statusMessage = statusMsg,
+                    reconnectingSinceMillis = it.recovery.reconnectingSinceMillis.takeIf { ts -> ts > 0L } ?: now
+                ),
+                telemetry = it.telemetry.copy(adaptiveNotice = statusMsg),
+                lastError = null
             )
         }
         reconnectJob = scope.launch {
-            delay(delayMs)
+            var remainingMs = delayMs
+            while (remainingMs > 0L) {
+                val sec = ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+                _state.update { cur ->
+                    if (cur.recovery.phase == ZegoRecoveryPhase.RECONNECTING_SESSION && cur.recovery.retryCountdownSec != sec) {
+                        cur.copy(recovery = cur.recovery.copy(retryCountdownSec = sec))
+                    } else cur
+                }
+                val step = minOf(1_000L, remainingMs)
+                delay(step)
+                remainingMs -= step
+            }
             val cur = _state.value
             if (cur.activeRoomId == spec.roomId && cur.connectionState != ZegoConnectionState.CONNECTED) {
+                _state.update { s ->
+                    s.copy(recovery = s.recovery.copy(retryCountdownSec = 0))
+                }
                 joinRoom(
                     roomId = spec.roomId,
                     uid = spec.uid,
@@ -1170,6 +1697,136 @@ class ZegoExpressManager(
                     forceReconnect = true
                 )
             }
+        }
+    }
+
+    private fun cancelRecoveryTimers() {
+        sdkReconnectWatchdogJob?.cancel()
+        sdkReconnectWatchdogJob = null
+        publishRecoveryWatchdogJob?.cancel()
+        publishRecoveryWatchdogJob = null
+        tokenRenewalJob?.cancel()
+        tokenRenewalJob = null
+        recoveryBadgeClearJob?.cancel()
+        recoveryBadgeClearJob = null
+        transportHandoffCheckJob?.cancel()
+        transportHandoffCheckJob = null
+        playerRetryJobs.values.forEach { it.cancel() }
+        playerRetryJobs.clear()
+    }
+
+    private fun scheduleRecoveredClear(recoveredAtMs: Long) {
+        recoveryBadgeClearJob?.cancel()
+        recoveryBadgeClearJob = scope.launch {
+            delay(RECOVERED_BADGE_HOLD_MS)
+            _state.update { cur ->
+                if (cur.recovery.phase == ZegoRecoveryPhase.RECOVERED &&
+                    cur.recovery.recoveredAtMillis == recoveredAtMs
+                ) {
+                    cur.copy(recovery = ZegoRecoverySnapshot(phase = ZegoRecoveryPhase.HEALTHY))
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+
+    private fun startSdkReconnectWatchdog(roomId: String) {
+        if (sdkReconnectWatchdogJob?.isActive == true) return
+        val waitMs = recoveryController.remainingSdkGraceMs().coerceAtLeast(1_500L)
+        sdkReconnectWatchdogJob = scope.launch {
+            delay(waitMs)
+            val cur = _state.value
+            if (activeZegoRoomId == roomId &&
+                cur.connectionState == ZegoConnectionState.RECONNECTING &&
+                cur.recovery.phase == ZegoRecoveryPhase.RECONNECTING_SDK
+            ) {
+                Log.w(TAG, "Native SDK reconnect grace window elapsed for room=$roomId; escalating to session reconnect")
+                scheduleAutoReconnect(resetBudget = false)
+            }
+        }
+    }
+
+    private fun startPublishRecoveryWatchdog(streamId: String) {
+        publishRecoveryWatchdogJob?.cancel()
+        publishRecoveryWatchdogJob = scope.launch {
+            delay(PUBLISH_RECOVERY_WATCHDOG_MS)
+            val cur = _state.value
+            if (activeZegoRoomId != null &&
+                cur.role.canPublish &&
+                cur.localStreamId == streamId &&
+                !cur.isPublishing
+            ) {
+                Log.w(TAG, "Publish recovery watchdog fired for stream=$streamId; attempting soft republish")
+                if (cur.connectionState == ZegoConnectionState.CONNECTED) {
+                    softRepublishCurrentStream()
+                } else {
+                    reconnectCurrentSession(resetRetryBudget = false)
+                }
+            }
+        }
+    }
+
+    private fun softRepublishCurrentStream() {
+        val zego = engine ?: return
+        val cur = _state.value
+        val streamId = cur.localStreamId ?: return
+        if (!cur.role.canPublish || activeZegoRoomId == null) return
+        val now = System.currentTimeMillis()
+        _state.update {
+            it.copy(
+                recovery = ZegoRecoverySnapshot(
+                    phase = ZegoRecoveryPhase.RECONNECTING_SDK,
+                    attempt = it.autoReconnectAttempt,
+                    statusMessage = "Refreshing live stream...",
+                    reconnectingSinceMillis = it.recovery.reconnectingSinceMillis.takeIf { ts -> ts > 0L } ?: now
+                )
+            )
+        }
+        runCatching {
+            // Stop and restart publishing ONLY — never stop local camera preview so video stays smooth
+            zego.stopPublishingStream()
+            startPublishingInternal(
+                streamId = streamId,
+                enableVideo = cur.isVideoRoom && cur.cameraEnabled,
+                useFront = cur.useFrontCamera,
+                micMuted = cur.micMuted
+            )
+            startPublishRecoveryWatchdog(streamId)
+        }.onFailure { err ->
+            Log.w(TAG, "softRepublishCurrentStream failed: ${err.message}")
+            scheduleAutoReconnect(resetBudget = false)
+        }
+    }
+
+    private suspend fun renewRoomTokenWithRetry(
+        roomId: String,
+        role: ZegoStreamRole,
+        streamId: String?
+    ) {
+        while (activeZegoRoomId == roomId) {
+            val result = tokenClient.fetchRoomToken(
+                roomId = roomId,
+                role = role,
+                streamId = streamId
+            )
+            if (result.isSuccess) {
+                val issued = result.getOrNull() ?: return
+                if (activeZegoRoomId == roomId) {
+                    runCatching { engine?.renewToken(roomId, issued.token) }
+                    recoveryController.markTokenRenewed()
+                    Log.d(TAG, "Renewed Zego token cleanly for room=$roomId")
+                }
+                return
+            }
+            val err = result.exceptionOrNull()
+            val retryDelayMs = recoveryController.nextTokenRenewalRetryDelayMs()
+            if (retryDelayMs == null) {
+                Log.w(TAG, "Token renewal failed after retries for room=$roomId: ${err?.message}")
+                return
+            }
+            Log.w(TAG, "Token renewal failed for room=$roomId (${err?.message}); retrying in ${retryDelayMs}ms")
+            delay(retryDelayMs)
         }
     }
 
@@ -1745,8 +2402,8 @@ class ZegoExpressManager(
                     runCatching { zego.destroyMediaPlayer(mp) }
                 }
                 mediaPlayer = null
+                runCatching { zego.stopPreview() }
             }
-            runCatching { zego.stopPreview() }
             runCatching { zego.stopPublishingStream() }
             if (isRoomSwitch) {
                 runCatching { zego.enableCamera(false) }
@@ -1758,6 +2415,7 @@ class ZegoExpressManager(
             }
             val streamsToStop = (playingStreamIds + cur.remoteStreams.map { it.streamId }).toSet()
             streamsToStop.forEach { sid ->
+                playerRetryJobs.remove(sid)?.cancel()
                 runCatching { zego.stopPlayingStream(sid) }
             }
             playingStreamIds.clear()
@@ -1780,6 +2438,8 @@ class ZegoExpressManager(
         activePkOpponentName = "Opponent"
         pkOpponentAudioMuted = false
         reconnectCoordinator.markExplicitExit()
+        recoveryController.resetAll()
+        cancelRecoveryTimers()
         reconnectJob?.cancel()
         reconnectJob = null
         activeJoinJob?.cancel()
